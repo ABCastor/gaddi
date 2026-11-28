@@ -3094,6 +3094,212 @@ async function remoteApprover(c: Client, b: Bridge) {
     }
   });
 }
+// KIND-SETTINGS, KIND-SIGNED, KIND-CARD, KIND-GRANT and KIND-SCRIPT-SEAM through the real broker, fixture Chrome only. A fresh
+// overlay asks as before, with the kind named; switches and sites are written only by a valid signature when they allow
+// more; floors refuse even a valid signature; deny rules win. Mode `seam` runs on a copy whose script guard is connected
+// (tests/gates/kinds-mutations.test.sh): a waived script then runs under it, and never on a protected page.
+async function kindChecks(c: Client, b: Bridge) {
+  const seam = mode === 'seam';
+  const failures: string[] = [];
+  async function check(name: string, fn: () => Promise<void>) {
+    try { await fn(); pass(name); } catch (error) {
+      if (error instanceof FixtureConnectionError) throw error;
+      failures.push(name); console.log(`FAIL ${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  const SITE = 'https://unseen.example';
+  let stamp = Date.now();
+  const sign = (message: string) => { const ts = ++stamp; return { ts, sig: crypto.sign('sha256', Buffer.from(`${message}|${ts}`), privateKey).toString('base64') }; };
+  // Built here from the documented rule, not by the broker's own function: one line per allowed switch and listed site, sorted.
+  type Settings = Record<string, { mode?: string; sites?: string[] }>;
+  const canonical = (settings: Settings) => Object.entries(settings).flatMap(([kind, entry]) =>
+    [...(entry.mode === 'allow' ? [`${kind}=allow`] : []), ...(entry.sites ?? []).map(site => `${kind}@${site}`)]).sort().join('\n');
+  const signedFor = (settings: Settings) => sign(`kinds.set|${crypto.createHash('sha256').update(canonical(settings)).digest('hex')}`);
+  const setKinds = (kinds: Settings, proof?: unknown) => c.call('kinds.set', { kinds, ...(proof ? { proof } : {}) });
+  const reset = async () => assert.equal((await setKinds({})).error, undefined, 'back to ask needs no signature');
+  const auditLines = () => fs.readFileSync(path.join(home, 'audit.jsonl'), 'utf8').trim().split('\n').map(line => parseJSON(line)).filter(isRecord);
+  const at = async (url: string, name: string | undefined, fn: () => Promise<void>) => {
+    const was = b.tabs[0].url; b.tabs[0].url = url; b.control.describeName = name;
+    try { await fn(); } finally { b.tabs[0].url = was; b.control.describeName = undefined; }
+  };
+  const click = (params: IncomingParams = {}) => c.call('click', { tab: 7, selector: '#plain', ...params });
+  const evals = () => b.calls.filter(m => m.method === 'chrome.eval');
+  const script = (tab = 7, params: IncomingParams = {}) => c.call('eval', { tab, expression: "document.querySelector('#go').click()", write: true, ...params });
+  const cancelAll = async () => { for (const p of (await result(c, 'approvals.list')).pending) await c.call('approval.cancel', { id: p.id }); };
+
+  await check('ASSERT_KIND_FRESH', async () => {
+    await at(`${SITE}/checkout/cart`, 'Rimuovi', async () => {
+      const held = await rejected(c, 'click', { tab: 7, selector: '#plain' }, 'held');
+      assert.equal(held.approval?.holdKind, 'checkout', 'removing from a cart is checkout, and the reply says so');
+      assert.deepEqual(held.approval?.grantRules, [`checkout ${SITE}`], 'the reply names the grant rule an agent can ask for');
+      const card = await pending(c, held);
+      assert.equal(card.holdKind, 'checkout'); assert.equal(card.atStake, undefined);
+      assert.deepEqual(card.alwaysKind, { kind: 'checkout', site: SITE }, 'the card offers Always allow checkout on this site');
+      assert.deepEqual(card.grantRules, [`checkout ${SITE}`]);
+    });
+    await at(`${SITE}/shop`, 'Pay now', async () => {
+      const card = await pending(c, await rejected(c, 'click', { tab: 7, selector: '#plain' }, 'held'));
+      assert.equal(card.holdKind, 'money'); assert.equal(card.atStake, 'This moves money.');
+      assert.equal(card.alwaysKind, undefined, 'money offers Allow once only'); assert.equal(card.grantRules, undefined);
+    });
+    assert.equal((await pending(c, await rejected(c, 'goto', { tab: 7, url: `${SITE}/checkout/cart` }, 'held'))).holdKind, 'checkout');
+    assert.equal((await pending(c, await rejected(c, 'eval', { tab: 7, expression: 'document.body.click()', write: true }, 'held'))).holdKind, 'script');
+    const held = auditLines().filter(line => line.outcome === 'hold');
+    assert.deepEqual(held.slice(-4).map(line => line.holdKind), ['checkout', 'money', 'checkout', 'script'], 'every held audit line names its kind');
+    assert.equal(held.at(-3)?.atStake, 'This moves money.');
+    await cancelAll();
+  });
+
+  await check('ASSERT_KIND_SIGNED', async () => {
+    const allow = { checkout: { mode: 'allow' } };
+    assert.equal((await setKinds(allow)).error?.code, 'proof-invalid', 'allowing more needs a signature');
+    assert.equal((await setKinds(allow, signedFor({ script: { mode: 'allow' } }))).error?.code, 'proof-invalid', 'a signature over other settings');
+    assert.equal((await setKinds(allow, { ...signedFor(allow), ts: stamp + 5 })).error?.code, 'proof-invalid', 'an altered signature');
+    const proof = signedFor(allow);
+    const saved = await result(c, 'kinds.set', { kinds: allow, proof });
+    assert.ok(isRecord(saved) && Array.isArray(saved.switches) && saved.switches.some(entry => isRecord(entry) && entry.kind === 'checkout' && entry.mode === 'allow'));
+    assert.equal((await setKinds({ checkout: { mode: 'allow' }, post: { mode: 'allow' } }, proof)).error?.code, 'proof-invalid', 'a replayed signature');
+    assert.equal((await setKinds(allow, proof)).error?.code, 'proof-invalid', 'replayed for the same settings');
+    await result(c, 'goto', { tab: 7, url: `${SITE}/checkout/cart` });
+    assert.equal(auditLines().at(-1)?.setting, 'checkout', 'the audit names the switch that allowed it');
+    await at(`${SITE}/checkout/cart`, 'Rimuovi', async () => { await result(c, 'click', { tab: 7, selector: '#plain' }); });
+    await at(`${SITE}/settings`, 'Remove', async () => assert.equal((await rejected(c, 'click', { tab: 7, selector: '#plain' }, 'held')).approval?.holdKind, 'delete',
+      'the same verb elsewhere is a deletion, still asked'));
+    await at(`${SITE}/checkout/shipping`, 'Vai alla cassa', async () => assert.equal((await rejected(c, 'click', { tab: 7, selector: '#plain' }, 'held')).approval?.holdKind, 'money',
+      'a checkout verb on a checkout page is money'));
+    await at(`${SITE}/blog`, 'Post and pay', async () => assert.equal((await rejected(c, 'click', { tab: 7, selector: '#plain' }, 'held')).approval?.holdKind, 'money'));
+    await cancelAll();
+  });
+
+  await check('ASSERT_KIND_TIGHTEN', async () => {
+    await reset();
+    await rejected(c, 'goto', { tab: 7, url: `${SITE}/checkout/cart` }, 'held');
+    assert.equal((await result(c, 'kinds.get')).digest, crypto.createHash('sha256').update('').digest('hex'), 'every switch on ask');
+    await cancelAll();
+  });
+
+  await check('ASSERT_KIND_SITE_ENTRY', async () => {
+    const sites = { delete: { sites: [SITE] } };
+    assert.equal((await setKinds(sites)).error?.code, 'proof-invalid', 'adding a site needs a signature');
+    await result(c, 'kinds.set', { kinds: sites, proof: signedFor(sites) });
+    await at(`${SITE}/items/4`, 'Delete', async () => { await result(c, 'click', { tab: 7, selector: '#plain' }); });
+    const line = auditLines().at(-1);
+    assert.equal(line?.setting, 'delete'); assert.equal(line?.settingSite, SITE, 'the audit names the site entry');
+    await at('https://other.example/items/4', 'Delete', async () => { await rejected(c, 'click', { tab: 7, selector: '#plain' }, 'held'); });
+    await reset();
+    await at(`${SITE}/items/4`, 'Delete', async () => { await rejected(c, 'click', { tab: 7, selector: '#plain' }, 'held'); });
+    await cancelAll();
+  });
+
+  await check('ASSERT_KIND_FLOORS', async () => {
+    for (const bad of [{ money: { mode: 'allow' } }, { send: { sites: [SITE] } }, { custom: { mode: 'allow' } }, { checkout: { mode: 'block' } },
+      { delete: { sites: ['https://mail.google.com'] } }, { upload: { sites: [SITE] } }]) {
+      assert.equal((await setKinds(bad, signedFor(bad))).error?.code, 'approval-invalid', `refused even with a valid signature: ${JSON.stringify(bad)}`);
+    }
+    assert.equal((await result(c, 'kinds.get')).digest, crypto.createHash('sha256').update('').digest('hex'), 'nothing was written');
+  });
+
+  await check('ASSERT_KIND_DENY_WINS', async () => {
+    const wide = { delete: { mode: 'allow' }, post: { mode: 'allow' }, script: { mode: 'allow' } };
+    await result(c, 'kinds.set', { kinds: wide, proof: signedFor(wide) });
+    b.control.describeName = 'Send';
+    await rejected(c, 'click', { tab: 8, selector: '#plain' }, 'denied');
+    b.control.describeName = 'Delete';
+    assert.equal((await rejected(c, 'click', { tab: 8, selector: '#plain' }, 'held')).approval?.holdKind, 'delete', 'never allowed on a deny-rule host');
+    b.control.describeName = undefined;
+    await rejected(c, 'eval', { tab: 7, expression: "document.querySelector('input[type=password]').value", write: true }, 'denied');
+    await reset(); await cancelAll();
+  });
+
+  await check('ASSERT_KIND_ALWAYS_ALLOW_CARD', async () => {
+    await at(`${SITE}/checkout/cart`, 'Rimuovi', async () => {
+      const card = await pending(c, await rejected(c, 'click', { tab: 7, selector: '#plain' }, 'held'));
+      const plain = proof(card);
+      assert.equal((await c.call('approval.grant', { id: card.id, remember: true, proof: plain })).error?.code, 'proof-invalid', 'Always allow is signed with its kind and site');
+      const msg = `grant|${card.id}|${card.kind}|${card.tab ?? ''}|${crypto.createHash('sha256').update(card.detail).digest('hex')}`;
+      const ts = ++stamp;
+      const remembered = { ts, sig: crypto.sign('sha256', Buffer.from(`${msg}|${ts}|remember-kind|checkout|${SITE}`), privateKey).toString('base64') };
+      await result(c, 'approval.grant', { id: card.id, remember: true, proof: remembered });
+      const view = await result(c, 'kinds.get');
+      assert.ok(isRecord(view) && Array.isArray(view.switches)
+        && view.switches.some(entry => isRecord(entry) && entry.kind === 'checkout' && Array.isArray(entry.sites) && entry.sites.includes(SITE)), 'the site joins checkout');
+      await result(c, 'click', { tab: 7, selector: '#plain', approval: card.id });
+    });
+    await at(`${SITE}/checkout/cart`, 'Rimuovi articolo', async () => { await result(c, 'click', { tab: 7, selector: '#plain' }); });
+    assert.equal(auditLines().at(-1)?.settingSite, SITE, 'the next one runs without a card');
+    await at(`${SITE}/shop`, 'Pay now', async () => {
+      const money = await pending(c, await rejected(c, 'click', { tab: 7, selector: '#plain' }, 'held'));
+      assert.equal((await c.call('approval.grant', { id: money.id, remember: true, proof: proof(money) })).error?.code, 'approval-invalid', 'money cannot be remembered');
+    });
+    await reset(); await cancelAll();
+  });
+
+  await check('ASSERT_KIND_SCRIPT', async () => {
+    const scripts = { script: { mode: 'allow' } };
+    await result(c, 'kinds.set', { kinds: scripts, proof: signedFor(scripts) });
+    const before = evals().length;
+    await at(`${SITE}/search`, undefined, async () => {
+      const reply = await script();
+      if (seam) {
+        assert.equal(reply.error, undefined, `a waived script runs under the connected guard: ${JSON.stringify(reply.error)}`);
+        assert.match(String(evals().at(-1)?.params.expression), /\/\* guarded \*\/$/, 'it went through the guard');
+        assert.equal(evals().at(-1)?.params.write, true);
+        assert.equal(auditLines().at(-1)?.setting, 'script');
+      } else assert.equal(reply.error?.code, 'held', 'with no guard connected, a waived script stays held');
+    });
+    for (const page of [`${SITE}/payment/new`, `${SITE}/settings/security`, `${SITE}/unsubscribe`]) {
+      await at(page, undefined, async () => assert.equal((await script()).error?.code, 'held', `a waived script never runs on ${page}`));
+    }
+    assert.equal((await script(8)).error?.code, 'held', 'nor on a deny-rule host');
+    assert.equal(evals().length, before + (seam ? 1 : 0), 'only the guarded one reached the page');
+    await reset(); await cancelAll();
+  });
+
+  await check('ASSERT_KIND_GRANT', async () => {
+    const session = `kinds-${crypto.randomBytes(3).toString('hex')}`;
+    const lifetime = client(); await result(lifetime, 'session.begin', { session, caller: 'kind-agent' });
+    const request = await pending(c, await rejected(c, 'grant.request', { session, caller: 'kind-agent', rules: [`checkout ${SITE}`, `script ${SITE}`], minutes: 30 }, 'held'));
+    assert.equal(request.detail, 'checkout on unseen.example\nscript on unseen.example\nfor 30 minutes');
+    await result(c, 'approval.grant', { id: request.id, proof: proof(request) });
+    const grantId = (await result(c, 'approvals.list', { session })).grants.find(g => g.mine)?.id;
+    assert.ok(grantId);
+    await at(`${SITE}/checkout/cart`, 'Rimuovi', async () => {
+      await result(c, 'click', { tab: 7, selector: '#plain', session, caller: 'kind-agent' });
+      assert.equal(auditLines().at(-1)?.grant, grantId, 'the grant is credited');
+      await rejected(c, 'click', { tab: 7, selector: '#plain', caller: 'kind-agent' }, 'held');
+    });
+    await at(`${SITE}/checkout/shipping`, 'Vai alla cassa', async () => { await rejected(c, 'click', { tab: 7, selector: '#plain', session, caller: 'kind-agent' }, 'held'); });
+    await at(`${SITE}/search`, undefined, async () => {
+      const reply = await script(7, { session, caller: 'kind-agent' });
+      if (seam) assert.equal(reply.error, undefined, 'a granted script runs under the guard');
+      else assert.equal(reply.error?.code, 'held', 'a granted script stays held with no guard');
+    });
+    await at(`${SITE}/payment`, undefined, async () => assert.equal((await script(7, { session, caller: 'kind-agent' })).error?.code, 'held'));
+    lifetime.conn.destroy();
+    await cancelAll();
+  });
+
+  await check('ASSERT_KIND_READ', async () => {
+    const wide = { checkout: { mode: 'allow' }, post: { sites: [SITE] } };
+    await result(c, 'kinds.set', { kinds: wide, proof: signedFor(wide) });
+    const standing = (await c.call('approvals.list')).result;
+    assert.ok(isRecord(standing) && isRecord(standing.standing) && isRecord(standing.standing.kinds));
+    assert.deepEqual(standing.standing.kinds.checkout, { mode: 'allow', sites: [] });
+    assert.deepEqual(standing.standing.kinds.post, { mode: 'ask', sites: [SITE] }, 'agents see the switches and sites');
+    const view = await result(c, 'kinds.get');
+    assert.ok(isRecord(view) && Array.isArray(view.switches) && Array.isArray(view.alwaysAsks));
+    assert.deepEqual(view.switches.map(entry => isRecord(entry) ? entry.kind : ''), ['script', 'checkout', 'upload', 'delete', 'post', 'signin']);
+    assert.deepEqual(view.alwaysAsks.map(entry => isRecord(entry) ? entry.kind : ''), ['money', 'send', 'account', 'extension', 'custom']);
+    const asked = (kind: string) => { const entry = [...(view.switches as unknown[]), ...(view.alwaysAsks as unknown[])].find(e => isRecord(e) && e.kind === kind); return isRecord(entry) ? entry.asked7d : undefined; };
+    assert.ok(Number(asked('checkout')) >= 3 && Number(asked('money')) >= 3, `asked counts come from the audit: ${asked('checkout')}, ${asked('money')}`);
+    assert.equal(view.canonical, canonical(wide)); assert.equal(view.digest, crypto.createHash('sha256').update(canonical(wide)).digest('hex'));
+    const preview = await result(c, 'kinds.preview', { kinds: { checkout: { mode: 'allow' } } });
+    assert.ok(isRecord(preview)); assert.equal(preview.loosens, false, 'removing a site does not loosen');
+    assert.equal(auditLines().some(line => line.method === 'kinds.get' || line.method === 'kinds.preview'), false, 'reads are not audited');
+    await reset();
+  });
+  if (failures.length) throw new assert.AssertionError({ message: failures.join(', ') });
+}
 try {
   await startDaemon();
   const c = client(); await result(c, 'status'); const b = await fakeBridge();
@@ -3116,6 +3322,7 @@ try {
   else if (scenario === 'remote-approver') await remoteApprover(c, b);
   else if (scenario === 'approval-binding') await approvalBinding(c, b);
   else if (scenario === 'held-wait') await heldWait(c, b);
+  else if (scenario === 'kinds') await kindChecks(c, b);
   else throw new Error('unknown scenario');
   if (mode === 'delayed-bind') {
     assert.match(stderr, /PROBE socket bound; listen delayed/, 'ASSERT_BROKER_READY_ON_RESTART: the bind-before-listen fault ran');

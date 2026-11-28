@@ -115,7 +115,7 @@ export function reasonKind(policy: Policy, reason: string | undefined, actingURL
 
 // What the broker knows about a held action: its reason, every name it acts on (the grant scan's name), the address of
 // the document that acts, and every address it touches (that document, the tab, a link's destination).
-export interface KindFacts { reason?: string; name?: string; acting?: string; urls: (string | undefined)[] }
+export interface KindFacts { name?: string; acting?: string; urls: readonly (string | undefined)[] }
 // Every kind an action carries: its reason's, every hold verb in its names, every protected address it touches.
 export function actionKinds(policy: Policy, check: PolicyCheck, facts: KindFacts): Kind[] {
   const kinds = new Set<Kind>([reasonKind(policy, check.reason, facts.acting)]);
