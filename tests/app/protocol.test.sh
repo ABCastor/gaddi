@@ -74,7 +74,7 @@ if (rows.filter(x => x.method === 'events.subscribe').length < 2) throw Error('N
 for (const method of ['approvals.list', 'signin.remembered', 'sends.remembered', 'uploads.remembered', 'zones.list', 'remote.status', 'owner.notices']) {
   if (rows.filter(x => x.method === method).length < 2) throw Error(`No refresh for ${method}`);
 }
-if (rows.some(x => !['events.subscribe', 'approvals.list', 'signin.remembered', 'sends.remembered', 'uploads.remembered', 'zones.list', 'remote.status', 'owner.notices'].includes(x.method) && !x.method?.startsWith('test.') && !x.subscriptions)) throw Error('App called an unsupported or mutating method');
+if (rows.some(x => !['events.subscribe', 'approvals.list', 'signin.remembered', 'sends.remembered', 'uploads.remembered', 'zones.list', 'remote.status', 'owner.notices', 'kinds.get'].includes(x.method) && !x.method?.startsWith('test.') && !x.subscriptions)) throw Error('App called an unsupported or mutating method');
 NODE
 echo 'PASS app events: existing approvals, Unicode/fragmented events, resolution and reconnect recovery'
 echo 'PASS app owner notice: shown once from the snapshot, withdrawn with the broker, malformed rows dropped, no owner.show without a click'

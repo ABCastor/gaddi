@@ -10,6 +10,8 @@ final class ApprovalMenu {
     private let error = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let running = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let phone = NSMenuItem(title: "Approving from your phone is on", action: nil, keyEquivalent: "")
+    /// KIND-SETTINGS: says which switches are on Allow. Placed after the existing rows, so none of them moves.
+    private let allowed = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let review: NSMenuItem
 
     init(target: AnyObject, open: Selector, remembered: Selector, quit: Selector) {
@@ -19,11 +21,13 @@ final class ApprovalMenu {
         let signins = NSMenuItem(title: "Remembered sign-ins…", action: remembered, keyEquivalent: "")
         let exit = NSMenuItem(title: "Quit Gaddi", action: quit, keyEquivalent: "")
         for item in [review, signins, exit] { item.target = target }
-        for item in [waiting, error, running, phone, .separator(), review, signins, .separator(), exit] { menu.addItem(item) }
+        allowed.action = open; allowed.target = target; allowed.isHidden = true
+        for item in [waiting, error, running, phone, .separator(), review, signins, allowed, .separator(), exit] { menu.addItem(item) }
         menu.autoenablesItems = false
     }
 
-    func update(connected: Bool, connectionText: String, count: Int, grants: Int, remote: Bool, errorText: String?) {
+    func update(connected: Bool, connectionText: String, count: Int, grants: Int, remote: Bool, errorText: String?, allowedKinds: [String] = []) {
+        allowed.title = allowedKinds.isEmpty ? "" : KindWords.menu(allowedKinds); allowed.isHidden = allowedKinds.isEmpty
         waiting.title = !connected ? connectionText : count == 0 ? "Nothing is waiting for you"
             : count == 1 ? "1 action is waiting for you" : "\(count) actions are waiting for you"
         error.title = errorText ?? ""; error.isHidden = errorText == nil
@@ -57,6 +61,10 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
         let remote: RemoteStatus
         let remoteApprovable: Set<String>
         let remoteDecisions: [RemoteDecision]
+        let kinds: KindsDraft?
+        let kindsLoosens: Bool?
+        let kindsExpanded: Set<String>
+        let kindsError: String?
         let requestedID: String?
         let connected: Bool
         let keyReady: Bool
@@ -73,6 +81,13 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
     /// The user clicked a banner: whatever is waiting opens, even if that one request has gone since.
     private var ownerAsked = false
     private var visibility = PendingApprovalVisibility()
+    /// KIND-SETTINGS: the pane's pending edits, which sites lists are open, the broker's last preview of the edits
+    /// (keyed by what was previewed, so a stale answer never labels the Save button), and the last refusal.
+    private var kindsEdits = KindsEdits()
+    private var kindsExpanded = Set<String>()
+    private var kindsPreview: (key: String, loosens: Bool)?
+    private var kindsPreviewing: String?
+    private var kindsError: String?
     static let approvalNotification = Notification.Name("com.abcastor.gaddi.show-approval")
 
     init(approvalID: String? = nil) { launchRequestID = approvalID; super.init() }
@@ -173,7 +188,8 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
     private func render() {
         statusMenu.update(connected: connected, connectionText: connectionText,
             count: snapshot.approvals.count, grants: snapshot.grants.count,
-            remote: snapshot.remote.enabled, errorText: errorText)
+            remote: snapshot.remote.enabled, errorText: errorText,
+            allowedKinds: snapshot.kinds?.allowed.map(\.kind) ?? [])
         statusItem.button?.title = snapshot.approvals.isEmpty ? "" : " \(snapshot.approvals.count)"
         if approvalsPanel != nil { renderApprovals() }
     }
@@ -270,6 +286,7 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
             remote: snapshot.remote,
             remoteApprovable: snapshot.remoteApprovable,
             remoteDecisions: snapshot.remoteDecisions,
+            kinds: kindsDraft, kindsLoosens: kindsLoosens, kindsExpanded: kindsExpanded, kindsError: kindsError,
             requestedID: requestedID,
             connected: connected, keyReady: keyReady, busy: busy, errorText: errorText)
         // Polls must not reset the reader's scroll or selection.
@@ -310,6 +327,18 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
                 zone: { [weak self] approval in self?.makeZone(approval) }))
         }
         add(PanelRule())
+        // KIND-SETTINGS: shown when the broker has switches. Saving that allows more needs Touch ID; asking more needs none.
+        if let draft = kindsDraft {
+            add(KindsPane(draft, loosens: kindsLoosens, expanded: kindsExpanded, error: kindsError,
+                canSave: connected && !busy, canSign: keyReady, canRemove: connected && !busy,
+                setMode: { [weak self] kind, mode in self?.setKindMode(kind, mode) },
+                toggle: { [weak self] kind in self?.toggleKindSites(kind) },
+                remove: { [weak self] entry, site in self?.removeKindSite(entry, site) },
+                reset: { [weak self] in self?.resetKinds() },
+                save: { [weak self] in self?.saveKinds() }))
+            add(PanelRule())
+            requestKindsPreview(draft)
+        }
         add(ZoneList(snapshot.zones, sandbox: snapshot.sandbox, canAdd: connected && keyReady && !busy, canRemove: connected && !busy,
             add: { [weak self] site in self?.addZones([site], answering: nil) },
             remove: { [weak self] site in self?.removeZone(site) },
@@ -338,6 +367,87 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
             self?.revokeUpload(site)
         })
     }
+    // ---------------------------------------------------------------- KIND-SETTINGS
+    private var kindsDraft: KindsDraft? { snapshot.kinds.map { KindsDraft(base: $0, edits: kindsEdits) } }
+    private static func previewKey(_ draft: KindsDraft) -> String { kindsCanonical(draft.base.switches) + "\u{0}" + draft.canonical }
+    private var kindsLoosens: Bool? {
+        guard let draft = kindsDraft, let preview = kindsPreview, preview.key == Self.previewKey(draft) else { return nil }
+        return preview.loosens
+    }
+    private func setKindMode(_ kind: String, _ mode: String) {
+        kindsEdits.modes[kind] = mode; kindsError = nil; renderApprovals()
+    }
+    private func toggleKindSites(_ kind: String) {
+        if kindsExpanded.contains(kind) { kindsExpanded.remove(kind) } else { kindsExpanded.insert(kind) }
+        renderApprovals()
+    }
+    private func resetKinds() {
+        guard let base = snapshot.kinds else { return }
+        kindsEdits = KindsDraft.reset(base); kindsError = nil; renderApprovals()
+    }
+    /// A switch's own site waits for Save; a remembered upload or sign-in site is revoked at once, as its list does.
+    private func removeKindSite(_ entry: KindSwitch, _ site: String) {
+        switch entry.sitesFrom {
+        case nil: kindsEdits.removed[entry.kind, default: []].insert(site); kindsError = nil; renderApprovals()
+        case "uploads.remember": revokeUpload(site)
+        case "signin.remember": revokeSignin(site)
+        default: break
+        }
+    }
+    /// Asks the broker whether the edits on screen let agents do more, once per distinct edit.
+    private func requestKindsPreview(_ draft: KindsDraft) {
+        let key = Self.previewKey(draft)
+        guard draft.changed, connected, kindsPreview?.key != key, kindsPreviewing != key else { return }
+        kindsPreviewing = key
+        model.queue.async { [weak self] in
+            guard let self else { return }
+            let result = Result { try KindsSave.preview(draft, call: { try self.model.client.call($0, $1) }) }
+            DispatchQueue.main.async {
+                if self.kindsPreviewing == key { self.kindsPreviewing = nil }
+                switch result {
+                case .success(let preview): self.kindsPreview = (key, preview.loosens)
+                case .failure(let error): self.kindsError = error.localizedDescription
+                }
+                self.renderApprovals()
+            }
+        }
+    }
+    private func kindsSaved(_ draft: KindsDraft) {
+        if kindsEdits == draft.edits { kindsEdits = KindsEdits() }
+        kindsError = nil; kindsPreview = nil
+    }
+    /// KIND-SIGNED: one Save. Touch ID only when the broker says the change lets agents do more; KindsSave previews
+    /// again and signs exactly the settings shown, or sends none when the change only takes authority away.
+    private func saveKinds() {
+        guard let draft = kindsDraft, draft.changed, let loosens = kindsLoosens, connected, !busy else { return }
+        let call: KindsSave.Call = { [unowned self] in try self.model.client.call($0, $1) }
+        if loosens {
+            authenticated(reason: KindWords.loosened(draft)) { [self] context in
+                do {
+                    _ = try KindsSave.save(draft, call: call, sign: { try self.keys.sign($0, context: context).signature })
+                    DispatchQueue.main.async { self.kindsSaved(draft) }
+                } catch {
+                    // Shown in the pane; the edits stay, nothing is marked saved.
+                    let message = error.localizedDescription
+                    DispatchQueue.main.async { self.kindsError = message }
+                }
+            }
+            return
+        }
+        busy = true; errorText = nil; render()
+        model.queue.async { [self] in
+            let result = Result { try KindsSave.save(draft, call: call, sign: nil) }
+            model.refresh()
+            DispatchQueue.main.async {
+                switch result {
+                case .success: self.kindsSaved(draft)
+                case .failure(let error): self.kindsError = error.localizedDescription
+                }
+                self.busy = false; self.render()
+            }
+        }
+    }
+
     static func bannerID(_ who: String) -> String { "agent:" + who }
     static let chromeBannerID = "gaddi:chrome-recovery"
     static func ownerBannerID(_ id: String) -> String { "owner:" + id }
@@ -440,7 +550,8 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
         guard !approval.expired else { return }
         let remember = choice == "remember"
         let verb = remember ? "grant" : choice
-        let action = remember ? "Always allow \(approval.kind == "signin" ? "sign-in" : approval.kind == "upload" ? "uploads" : "this send action") on \(approval.site ?? "")" : verb == "grant" ? "Approve" : "Deny"
+        let action = remember ? approval.alwaysAllow.map { "Always allow \(KindWords.short($0.kind)) on \($0.site)" }
+            ?? "Always allow \(approval.kind == "signin" ? "sign-in" : approval.kind == "upload" ? "uploads" : "this send action") on \(approval.site ?? "")" : verb == "grant" ? "Approve" : "Deny"
         // The Touch ID sheet is drawn by macOS, so it carries the substance: a session grant is named as one,
         // with how long it lasts and what it waives (the first three rules, then a count).
         let prompt: String
