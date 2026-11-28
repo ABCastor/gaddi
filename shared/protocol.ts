@@ -68,6 +68,8 @@ export interface BrokerParams extends ChromeParams {
   // Approving from another device (the user's phone approver; no MCP tool ever sends these): `fingerprint` names
   // the key that Touch ID turns on, and one decision is `{ id, verb, nonce, ts, sig }`.
   fingerprint?: string; verb?: string; nonce?: string; ts?: number; sig?: string;
+  // KIND-SETTINGS (Gaddi app only): the complete new switches for kinds.preview and kinds.set (daemon/kinds.ts KindSettings).
+  kinds?: Partial<Record<'script' | 'checkout' | 'upload' | 'delete' | 'post' | 'signin', { mode?: 'ask' | 'allow'; sites?: string[] }>>;
 }
 type ExtensionOperation = 'list' | 'reload' | 'enable' | 'disable' | 'uninstall' | 'install';
 export interface ExtensionInfo {
@@ -92,7 +94,8 @@ export function extensionParams(params: { operation?: unknown; extensionId?: unk
 export type IncomingParams = { [K in keyof BrokerParams]?: unknown };
 export interface BrokerRequest { id: RequestId; method: string; params?: BrokerParams }
 export interface ChromeRequest { id: string | number; method: string; params: ChromeParams; deadline?: number }
-interface ApprovalRef { id: string; reason: string; expires: string; waited?: number }
+// KIND-REPLY: a held reply names the action's kind and, where one exists, the browser_grant rules that would cover it.
+interface ApprovalRef { id: string; reason: string; expires: string; waited?: number; holdKind?: string; grantRules?: string[] }
 export interface WireError { code?: string; message: string; approval?: ApprovalRef }
 export interface Reply<T = unknown> { id: RequestId; result?: T; error?: WireError }
 export interface TabInfo { id?: number; tabId?: number; tab?: number; url?: string; title?: string; active?: boolean; group?: string; groupId?: number; windowId?: number; index?: number; frozen?: boolean; discarded?: boolean }

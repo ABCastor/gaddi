@@ -1,7 +1,8 @@
 // daemon/grants.ts — session grants: the user lets ONE chat skip a few holds, for a while.
 //
 // Invariants (each is falsified by a mutation in tests/gates/session-grant-mutations.test.sh):
-//  1. Only three permissions exist: upload, post and delete. A hold whose reason is not in the tables
+//  1. Only five permissions exist: upload, post, delete, script and checkout (the last two are judged by kind,
+//     checkKindGrant below). For upload, post and delete, a hold whose reason is not in the tables
 //     below stays held. Money, sends, sign-in, security, protected addresses, keys, navigation,
 //     extension operations and any verb an overlay adds are not listed, so they can never be waived.
 //     Unknown means held.
@@ -17,8 +18,10 @@ import crypto from 'node:crypto';
 import { isRecord } from '../shared/protocol.ts';
 import { UPLOAD_HOLD, fold, hostOf, phraseIn, protections, rx, ownPatterns, zoneSite } from './policy.ts';
 import type { Policy, PolicyCheck } from './policy.ts';
+import { actionKinds, GRANTABLE, PATTERN_KINDS } from './kinds.ts';
+import type { KindFacts } from './kinds.ts';
 
-export type GrantPermission = 'upload' | 'post' | 'delete';
+export type GrantPermission = typeof GRANTABLE[number];
 export interface GrantRule { permission: GrantPermission; origin: string; path: string }
 export interface GrantSpec { session: string; rules: GrantRule[]; minutes: number; label?: string }
 // `approver` is set only when the user answered from another device (remote.ts); a Touch ID grant has none.
@@ -30,7 +33,7 @@ export type GrantEnd = 'expired' | 'session-ended' | 'revoked';
 export const GRANT_MINUTES = { min: 5, max: 720 };
 export const GRANT_RULES_MAX = 100, GRANT_RULE_CHARS = 300, GRANT_URL_CHARS = 200, GRANT_LABEL_CHARS = 60;
 
-const PERMISSIONS: readonly string[] = ['upload', 'post', 'delete'];
+const PERMISSIONS: readonly string[] = GRANTABLE;
 export const isPermission = (value: unknown): value is GrantPermission => typeof value === 'string' && PERMISSIONS.includes(value);
 // Invariant 1: these two lists are the whole of what a grant can waive, in folded spelling.
 const POST_VERBS = ['post', 'publish', 'pubblica', 'share', 'condividi'];
@@ -52,7 +55,7 @@ export function permissionFor(kind: GrantScope['kind'], reason: string | undefin
 }
 
 // ---------------------------------------------------------------- request validation
-const NEVER = 'only upload, post and delete can be granted for a chat. Payments, purchases, sends, sign-in and security changes can never be granted: they stay held every time';
+const NEVER = 'only upload, post, delete, script and checkout can be granted for a chat. Payments, purchases, sends, sign-in and security changes can never be granted: they stay held every time';
 export const ruleString = (rule: GrantRule) => `${rule.permission} ${rule.origin}${rule.path}`;
 
 function parseRule(input: unknown, policy: Policy): GrantRule {
@@ -60,7 +63,7 @@ function parseRule(input: unknown, policy: Policy): GrantRule {
   const words = input.trim().split(/\s+/);
   const permission = words[0].toLowerCase();
   if (!isPermission(permission)) throw new Error(`"${permission.slice(0, 20)}" cannot be granted: ${NEVER}`);
-  if (words.length !== 2) throw new Error('each rule must look like "<upload|post|delete> <https address prefix>"');
+  if (words.length !== 2) throw new Error('each rule must look like "<upload|post|delete|script|checkout> <https address prefix>"');
   const text = words[1];
   const bad = (why: string): never => { throw new Error(`rule address ${why}`); };
   if (text.length > GRANT_URL_CHARS) bad(`is longer than ${GRANT_URL_CHARS} characters`);
@@ -82,7 +85,8 @@ function parseRule(input: unknown, policy: Policy): GrantRule {
   // A site Gaddi refuses outright, or an address on the protected list, is never worth a grant.
   const { hosts, patterns } = protections(policy);
   if (hosts.some(host => rx(host)?.test(hostOf(canonical)))) bad('is on a protected site: it can never be granted');
-  if (patterns.some(pattern => rx(pattern)?.test(canonical))) bad('is a protected address (payments, security, account closure): it can never be granted');
+  // A checkout rule may name a checkout page: that is what it is for. Every other protected address stays refused.
+  if (patterns.some(pattern => !(permission === 'checkout' && PATTERN_KINDS[pattern] === 'checkout') && rx(pattern)?.test(canonical))) bad('is a protected address (payments, security, account closure): it can never be granted');
   return { permission, origin: url.origin, path };
 }
 
@@ -190,6 +194,27 @@ export function checkGrant(grants: readonly Grant[], policy: Policy, pageURL: st
   if (check.outcome !== 'hold' || grants.length === 0) return check;
   return waive((needed, target) =>
     grants.find(grant => grant.rules.some(rule => rule.permission === needed && covers(rule, target))), policy, pageURL, check, scope);
+}
+// KIND-GRANT: the script and checkout permissions, judged by kind (daemon/kinds.ts) rather than by reason. Invariants
+// (falsified in tests/policy/kinds.ts and tests/gates/kinds-mutations.test.sh):
+//  1. Only an action that carries script or checkout is judged here; upload, post and delete keep `waive` above unchanged.
+//  2. Every kind the action carries must be a grant permission, covered by a rule of this chat's grants on EVERY address
+//     it touches (the document that acts, the tab, a link's destination). So a script on a payment or account page
+//     (money, account), a protected address of the user's (custom) or a checkout verb on a payment page (money) stays held.
+//  3. A deny-rule host is never covered, as no grant rule can name one.
+export function checkKindGrant(grants: readonly Grant[], policy: Policy, check: PolicyCheck, facts: KindFacts): GrantCheck {
+  if (check.outcome !== 'hold' || grants.length === 0) return check;
+  const kinds = actionKinds(policy, check, facts);
+  if (!kinds.some(kind => kind === 'script' || kind === 'checkout') || !kinds.every(kind => isPermission(kind))) return check;
+  const urls = facts.urls.filter((url): url is string => !!url).map(parseURL);
+  if (!urls.length || urls.some(url => !url || protections(policy).hosts.some(host => rx(host)?.test(hostOf(url.href))))) return check;
+  let id: string | undefined;
+  for (const kind of kinds) for (const url of urls as URL[]) {
+    const grant = grants.find(grant => grant.rules.some(rule => rule.permission === kind && covers(rule, url)));
+    if (!grant) return check;
+    id ??= grant.id;
+  }
+  return { outcome: 'allow', reason: 'session grant', grant: id };
 }
 
 // TEST-ZONE: a site the user marked as his own test ground. On it, for every caller and until he removes it, the
@@ -319,6 +344,8 @@ export function checkGitHubOwn(policy: Policy, pageURL: string, check: PolicyChe
 
 // Whether a grant rule asks for nothing a test zone does not already give.
 export function zoneCoversRule(policy: Policy, rule: GrantRule) {
+  // A zone waives neither scripts nor checkout, so those rules always need the grant.
+  if (rule.permission === 'script' || rule.permission === 'checkout') return false;
   const url = parseURL(rule.origin + rule.path);
   return !!url && zoneCovers(policy, url);
 }

@@ -158,7 +158,9 @@ export function createRemote({ statePath, keyPath, proofs, emit = () => {}, log 
   // trusted. Unknown means no.
   function eligible(a: StoredApproval, facts: RemoteFacts | undefined, policy: Policy): boolean {
     if (!active || a.status !== 'pending') return false;
-    if (a.kind === 'grant') return isGrantSpec(a.grant) && a.grant.minutes <= REMOTE_GRANT_MINUTES && a.grant.rules.length <= 20;
+    // KIND-GRANT: the phone's tier is not widened, so a grant request naming script or checkout waits for Touch ID.
+    if (a.kind === 'grant') return isGrantSpec(a.grant) && a.grant.minutes <= REMOTE_GRANT_MINUTES && a.grant.rules.length <= 20
+      && a.grant.rules.every(rule => rule.permission === 'upload' || rule.permission === 'post' || rule.permission === 'delete');
     if (a.kind !== 'click' && a.kind !== 'press' && a.kind !== 'upload') return false;
     return facts !== undefined && facts.scope.kind === a.kind
       && remoteWaivable(policy, facts.pageURL, { outcome: 'hold', reason: facts.reason }, facts.scope);

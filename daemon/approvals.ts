@@ -11,8 +11,14 @@ import { sendRule, uploadSite, UPLOAD_HOLD } from './policy.ts';
 import type { SendRule } from './policy.ts';
 import type { GrantScope, GrantSpec } from './grants.ts';
 import { durationText } from './grants.ts';
+import { AT_STAKE, rememberedKind } from './kinds.ts';
+import type { Kind } from './kinds.ts';
 
-export interface ApprovalRecord { id: string; kind: string; tab: number | null; caller: string; url: string; detail: string; reason: string; actionHash: string; status: string; createdAt: string; expiresAt: string; resolvedAt?: string; by?: string; decidedAt?: string; usedAt?: string; imagePath?: string; box?: ImageBox; targetSelector?: string; rememberable?: boolean; grant?: GrantSpec; context?: ApprovalContext; scope?: CoverView }
+export interface ApprovalRecord { id: string; kind: string; tab: number | null; caller: string; url: string; detail: string; reason: string; actionHash: string; status: string; createdAt: string; expiresAt: string; resolvedAt?: string; by?: string; decidedAt?: string; usedAt?: string; imagePath?: string; box?: ImageBox; targetSelector?: string; rememberable?: boolean; grant?: GrantSpec; context?: ApprovalContext; scope?: CoverView;
+  // KIND-TABLE and KIND-CARD: what could go wrong, the one at-stake line of an always-asking kind, the "Always allow <kind>
+  // on <site>" this card offers, and the session-grant rules an agent may ask for instead. Display and offer only: none of
+  // it is in the action hash; an Always allow is signed with its kind and site (proof.ts approvalMessage).
+  holdKind?: Kind; atStake?: string; alwaysKind?: { kind: string; site: string }; grantRules?: string[] }
 // Who asked and why, as the user reads it on every card: the agent harness, its chat's title, the project and the
 // agent's one-line purpose. Invariant: display only. It is not part of the action hash, the remote digest or any
 // signed message, so these words can explain a request but never change what an approval allows. Everything but
@@ -50,7 +56,7 @@ export type ApprovalAction = { method: string; caller: string; url: string; [key
 // Persisted JSON is retained verbatim. Only its action binding was historically required.
 export type StoredApproval = { [K in keyof ApprovalRecord]?: unknown } & Record<string, unknown>;
 // `waited`: the seconds a held call already waited for the user's answer (HELD-WAIT), so the agent is told it did.
-export type StoredApprovalRef = { id: unknown; reason: unknown; expires: unknown; waited?: number };
+export type StoredApprovalRef = { id: unknown; reason: unknown; expires: unknown; waited?: number; holdKind?: unknown; grantRules?: unknown };
 
 export class GateError extends Error {
   code: string;
@@ -83,7 +89,11 @@ export function publicView({ actionHash, targetSelector, grant, ...record }: Sto
       ? uploadSite(record.url) : sendRule(record.url, record.kind, record.reason)?.site : undefined;
   return site ? { ...record, site } : record;
 }
-export function approvalRef(a: StoredApproval) { return { id: a.id, reason: a.reason, expires: a.expiresAt }; }
+// The held reply names the kind and, where one exists, the session-grant rules the agent could ask for (KIND-REPLY).
+export function approvalRef(a: StoredApproval) {
+  return { id: a.id, reason: a.reason, expires: a.expiresAt, ...(a.holdKind ? { holdKind: a.holdKind } : {}),
+    ...(Array.isArray(a.grantRules) && a.grantRules.length ? { grantRules: a.grantRules } : {}) };
+}
 // What a remote approver signs for one request: kind, id and the detail text the user reads, so a decision
 // cannot be moved to another request or to a request whose text changed.
 export function remoteDigest(a: { kind?: unknown; id?: unknown; detail?: unknown }) {
@@ -241,7 +251,8 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
       abort?.then(finish, finish);
     });
   }
-  function hold({ kind, tab = null, caller, url, detail, reason, action, picture, targetSelector, rememberable = false, grant, remoteFacts, extendedWait = false, context, binding, scope }: { kind: string; tab?: unknown; caller: string; url: unknown; detail: string; reason?: string; action: ApprovalAction; picture?: unknown; targetSelector?: string; rememberable?: boolean; grant?: GrantSpec; remoteFacts?: RemoteFacts; extendedWait?: boolean; context?: ApprovalContext; binding?: Binding; scope?: CoverView }) {
+  function hold({ kind, tab = null, caller, url, detail, reason, action, picture, targetSelector, rememberable = false, grant, remoteFacts, extendedWait = false, context, binding, scope, holdKind, choices }: { kind: string; tab?: unknown; caller: string; url: unknown; detail: string; reason?: string; action: ApprovalAction; picture?: unknown; targetSelector?: string; rememberable?: boolean; grant?: GrantSpec; remoteFacts?: RemoteFacts; extendedWait?: boolean; context?: ApprovalContext; binding?: Binding; scope?: CoverView;
+    holdKind?: Kind; choices?: { alwaysKind?: { kind: string; site: string }; grantRules?: string[] } }) {
     expire();
     const hash = actionHash(action);
     const existing = pendingFor(action, targetSelector);
@@ -255,6 +266,9 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
       context: Object.freeze({ ...(context ?? { agent: harnessName(caller) }) }),
       // GRANT-ORIGIN: the exact site(s) a grant from this card covers, and a plain line naming siblings it leaves out.
       // Display only, like context: not in the action hash or any signed message.
+      ...(holdKind ? { holdKind, ...(AT_STAKE[holdKind] ? { atStake: AT_STAKE[holdKind] } : {}) } : {}),
+      ...(choices?.alwaysKind ? { alwaysKind: Object.freeze({ ...choices.alwaysKind }) } : {}),
+      ...(choices?.grantRules?.length ? { grantRules: Object.freeze([...choices.grantRules]) } : {}),
       ...(scope ? { scope: Object.freeze({ covers: Object.freeze([...scope.covers]), ...(scope.hint ? { hint: scope.hint } : {}) }) } : {}),
       // A session grant's text is built by the broker from validated parts (no queries; its label is cleaned
       // first) and is exactly what the user signs, so it is stored as built and never rewritten.
@@ -314,13 +328,15 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
     return view(a);
   }
   function signed(id: unknown, verb: 'grant' | 'deny', proof: unknown, verifier: ReturnType<typeof createProofVerifier>, message: typeof approvalMessage,
-    { remember = false, onRemember }: { remember?: unknown; onRemember?: (site: string, send?: SendRule) => void } = {}) {
+    { remember = false, onRemember }: { remember?: unknown; onRemember?: (site: string, send?: SendRule, kind?: string) => void } = {}) {
     const a = get(id);
     if (a.status !== 'pending') throw new GateError('approval-invalid', `approval ${id} is not pending`);
     const send = a.rememberable === true ? sendRule(a.url, a.kind, a.reason) : undefined;
     const upload = a.rememberable === true && a.kind === 'upload' && a.reason === UPLOAD_HOLD ? uploadSite(a.url) : undefined;
-    if (typeof remember !== 'boolean' || remember && (verb !== 'grant' || a.kind !== 'signin' && !send && !upload)) {
-      throw new GateError('approval-invalid', 'remember requires a boolean on a sign-in grant, eligible send grant or eligible upload grant');
+    // KIND-CARD: "Always allow <kind> on <site>" for script, checkout, delete and post.
+    const always = rememberedKind(a);
+    if (typeof remember !== 'boolean' || remember && (verb !== 'grant' || a.kind !== 'signin' && !send && !upload && !always)) {
+      throw new GateError('approval-invalid', 'remember requires a boolean on a sign-in grant, eligible send grant, eligible upload grant or a card that offers Always allow');
     }
     verifier.verify(proof, message(verb, a, isRecord(proof) ? proof.ts : undefined, remember));
     // Verification and journal writes can cross the request deadline.
@@ -328,7 +344,8 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
     // Durable policy must be saved before a remember decision can resolve the hold.
     if (remember) {
       if (!onRemember) throw new GateError('approval-invalid', 'remember storage unavailable');
-      onRemember(send?.site ?? upload ?? signinSite(a.url), send);
+      if (always && !send && !upload && a.kind !== 'signin') onRemember(always.site, undefined, always.kind);
+      else onRemember(send?.site ?? upload ?? signinSite(a.url), send);
     }
     resolve(a, verb === 'grant' ? 'granted' : 'denied', { by: 'signed-proof' });
     return view(a);

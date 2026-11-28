@@ -6,8 +6,9 @@ import { GateError } from './approvals.ts';
 import { signinSite } from './signin.ts';
 import { sendRule, uploadSite, zoneSite, UPLOAD_HOLD } from './policy.ts';
 import type { SendRule } from './policy.ts';
+import { rememberedKind } from './kinds.ts';
 
-export function approvalMessage(verb: string, a: Pick<StoredApproval, "id" | "kind" | "tab" | "detail" | "url" | "reason" | "rememberable">, ts: unknown, remember = false) {
+export function approvalMessage(verb: string, a: Pick<StoredApproval, "id" | "kind" | "tab" | "detail" | "url" | "reason" | "rememberable" | "alwaysKind">, ts: unknown, remember = false) {
   const digest = crypto.createHash('sha256').update(a.detail as string, 'utf8').digest('hex');
   const message = `${verb}|${a.id}|${a.kind}|${a.tab ?? ''}|${digest}|${ts}`;
   if (!remember) return message;
@@ -18,7 +19,10 @@ export function approvalMessage(verb: string, a: Pick<StoredApproval, "id" | "ki
     if (site) return `${message}|remember|${site}`;
   }
   const send = a.rememberable === true ? sendRule(a.url, a.kind, a.reason) : undefined;
-  if (!send) throw new GateError('approval-invalid', 'only a sign-in grant, eligible send grant or eligible upload grant can remember a site');
+  // KIND-CARD: an Always allow <kind> on <site> signs its kind and site, in a form of its own no other remember shares.
+  const always = send ? undefined : rememberedKind(a);
+  if (always) return `${message}|remember-kind|${always.kind}|${always.site}`;
+  if (!send) throw new GateError('approval-invalid', 'only a sign-in grant, eligible send grant, eligible upload grant or a card that offers Always allow can remember a site');
   return `${message}|remember|${send.site}|${send.reason}`;
 }
 

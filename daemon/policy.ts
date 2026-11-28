@@ -5,6 +5,8 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { isRecord, parseJSON, errorMessage } from '../shared/protocol.ts';
+import { kindSettingsShape, kindSite, normalKinds } from './kinds.ts';
+import type { KindSettings } from './kinds.ts';
 
 interface PolicyData {
  version: number; comment?: string;
@@ -19,6 +21,9 @@ interface PolicyData {
  zones?: { sites: string[]; sandbox?: string[] };
  // Standing allowances set in the defaults (GITHUB-OWN): the user's own GitHub account prefixes.
  allowances?: { github_own: string[] };
+ // KIND-SETTINGS (daemon/kinds.ts): the user's switches for script, checkout, upload, delete, post and signin, and the
+ // sites where script, checkout, delete and post are allowed. Absent: every kind asks, exactly as before.
+ kinds?: KindSettings;
  browser: { window: 'own' | 'shared'; show: 'attention' | 'front' };
 }
 export interface Policy extends PolicyData { off: boolean; sources: string[] }
@@ -82,6 +87,8 @@ const schema: Schema = {
   uploads: { remember: [exactOrigin] },
   zones: { sites: [exactOrigin], sandbox: [exactOrigin] },
   allowances: { github_own: [githubOwnPrefix] },
+  // Wrapped so kinds.ts, which imports this module, is only read when a policy is validated.
+  kinds: v => kindSettingsShape(v),
   browser: { window: v => v === 'own' || v === 'shared', show: v => v === 'attention' || v === 'front' },
 };
 function validate(value: unknown, shape: Schema = schema, at = 'policy', required = false): void {
@@ -144,6 +151,10 @@ export function loadPolicy({ overlay = path.join(process.env.GADDI_HOME || path.
   // zone, nor one on a site that could never be a zone (identity providers, refused hosts).
   for (const site of policy.zones?.sandbox ?? []) {
     if (zoneSite(site) !== site || !policy.zones?.sites.includes(site)) throw new Error('policy.zones.sandbox: invalid sandbox site');
+  }
+  // KIND-SETTINGS invariant 3: a hand edit cannot allow a kind on a deny-rule host or a site the user protected.
+  for (const entry of Object.values(policy.kinds ?? {})) {
+    if ((entry?.sites ?? []).some(site => !kindSite({ ...policy, off: !!off, sources }, site))) throw new Error('policy.kinds: a site on a refused host or a protected address cannot be allowed');
   }
   if (off) {
     log('!!!!!!!!!! GADDI_POLICY_OFF=1: EVERY GATE IS DISABLED. Test-only. Never run like this for real work. !!!!!!!!!!');
@@ -234,6 +245,23 @@ export function setSandbox(overlay: string, site: unknown, on: boolean, off = fa
   const sandbox = new Set(current.zones?.sandbox ?? []);
   if (on) sandbox.add(site as string); else sandbox.delete(site as string);
   return saveRememberedPolicy(overlay, { ...local, zones: { sites, ...(sandbox.size ? { sandbox: [...sandbox] } : {}) } }, off);
+}
+
+// KIND-SIGNED: called only after the daemon checked the change (a verified Touch ID signature when it allows more).
+// The settings replace the overlay's `kinds` whole; the same private atomic writer keeps the user's other rules.
+export function setKinds(overlay: string, settings: KindSettings, off = false): Policy {
+  validate({ kinds: settings });
+  const current = loadPolicy({ overlay, off });
+  // Checked before writing, so a refused site never reaches the overlay (where it would stop the broker).
+  for (const entry of Object.values(settings)) {
+    if ((entry?.sites ?? []).some(site => !kindSite(current, site))) throw new Error('policy.kinds: a site on a refused host or a protected address cannot be allowed');
+  }
+  const local: unknown = fs.existsSync(overlay) ? parseJSON(fs.readFileSync(overlay, 'utf8')) : {};
+  validate(local);
+  if (!isRecord(local)) throw new Error('Invalid policy overlay');
+  const { kinds: _old, ...rest } = local;
+  const normal = normalKinds(settings);
+  return saveRememberedPolicy(overlay, Object.keys(normal).length ? { ...rest, kinds: normal } : rest, off);
 }
 
 // Reject refused hosts and protected pages even when an overlay loosens ordinary holds.

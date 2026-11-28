@@ -25,7 +25,10 @@ interface CallMeta { caller: string; tab: unknown; url: unknown; tabs?: { tab: u
   // The asking chat's session key (as for grants); never audited or shown, only bound into a held action.
   chat?: string;
   // HELD-WAIT and SAME-ACTION: the approval this call spent without naming it (audited, and returned as `approved`).
-  approved?: string }
+  approved?: string;
+  // KIND-TABLE: the kind of a held action (and its at-stake line), and KIND-SETTINGS: the switch that allowed it, with
+  // the site when a site entry decided. Audited.
+  holdKind?: Kind; atStake?: string; setting?: Kind; settingSite?: string }
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -33,7 +36,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { coverView, coverLabel } from './grant-origin.ts';
 import type { CoverView } from './grant-origin.ts';
-import { loadPolicy, isContainer, setSigninRemember, setSendRemember, setUploadRemember, setZone, setSandbox, zoneSite, sendRule, uploadSite, checkRememberedSend, checkRememberedUpload, checkNavigation, checkClick, checkNames, checkPress, siteKeyVerb, checkType, checkEval, checkUpload, checkSignin, hostOf, UPLOAD_HOLD } from './policy.ts';
+import { loadPolicy, setKinds, isContainer, setSigninRemember, setSendRemember, setUploadRemember, setZone, setSandbox, zoneSite, sendRule, uploadSite, checkRememberedSend, checkRememberedUpload, checkNavigation, checkClick, checkNames, checkPress, siteKeyVerb, checkType, checkEval, checkUpload, checkSignin, hostOf, UPLOAD_HOLD } from './policy.ts';
 import { signinSite, listLogins, chooseLogin, runSignin, createLogin, getPassword, opDiagnostic, PASSWORD_UNAVAILABLE } from './signin.ts';
 import { createSigninSecrets } from './signin-secrets.ts';
 import { createOwnerNotices } from './owner-needed.ts';
@@ -46,6 +49,11 @@ import { createProofVerifier, approvalMessage, signinRevokeMessage, sendRevokeMe
 import { createGrants, checkGrant, checkZone, checkSandbox, checkGitHubOwn, sandboxCovers, zoneCoversRule, parseGrantRequest, grantDetail, isGrantSpec, ruleString, remoteWaivable } from './grants.ts';
 import type { GrantRule } from './grants.ts';
 import type { GrantScope } from './grants.ts';
+import { checkKindGrant } from './grants.ts';
+import { AT_STAKE, KINDS, SWITCHABLE, canonicalKinds, cardChoices, decideKind, kindSettingsShape, kindSite, kindsDigest, kindsLoosen, kindsSetMessage, normalKinds, reasonKind } from './kinds.ts';
+import type { Kind, KindFacts, KindSettings } from './kinds.ts';
+import { guardWaivedScript } from './script-seam.ts';
+import type { WaivedScript } from './script-seam.ts';
 import { createRemote } from './remote.ts';
 import { createBridge } from './bridge.ts';
 import { extensionCall } from './extensions.ts';
@@ -92,7 +100,7 @@ const signinSecrets = createSigninSecrets();
 // One sink for responses, errors, events and stored metadata, independent of policy or sign-in.
 const publicOutput = (value: unknown) => redactURLs(signinSecrets.redact(value, undefined, false));
 const subscribers = new Set<Socket>(), connections = new Set<Socket>();
-const nonAuditedMethods = new Set(['status', 'approvals.list', 'signin.remembered', 'sends.remembered', 'uploads.remembered', 'zones.list', 'bridge.status', 'bridge.health', 'events.subscribe', 'session.begin', 'remote.status', 'owner.notices']);
+const nonAuditedMethods = new Set(['status', 'approvals.list', 'signin.remembered', 'sends.remembered', 'uploads.remembered', 'zones.list', 'kinds.get', 'kinds.preview', 'bridge.status', 'bridge.health', 'events.subscribe', 'session.begin', 'remote.status', 'owner.notices']);
 interface Session { caller: string; owned: Set<number>; lastActivity: number; endedAt?: number }
 const sessions = new Map<string, Session>();
 // A tab put in front of the user is his from then on, whichever agent brought it forward.
@@ -271,9 +279,14 @@ function transactionFact(value: unknown, required: boolean) {
 // Invariant: grants exist only in this process. Nothing is loaded at startup, so a restart ends every one.
 const grants = createGrants({ minuteMs: GRANT_MINUTE_MS, emit, audit, log });
 
-async function gate({ kind, meta, detail, action, check, approval, capture, targetSelector, remoteScope }: { kind: string; meta: CallMeta; detail: string; action: ApprovalAction; check: PolicyCheck; approval: unknown; capture?: () => Promise<unknown>; targetSelector?: string;
+async function gate({ kind, meta, detail, action, check, approval, capture, targetSelector, remoteScope, kindFacts, onWaive }: { kind: string; meta: CallMeta; detail: string; action: ApprovalAction; check: PolicyCheck; approval: unknown; capture?: () => Promise<unknown>; targetSelector?: string;
   // The page and the raw name and destination the grant scan reads, kept beside the hold for remote approval.
-  remoteScope?: Omit<RemoteFacts, 'reason'> }) {
+  remoteScope?: Omit<RemoteFacts, 'reason'>;
+  // KIND-TABLE: what the action's kinds are judged from (its names and every address it touches). Without it the kind
+  // comes from the reason alone and no switch or kind grant applies (extension operations).
+  kindFacts?: KindFacts;
+  // KIND-SCRIPT-SEAM: asked before a switch or a grant waives the hold; false keeps it held (an unguarded script).
+  onWaive?: (by: WaivedScript['by']) => boolean }) {
   // Invariant: a held action belongs to the chat that asked. Another chat's identical request gets its own card
   // (with its own who and why) and cannot spend this one's approval. A CLI call has no chat and binds as before.
   if (meta.chat) action = { ...action, chat: meta.chat };
@@ -284,6 +297,23 @@ async function gate({ kind, meta, detail, action, check, approval, capture, targ
   const binding = bindingOf(action);
   if (approval) return approvals.consume(approval, action, targetRef, binding);
   if (check.outcome === 'allow') return;
+  // KIND-ORDER: deny rules and a retry with an approval came first. Then the user's switches, then this chat's script
+  // or checkout grant (kinds.ts, grants.ts:checkKindGrant); remembered sites, upload/post/delete grants, zones, sandboxes
+  // and the GitHub allowance were asked before the gate and are unchanged. With two modes, this order never changes an
+  // outcome, only which rule the audit credits.
+  const decision = kindFacts ? decideKind(policy, check, kindFacts) : undefined;
+  meta.holdKind = decision?.kind ?? reasonKind(policy, check.reason);
+  if (AT_STAKE[meta.holdKind]) meta.atStake = AT_STAKE[meta.holdKind];
+  if (decision?.allow && (onWaive?.({ setting: 'script', ...(decision.site ? { site: decision.site } : {}) }) ?? true)) {
+    meta.setting = decision.kind;
+    if (decision.site) meta.settingSite = decision.site;
+    return;
+  }
+  const kindGrant = kindFacts ? checkKindGrant(grants.active(meta.chat), policy, check, kindFacts) : check;
+  if (kindGrant.outcome === 'allow' && 'grant' in kindGrant && typeof kindGrant.grant === 'string' && (onWaive?.({ grant: kindGrant.grant }) ?? true)) {
+    meta.grantId = kindGrant.grant;
+    return;
+  }
   // SAME-ACTION: the user already approved this exact action for this caller and chat, and the agent asked again without
   // the id. It spends that approval (consume: single use, within its TTL, the same binding) instead of a second card.
   const granted = approvals.grantedFor(action, targetRef);
@@ -302,6 +332,8 @@ async function gate({ kind, meta, detail, action, check, approval, capture, targ
   const a = existing || approvals.hold({ kind, ...meta, detail, action, reason: check.reason, rememberable: check.rememberable, picture, targetSelector: targetRef, remoteFacts, context: meta.context, binding,
     // GRANT-ORIGIN: the exact site a remembered permission or a test zone from this card would cover. Display only.
     scope: actionCover(meta, meta.chat, remoteScope?.pageURL),
+    // KIND-CARD: the kind, and what the card may offer beyond Allow once (Always allow <kind> on <site>, grant rules).
+    holdKind: meta.holdKind, ...(decision ? { choices: cardChoices(policy, decision) } : {}),
     // AUTH-WAIT: only the existing grant-safe tier may wait longer, never money, sign-in or sends.
     extendedWait: remoteFacts !== undefined && remoteWaivable(policy, remoteFacts.pageURL, check, remoteFacts.scope) });
   if (existing) approvals.attach(existing, remoteFacts);
@@ -435,7 +467,8 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     if (params.foreground !== undefined && typeof params.foreground !== 'boolean') throw new Error('foreground must be boolean');
     meta.url = url;
     await gate({ kind: method, meta, detail: url, action: { method, caller: meta.caller, url, group, foreground: params.foreground ?? false },
-      check: zoneNavigation(checkNavigation(policy, url), url, meta), approval: params.approval });
+      check: zoneNavigation(checkNavigation(policy, url), url, meta), approval: params.approval,
+      kindFacts: { acting: url, urls: [url] } });
     const result = await request('open', { url, group, foreground: params.foreground === true });
     meta.tab = tabId(tabObject(result)); meta.url = tabObject(result)?.url || url;
     noteSite(grantSession(params), String(meta.url));
@@ -564,6 +597,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
       try {
         await gate({ kind: 'signin', meta, detail: title,
           check: creating ? creationCheck(site) : checkSignin(policy, site), approval: params.approval,
+          kindFacts: { urls: [site + '/'] },
           action: { method: 'signin', caller: meta.caller, url: pageURL, tab: resolvedTab, item: item.id, title, site, signup,
             ...(creating ? { create: params.create } : {}) } });
       } catch (error) {
@@ -603,6 +637,9 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
   }
   let targetSelector: string | undefined;
   let check: PolicyCheck = { outcome: 'allow' }, detail = method, gateKind = method;
+  // KIND-TABLE: what this action's kinds are judged from, set by each branch that can hold; and, for a writing script, how
+  // a waiver reaches the script guard (KIND-SCRIPT-SEAM).
+  let kindFacts: KindFacts | undefined, onWaive: ((by: WaivedScript['by']) => boolean) | undefined;
   // Names judged together on the document that acts and on the tab around it; neither's rules can be escaped.
   const judgeNames = (names: string[], control: { choice?: boolean; commit?: boolean }, scopeURL: string) => {
     const own = checkNames(policy, hostOf(scopeURL), names, control);
@@ -664,6 +701,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
         throw new GateError('denied', 'Generated download belongs to a different site');
       if (check.outcome === 'allow' && info.href && !generated) check = checkNavigation(policy, navigationURL(destination));
       if (check.outcome === 'allow' && scopeURL !== pageURL) check = checkNavigation(policy, navigationURL(scopeURL));
+      kindFacts = { name: [info.name, ...commit.held, ...(drop ? [drop.name] : [])].join(' ; '), acting: scopeURL, urls: [scopeURL, pageURL, destination || undefined] };
       check = checkRememberedSend(policy, scopeURL, method, check, info.name, destination);
       // A grant reads every name the click acts on, so a granted "delete" never carries an ungranted choice with it.
       check = grantCheck(check, { kind: 'click', name: [info.name, ...commit.held, ...(drop ? [drop.name] : [])].join(' ; '), destination }, scopeURL);
@@ -702,6 +740,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
       secretFill = { item: selection.item, site };
       check = checkSignin(policy, site);
       gateKind = 'signin';
+      kindFacts = { urls: [site + '/'] };
       detail = cleanDetail(`Fill the password of ${selection.item.title}`);
     } else {
       if (typeof params.text !== 'string') throw new Error('text must be a string');
@@ -779,6 +818,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     else check = strictest(check, composed.check.outcome === 'hold' && composed.check.reason?.startsWith('verb:')
       ? { outcome: 'hold', reason: 'enter-submits:' + composed.check.reason.slice('verb:'.length) } : composed.check);
     const gateName = [submitName, ...held, ...composed.held].filter(Boolean).join(' ; ');
+    kindFacts = { name: gateName, acting: scopeURL, urls: [scopeURL, pageURL] };
     if (asButton) check = checkRememberedSend(policy, scopeURL, 'click', check, composed.held.join(' ; '));
     check = checkRememberedSend(policy, scopeURL, method, check, submitName);
     check = grantCheck(check, { kind: asButton ? 'click' : 'press', name: gateName }, scopeURL);
@@ -795,6 +835,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     if (Object.keys(bound).length) args._description = bound;
   } else if (method === 'goto') {
     args.url = navigationURL(params.url); detail = args.url; check = zoneNavigation(checkNavigation(policy, args.url), args.url, meta);
+    kindFacts = { acting: args.url, urls: [args.url] };
   } else if (method === 'eval') {
     args.expression = requiredString(params.expression, 'expression');
     if (params.write !== undefined && typeof params.write !== 'boolean') throw new Error('write must be boolean');
@@ -807,6 +848,15 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
       if (check.outcome === 'hold' && args.expression.length > EVAL_WRITE_LIMIT)
         throw new Error(`a script to approve must be at most ${EVAL_WRITE_LIMIT} characters, so the card can show all of it`);
       args.write = true; detail = args.expression;
+      kindFacts = { acting: pageURL, urls: [pageURL] };
+      // KIND-SCRIPT-SEAM: a script a switch or a grant waived runs only under the script guard; without one it stays held.
+      const expression = args.expression;
+      onWaive = by => {
+        const guard = guardWaivedScript({ tab: resolvedTab, pageURL, expression, by, policy });
+        if (!guard) return false;
+        Object.assign(args, guard, { write: true });
+        return true;
+      };
     }
   } else if (method === 'select') {
     if (typeof params.value !== 'string') throw new Error('value must be a string'); args.value = params.value;
@@ -820,6 +870,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     const judged = judgeNames([info.name, ...chosen], { choice: true }, scopeURL);
     check = judged.check;
     if (check.outcome === 'allow' && scopeURL !== pageURL) check = checkNavigation(policy, navigationURL(scopeURL));
+    kindFacts = { name: [info.name, ...chosen].join(' ; '), acting: scopeURL, urls: [scopeURL, pageURL] };
     check = grantCheck(check, { kind: 'click', name: [info.name, ...chosen].join(' ; ') }, scopeURL);
     detail = `${cleanDetail(chosen[0] ?? params.value)}${info.name ? ` (${cleanDetail(info.name)})` : ''}`
       + `${scopeURL !== pageURL ? ` in ${cleanURL(scopeURL)}` : ''}`;
@@ -841,6 +892,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     // The file goes to the document that holds the field, so that site is what the gates judge.
     const scopeURL = actingURL(info.frameUrl, pageURL);
     check = checkUpload(policy);
+    kindFacts = { acting: scopeURL, urls: [scopeURL, pageURL] };
     // A remembered site covers its own pages only: a file into another site's embedded document
     // asks every time, and is never offered as remembered for the tab's site.
     if (scopeURL === pageURL) {
@@ -878,7 +930,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     delete args._description.transaction;
     if (!Object.keys(args._description).length) delete args._description;
   }
-  await gate({ kind: gateKind, meta, detail, check, approval: params.approval, targetSelector, remoteScope,
+  await gate({ kind: gateKind, meta, detail, check, approval: params.approval, targetSelector, remoteScope, kindFacts, onWaive,
     capture: targetSelector ? () => bridge.request('chrome.approvalCapture', { tab: resolvedTab,
       selector: targetSelector, checkedDescription: args._description, ...(method === 'press' ? { key: args.key } : {}),
       // The picture is of the judged option: the page checks the value's option against it.
@@ -1073,8 +1125,13 @@ function requestStanding(params: IncomingParams, meta: CallMeta) {
 }
 // Saves the user's signed "Always allow" for the kind of the approval being answered.
 function rememberSite(id: unknown) {
-  return (site: string, send?: SendRule) => {
-    if (send) {
+  return (site: string, send?: SendRule, kind?: string) => {
+    // KIND-CARD: "Always allow <kind> on <site>": the site joins that kind's list, signed with the answer (proof.ts).
+    if (kind) {
+      const settings = policy.kinds ?? {}, entry = settings[kind as keyof KindSettings] ?? {};
+      policy = setKinds(policyPath, { ...settings, [kind]: { ...entry, sites: [...(entry.sites ?? []), site] } }, policy.off);
+      emit('kinds.changed', kindsView());
+    } else if (send) {
       policy = setSendRemember(policyPath, send, true, policy.off);
       emit('sends.remembered', { rules: policy.sends?.remember ?? [] });
     } else if (approvals.get(id).kind === 'upload') {
@@ -1094,7 +1151,49 @@ function isStandingRequest(a: StoredApproval) {
 function standingView() {
   return { signin: policy.signin?.remember ?? [], uploads: policy.uploads?.remember ?? [],
     sends: (policy.sends?.remember ?? []).map(rule => ({ site: rule.site, kind: rule.kind, reason: rule.reason })),
-    zones: policy.zones?.sites ?? [] };
+    zones: policy.zones?.sites ?? [],
+    // KIND-SETTINGS: the six switches and where each is allowed, so an agent sees what runs without asking.
+    kinds: Object.fromEntries(SWITCHABLE.map(kind => [kind, { mode: policy.kinds?.[kind]?.mode ?? 'ask', sites: kindSites(kind) }])) };
+}
+// KIND-SETTINGS: the sites where a switchable kind is allowed. Upload and signin keep their remembered lists as theirs.
+function kindSites(kind: typeof SWITCHABLE[number]) {
+  return kind === 'upload' ? policy.uploads?.remember ?? [] : kind === 'signin' ? policy.signin?.remember ?? [] : policy.kinds?.[kind]?.sites ?? [];
+}
+// KIND-SETTINGS: how many distinct requests of each kind waited for the user in the last seven days, from the audit.
+function askedCounts() {
+  const since = Date.now() - 7 * 24 * 3600 * 1000, seen = new Map<string, Set<string>>();
+  for (const file of [`${auditPath}.1`, auditPath]) {
+    let text = '';
+    try { text = fs.readFileSync(file, 'utf8'); } catch (error) { if (hasErrorCode(error, 'ENOENT')) continue; throw error; }
+    for (const line of text.split('\n')) {
+      if (!line.includes('"holdKind"')) continue;
+      let entry: unknown;
+      try { entry = parseJSON(line); } catch { continue; }
+      if (!isRecord(entry) || entry.outcome !== 'hold' || typeof entry.holdKind !== 'string' || typeof entry.approval !== 'string'
+        || !(Date.parse(String(entry.ts)) >= since)) continue;
+      seen.set(entry.holdKind, (seen.get(entry.holdKind) ?? new Set()).add(entry.approval));
+    }
+  }
+  return (kind: string) => seen.get(kind)?.size ?? 0;
+}
+// KIND-SETTINGS: what the app's settings pane reads (kinds.get) and every kinds.changed event carries.
+function kindsView() {
+  const asked = askedCounts(), settings = normalKinds(policy.kinds ?? {});
+  return { switches: SWITCHABLE.map(kind => ({ kind, mode: settings[kind]?.mode ?? 'ask', sites: kindSites(kind), asked7d: asked(kind),
+      // Upload and signin sites are the remembered lists: added by a card's Always allow, removed by uploads.revoke or signin.revoke.
+      ...(kind === 'upload' || kind === 'signin' ? { sitesFrom: kind === 'upload' ? 'uploads.remember' : 'signin.remember' } : {}) })),
+    alwaysAsks: KINDS.filter(kind => !(SWITCHABLE as readonly string[]).includes(kind)).map(kind => ({ kind, asked7d: asked(kind) })),
+    settings, canonical: canonicalKinds(settings), digest: kindsDigest(settings) };
+}
+// KIND-SIGNED: a proposed change, checked as kinds.set checks it, before any signature is looked at. Invariant: a kind
+// without a switch, a mode other than ask or allow, or a site on a refused host or a protected address is refused here,
+// so no signature can lower those floors.
+function proposedKinds(value: unknown): KindSettings {
+  if (!kindSettingsShape(value)) throw new GateError('approval-invalid', 'kinds must name only script, checkout, upload, delete, post or signin, each with mode ask or allow, and sites (exact origins) only for script, checkout, delete and post');
+  for (const entry of Object.values(value)) {
+    if ((entry?.sites ?? []).some(site => !kindSite(policy, site))) throw new GateError('approval-invalid', 'a refused host or an address the user protected cannot be allowed');
+  }
+  return normalKinds(value);
 }
 
 // ---------------------------------------------------------------- session grants
@@ -1364,6 +1463,22 @@ const methods: Record<string, (params: IncomingParams, conn: Socket, meta: CallM
     emit('zones.changed', zonesView());
     return zonesView();
   },
+  // KIND-SETTINGS and KIND-SIGNED. Reading is open; a change that allows more (a switch to allow, a site added) needs the
+  // user's Touch ID signature over kinds.set|<digest of the exact new settings>|<ts>; one that only takes authority away
+  // (back to ask, a site removed) needs none, like ending a zone. A signature that is sent is always verified.
+  'kinds.get': () => kindsView(),
+  'kinds.preview': ({ kinds }) => {
+    const next = proposedKinds(kinds);
+    return { settings: next, canonical: canonicalKinds(next), digest: kindsDigest(next), loosens: kindsLoosen(policy.kinds ?? {}, next) };
+  },
+  'kinds.set': ({ kinds, proof }) => {
+    const next = proposedKinds(kinds);
+    if (proof !== undefined || kindsLoosen(policy.kinds ?? {}, next)) proofs.verify(proof, kindsSetMessage(next, isRecord(proof) ? proof.ts : undefined));
+    policy = setKinds(policyPath, next, policy.off);
+    const view = kindsView();
+    emit('kinds.changed', view);
+    return view;
+  },
   'approval.cancel': ({ id }) => ({ cancelled: approvals.cancel(id) }),
   // Article extraction can decode entities after HTML leaves the broker. Sanitize its final text too.
   'output.redact': ({ text }) => {
@@ -1589,6 +1704,8 @@ function callAudit(method: unknown, params: IncomingParams, meta: CallMeta, resu
     ...(meta.zone ? { zone: meta.zone } : {}),
     ...(meta.sandbox ? { sandbox: true } : {}),
     ...(meta.allowance ? { allowance: meta.allowance } : {}),
+    ...(meta.holdKind ? { holdKind: meta.holdKind } : {}), ...(meta.atStake ? { atStake: meta.atStake } : {}),
+    ...(meta.setting ? { setting: meta.setting } : {}), ...(meta.settingSite ? { settingSite: meta.settingSite } : {}),
     ...(meta.point ? { point: meta.point } : {}),
     ...(meta.to ? { to: meta.to } : {}), ...(meta.holdMs ? { holdMs: meta.holdMs } : {}),
     ...(meta.shot ? { shot: meta.shot } : {}),
