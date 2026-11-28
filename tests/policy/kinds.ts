@@ -78,10 +78,41 @@ check('ASSERT_KIND_K2_CART', () => {
   assert.equal(verbKind(base, 'delete account', `${SHOP}/cart`), 'account', 'deleting an account on a cart page is still an account change');
   // A path that only contains a segment named like a cart is not a cart: there "Delete" deletes something real.
   for (const page of ['/alice/cart/settings', '/home/basket', '/orgs/cart/people', '/mail/Cart/42', '/cart/checkout/confirm', '/basket/checkout/review',
-    '/cart/items/7/delete', '/account/cart'])
+    '/cart/items/7/delete', '/account/cart', '/ab/cart', '/my/basket', '/xx/carrello'])
     assert.equal(verbKind(base, 'delete', SHOP + page), 'delete', `a segment named like a cart is not the cart: ${page}`);
-  for (const page of ['/it/cart', '/en-gb/cart/', '/shop/cart', '/store/basket', '/checkout/cart/', '/gp/cart/view.html', '/cart/view'])
+  for (const page of ['/it/cart', '/en-gb/cart/', '/it_it/carrello', '/shop/cart', '/store/basket', '/checkout/cart/', '/gp/cart/view.html', '/cart/view', '/shopping-cart', '/cart.php'])
     assert.equal(cartPage(base, SHOP + page), true, `the whole path is the cart: ${page}`);
+});
+check('ASSERT_KIND_CART_INSIDE_STORE', () => {
+  const all = using({ checkout: { mode: 'allow' } });
+  // Removing from a cart is checkout only inside the store: a link that leads to another site keeps the delete.
+  assert.equal(allowed(all, 'verb:remove', on(`${SHOP}/cart`, 'Remove', [`${SHOP}/cart/remove?id=7`])), true, 'a Remove link inside the store runs');
+  assert.equal(allowed(all, 'verb:remove', on(`${SHOP}/cart`, 'Remove', ['https://files.example/api/delete?id=7'])), false, 'a Remove link to another site asks');
+  assert.deepEqual(actionKinds(base, hold('verb:remove'), on(`${SHOP}/cart`, 'Remove', ['https://files.example/api/delete?id=7'])).sort(), ['checkout', 'delete']);
+  assert.equal(allowed(all, 'verb:remove', { acting: `${SHOP}/cart`, urls: [`${SHOP}/cart`, 'https://files.example/api/delete?id=7'] }), false, 'the hold reason alone carries the delete');
+  assert.equal(allowed(all, 'url-pattern:/checkout', { name: 'Remove', acting: `${SHOP}/checkout/cart`, urls: [`${SHOP}/checkout/cart`, 'https://blog.example/post'] }), false,
+    'a cart embedded in another site: the delete in its name counts');
+});
+check('ASSERT_KIND_ACCOUNT_WORDS', () => {
+  const six = using({ script: { mode: 'allow' }, checkout: { mode: 'allow' }, upload: { mode: 'allow' }, delete: { mode: 'allow' }, post: { mode: 'allow' }, signin: { mode: 'allow' } });
+  for (const [name, page] of [['Delete my account', '/settings/x'], ['Elimina il mio account', '/profilo'], ['Remove security key', '/settings/keys'], ['Delete passkey', '/me'],
+    ['Delete', '/settings/two-factor'], ['Remove', '/account/passkeys'], ['Delete', '/settings/account'], ['Remove authenticator app', '/me'], ['Elimina profilo', '/me']] as const) {
+    assert.equal(displayKind(actionKinds(base, hold('verb:delete'), on(SHOP + page, name))), 'account', `${name} on ${page} is an account change`);
+    assert.equal(allowed(six, 'verb:delete', on(SHOP + page, name)), false, `${name} on ${page} asks with every switch on Allow`);
+  }
+  for (const [name, page] of [['Delete', '/files'], ['Remove member', '/orgs/acme/people'], ['Delete accounting report', '/reports'], ['Remove', '/accounts-payable/7']] as const)
+    assert.equal(allowed(six, 'verb:delete', on(SHOP + page, name)), true, `${name} on ${page} is a plain delete`);
+});
+check('ASSERT_KIND_ORDER_ADDRESS', () => {
+  const both = using({ checkout: { mode: 'allow' }, script: { mode: 'allow' } });
+  // An address inside a checkout that says the order is placed there is money, also when it is only opened.
+  for (const page of ['/checkout/place-order', '/checkout/submit', '/it/checkout/confirm', '/cassa/conferma', '/checkout/complete?id=7'])
+    assert.equal(allowed(both, 'url-pattern:/checkout', { acting: SHOP + page, urls: [SHOP + page], navigate: true }), false, `opening ${page} asks`);
+  assert.equal(allowed(both, 'verb:checkout', { name: 'Checkout', acting: `${SHOP}/cart`, urls: [`${SHOP}/cart`, `${SHOP}/checkout/submit`] }), false, 'a link that leads there asks');
+  for (const page of ['/checkout', '/it/checkout', '/checkout/shipping', '/checkout/cart', '/cassa'])
+    assert.equal(allowed(both, 'url-pattern:/checkout', { acting: SHOP + page, urls: [SHOP + page], navigate: true }), true, `opening ${page} is the walk`);
+  assert.equal(allowed(both, 'verb:delete', on(`${SHOP}/blog/submit`, 'Delete')), false, 'delete is not allowed here, so it asks as a delete');
+  assert.deepEqual(actionKinds(base, hold('verb:delete'), on(`${SHOP}/blog/submit`, 'Delete')), ['delete'], 'outside a checkout the word means nothing');
 });
 check('ASSERT_KIND_COMMIT_PAGE_ACTS', () => {
   const both = using({ checkout: { mode: 'allow' }, script: { mode: 'allow' }, signin: { mode: 'allow' }, delete: { mode: 'allow' } });

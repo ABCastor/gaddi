@@ -427,9 +427,10 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
                     _ = try KindsSave.save(draft, call: call, sign: { try self.keys.sign($0, context: context).signature })
                     DispatchQueue.main.async { self.kindsSaved(draft) }
                 } catch {
-                    // Shown in the pane; the edits stay, nothing is marked saved.
+                    // Shown in the pane; the edits stay, nothing is marked saved. The preview is asked again, so a
+                    // refusal caused by settings that changed meanwhile is not repeated from a stale answer.
                     let message = error.localizedDescription
-                    DispatchQueue.main.async { self.kindsError = message }
+                    DispatchQueue.main.async { self.kindsError = message; self.kindsPreview = nil; self.renderApprovals() }
                 }
             }
             return
@@ -441,7 +442,7 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
             DispatchQueue.main.async {
                 switch result {
                 case .success: self.kindsSaved(draft)
-                case .failure(let error): self.kindsError = error.localizedDescription
+                case .failure(let error): self.kindsError = error.localizedDescription; self.kindsPreview = nil
                 }
                 self.busy = false; self.render()
             }

@@ -80,7 +80,16 @@ export const REASON_PREFIXES = ['verb:', 'enter-submits:', 'url-pattern:', 'key:
 // cart word, and at most a view tail. /cart, /it/cart/, /cart.html, /checkout/cart and /gp/cart/view.html are carts.
 // Invariant: a path that merely contains a segment named cart is not one. /alice/cart/settings is a repository's
 // settings and /home/basket a folder, where "Delete" deletes something real; /cart/checkout/confirm is a checkout page.
-const CART_PATH = /^(?:\/[a-z]{2}(?:[-_][a-z]{2})?)?(?:\/(?:gp|shop|store|checkout))?\/(?:cart|carrello|basket)(?:\/|\.html?|\/view(?:\.html?)?\/?)?$/;
+// The language segment is a known store language or a language-region pair, never any two letters: /ab/cart is a
+// repository named cart and /my/basket a folder.
+const CART_LANGUAGE = '(?:it|en|de|fr|es|pt|nl|us|uk|gb|ie|ca|au|ch|at|be|se|no|dk|fi|pl|[a-z]{2}[-_][a-z]{2})';
+const CART_PATH = new RegExp(`^(?:/${CART_LANGUAGE})?(?:/(?:gp|shop|store|checkout))?/(?:cart|carrello|basket|shopping-cart)(?:/|\\.html?|\\.php|/view(?:\\.html?)?/?)?$`);
+// Names and addresses that make a held action an account change whatever verb held it: "Delete my account" and
+// "Remove security key" are held as deletes, and must not run because the user allowed deleting.
+const ACCOUNT_NAMES = /(?:^|[^\p{L}\p{N}])(?:account|conto|profile|profilo|password|passkeys?|security keys?|chiave di sicurezza|two[- ]factor|2fa|mfa|authenticator|autenticazione|recovery|recupero|membership|subscription|abbonamento|iscrizione)(?![\p{L}\p{N}])/iu;
+const ACCOUNT_PATHS = /\/(?:two-factor|2fa|mfa|passkeys?|security-keys?|authenticator|recovery|settings\/(?:account|profile|profilo)|account\/(?:delete|close|deactivate|elimina|chiudi))(?:[/.?#]|$)/i;
+// An address inside a checkout whose words say the order is sent there: opening it is not the walk.
+const ORDER_PATHS = /\/(?:place|submit|complete|confirm|conferma|finali[sz]e|process)[a-z-]*(?:[/.?#]|$)/i;
 const parse = (url: string | undefined) => { try { return url ? new URL(url) : undefined; } catch { return undefined; } };
 function patternKinds(policy: Policy, url: string | undefined): Kind[] {
   if (!url) return [];
@@ -126,6 +135,19 @@ export function actionKinds(policy: Policy, check: PolicyCheck, facts: KindFacts
     if (phraseIn(facts.name, verb)) kinds.add(verbKind(policy, verb, facts.acting));
   }
   for (const url of facts.urls) for (const kind of patternKinds(policy, url)) kinds.add(kind);
+  // Invariant (K2): removing from a cart is checkout only inside the store. When the action also touches another site
+  // (a "Remove" link on a cart page that leads elsewhere, a cart embedded in another site's page) the delete counts.
+  if (facts.urls.some(url => url && originOf(url) !== originOf(facts.acting))) {
+    if (reasonKind(policy, check.reason) === 'delete') kinds.add('delete');
+    if (facts.name) for (const verb of new Set([...protections(policy).verbs, ...policy.hold.verbs])) {
+      if (phraseIn(facts.name, verb) && verbKind(policy, verb) === 'delete') kinds.add('delete');
+    }
+  }
+  // Invariant: a held action whose name or address speaks of the account or its security is an account change, whatever
+  // verb held it. Only what is already held is classified here; nothing new is held.
+  if (facts.name && ACCOUNT_NAMES.test(facts.name) || facts.urls.some(url => ACCOUNT_PATHS.test(parse(url)?.pathname ?? ''))) kinds.add('account');
+  // Invariant: an address inside a checkout that says the order is placed there is money, also when it is only opened.
+  if (facts.urls.some(url => commitPage(policy, url) && ORDER_PATHS.test(parse(url)?.pathname ?? ''))) kinds.add('money');
   // Invariant (K2, K5.1): the page where the order is placed is money for whatever ACTS in it. A held click, key, choice,
   // sign-in or script whose own document is a checkout page other than the cart, or a payment page, carries money, also
   // when that document is embedded in another site's page; so allowing checkout or scripts never waives it. Opening
