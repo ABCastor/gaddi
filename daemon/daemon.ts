@@ -33,7 +33,8 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { coverView, coverLabel } from './grant-origin.ts';
 import type { CoverView } from './grant-origin.ts';
-import { loadPolicy, isContainer, setSigninRemember, setSendRemember, setUploadRemember, setZone, setSandbox, zoneSite, sendRule, uploadSite, checkRememberedSend, checkRememberedUpload, checkNavigation, checkClick, checkNames, checkPress, siteKeyVerb, checkType, checkEval, checkUpload, checkSignin, hostOf, UPLOAD_HOLD } from './policy.ts';
+import { loadPolicy, isContainer, setSigninRemember, setSendRemember, setUploadRemember, setZone, setSandbox, zoneSite, sendRule, uploadSite, checkRememberedSend, checkRememberedUpload, checkNavigation, checkClick, checkNames, checkPress, siteKeyVerb, checkType, checkEval, checkUpload, checkSignin, hostOf, UPLOAD_HOLD, EVAL_WRITE_HOLD } from './policy.ts';
+import { runGuardedScript, scriptGuardTestSwitch } from './script-guard.ts';
 import { signinSite, listLogins, chooseLogin, runSignin, createLogin, getPassword, opDiagnostic, PASSWORD_UNAVAILABLE } from './signin.ts';
 import { createSigninSecrets } from './signin-secrets.ts';
 import { createOwnerNotices } from './owner-needed.ts';
@@ -602,7 +603,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     return result;
   }
   let targetSelector: string | undefined;
-  let check: PolicyCheck = { outcome: 'allow' }, detail = method, gateKind = method;
+  let check: PolicyCheck = { outcome: 'allow' }, detail = method, gateKind = method, guarded = false;
   // Names judged together on the document that acts and on the tab around it; neither's rules can be escaped.
   const judgeNames = (names: string[], control: { choice?: boolean; commit?: boolean }, scopeURL: string) => {
     const own = checkNames(policy, hostOf(scopeURL), names, control);
@@ -803,6 +804,11 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     // exact script (no grant, zone, sandbox, remembered site or phone answers it). With the gates off it runs as before.
     const write = params.write === true || policy.off === true;
     check = checkEval(policy, args.expression, write);
+    // SCRIPT-GUARD seam: a writing script held only for being one (never a deny pattern, which checkEval returned
+    // first, invariant 4; never one carrying the user's approval, which keeps today's unguarded path, invariant 2)
+    // runs guarded without a card. Invariant 1: only the test switch opens it until the user's setting is connected.
+    if (write && check.outcome === 'hold' && check.reason === EVAL_WRITE_HOLD && params.approval === undefined
+      && scriptGuardTestSwitch()) { guarded = true; check = { outcome: 'allow', reason: 'script-guard' }; meta.reason = 'script-guard'; }
     if (write) {
       if (check.outcome === 'hold' && args.expression.length > EVAL_WRITE_LIMIT)
         throw new Error(`a script to approve must be at most ${EVAL_WRITE_LIMIT} characters, so the card can show all of it`);
@@ -944,7 +950,9 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
         sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
     } finally { await request('downloadEnd',captureArgs).catch(()=>{}); }
   }
-  const rawResult = await request(method === 'look' ? 'read' : method, args);
+  const rawResult = guarded ? await runGuardedScript({ request, args, policy, pageURL,
+    audit: refused => audit({ ts: new Date().toISOString(), caller: meta.caller, method: 'eval.guard', tab: meta.tab, url: cleanURL(pageURL), outcome: 'deny', refused }) })
+    : await request(method === 'look' ? 'read' : method, args);
   const result = isRecord(rawResult) ? rawResult : undefined;
   if (typeof result?.url === 'string') { pageURL = result.url; meta.url = pageURL; }
   if (method === 'look') {
