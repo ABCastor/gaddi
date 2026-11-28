@@ -36,7 +36,7 @@ export type GuardDecide = (check: PolicyCheck, facts: GuardFacts) => GuardDecisi
 export const refuseHeld: GuardDecide = check => check.outcome === 'allow' ? 'run' : 'refuse';
 // The extension's wire for one guarded script (shared/protocol.ts does not declare it: see the round's notes).
 export type GuardParams = ChromeParams & { guard: { id: string; answer?: { seq: number; run: boolean; message?: string } } };
-export interface GuardRefusal { kind: GuardAction['kind']; via: string; reason: string; to?: string; message: string }
+export interface GuardRefusal { kind: GuardAction['kind'] | 'unknown'; via: string; reason: string; to?: string; message: string }
 
 // SCRIPT-GUARD invariant 1: until the user's setting for scripts is connected (the lead's seam), no broker a person
 // starts runs a writing script without its card. The guarded mode is reached only through this switch, which holds
@@ -184,7 +184,7 @@ function refusal(action: GuardAction | undefined, check: PolicyCheck, pageURL: s
   }
   const message = `SCRIPT_GUARD: Gaddi refused ${what} (${outcome}: ${reason}); nothing was done. `
     + (check.outcome === 'deny' ? 'No tool may do this.' : `Use ${tool}, which asks the user.`);
-  return { kind: action?.kind ?? 'click', via: action?.via ?? 'unknown', reason: `${outcome}: ${reason}`, ...(to ? { to } : {}), message };
+  return { kind: action?.kind ?? 'unknown', via: action?.via ?? 'unknown', reason: `${outcome}: ${reason}`, ...(to ? { to } : {}), message };
 }
 
 // SCRIPT-GUARD: run one writing script guarded. The extension pauses the page at each guarded call and waits on a

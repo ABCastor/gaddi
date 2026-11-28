@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+TEST_FILE="${BASH_SOURCE[0]}"
+source "$(dirname "$TEST_FILE")/_lib.sh"
+gate_main || exit 1
+
+# SCRIPT-GUARD falsification: each mutation breaks one invariant in a disposable copy of the broker, and the check that
+# guards it must go red by name, with the checks before it still green.
+COPY=$(mktemp -d "$REPO/tests/.state/script-guard-XXXXXX")
+trap 'rm -rf "$COPY"' EXIT # Disposable mutation sources only.
+mkdir -p "$COPY/tests/fixtures" "$COPY/tests/.state" "$REPO/tests/.state/logs"
+cp -R "$REPO/daemon" "$REPO/mcp" "$REPO/shared" "$REPO/policy" "$REPO/cli" "$COPY/"
+cp "$REPO"/tests/fixtures/*.ts "$COPY/tests/fixtures/"
+ln -s "$REPO/tests/mcp" "$COPY/tests/mcp"
+mutate() { # <name> <file> <exact text> <replacement> <check that must go red> <check that must still pass>
+  local name=$1 file=$2 marker=$3 replacement=$4 assertion=$5 before=$6
+  cp "$REPO/daemon/daemon.ts" "$COPY/daemon/daemon.ts"; cp "$REPO/daemon/script-guard.ts" "$COPY/daemon/script-guard.ts"
+  if [[ $(grep -cF -- "$marker" "$COPY/$file") -ne 1 ]]; then echo "FAIL $name mutation point is missing"; exit 1; fi
+  node -e 'const fs=require("fs"),[f,m,r]=process.argv.slice(1);fs.writeFileSync(f,fs.readFileSync(f,"utf8").replace(m,r))' "$COPY/$file" "$marker" "$replacement"
+  local log="$REPO/tests/.state/logs/script-guard-$name-falsified.log"
+  if env -u GADDI_POLICY_OFF node "$COPY/tests/fixtures/broker-checks.ts" script-guard gated >"$log" 2>&1; then
+    echo "FAIL $name did not fail $assertion"; exit 1
+  fi
+  if ! grep -q "^FAIL ASSERTION script-guard: $assertion" "$log" || { [[ "$before" != - ]] && ! grep -q "^PASS $before" "$log"; } || grep -q '^INFRA ' "$log"; then
+    cat "$log"; echo "FAIL $name falsification failed for an unrelated reason"; exit 1
+  fi
+  echo "FALSIFIED $name: it fails $assertion"
+}
+# Invariant 1: a broker on the user's own home with the variable set still has the guard off.
+mutate switch daemon/script-guard.ts "path.resolve(env.GADDI_HOME) !== path.join(os.homedir(), 'Library/Application Support/Gaddi') /* SCRIPT_GUARD_SWITCH_TEST_POINT */" \
+  'true' ASSERT_GUARD_SWITCH -
+# Invariant 2: a call that carries the user's approval is never guarded.
+mutate approval daemon/daemon.ts "check.reason === EVAL_WRITE_HOLD && params.approval === undefined" "check.reason === EVAL_WRITE_HOLD" \
+  ASSERT_GUARD_APPROVED_UNGUARDED "ASSERT_GUARD_DIFFERENTIAL"
+# Invariant 4: the eval deny patterns win: only a script held for being one is guarded.
+mutate deny-pattern daemon/daemon.ts "if (write && check.outcome === 'hold' && check.reason === EVAL_WRITE_HOLD && params.approval === undefined" \
+  "if (write && params.approval === undefined" ASSERT_GUARD_DENY_PATTERNS ASSERT_GUARD_AUDITED
+# Invariant 5: every refusal is audited.
+mutate audit daemon/script-guard.ts "audit(audited); /* SCRIPT_GUARD_AUDIT_TEST_POINT */" "void audited;" ASSERT_GUARD_AUDITED ASSERT_GUARD_REFUSES
+# No setting lowers a deny.
+mutate deny-floor daemon/script-guard.ts "const decision = check.outcome === 'deny' || !action ? 'refuse'" "const decision = !action ? 'refuse'" \
+  ASSERT_GUARD_DENY_FLOOR ASSERT_GUARD_APPROVED_UNGUARDED
+# The composition the guard shares with the click and press branches: a choice committed by a button, a key's verb.
+mutate commit-choices daemon/script-guard.ts "  check = strictest(check, judgeNames(policy, target.committed ?? [], { commit: true }, scopeURL, pageURL).check);" "" \
+  ASSERT_GUARD_DIFFERENTIAL ASSERT_GUARD_DECIDE_SEAM_AND_DENY_FLOOR
+mutate key-verb daemon/script-guard.ts '  if (keyVerb) check = strictest(check, HOLD(`enter-submits:${keyVerb}`));' "" \
+  ASSERT_GUARD_DIFFERENTIAL ASSERT_GUARD_DECIDE_SEAM_AND_DENY_FLOOR
