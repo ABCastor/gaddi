@@ -76,7 +76,7 @@ function navigation(policy: Policy, url: string): PolicyCheck {
 // address. Only the user lets one go: through the gated tool on the page's own control, or a script approved on its card.
 const READS = ['GET', 'HEAD'];
 // Refusals no setting may waive: they are what keeps a guarded script in the guard's sight (decide is not asked).
-const FLOOR = /^(?:request-method|script-popup|deny-host):/;
+const FLOOR = /^(?:request-method:|deny-host:|script-popup$)/;
 function judgeNames(policy: Policy, names: string[], control: { choice?: boolean; commit?: boolean }, scopeURL: string, pageURL: string) {
   const own = checkNames(policy, hostOf(scopeURL), names, control);
   if (scopeURL === pageURL) return own;
