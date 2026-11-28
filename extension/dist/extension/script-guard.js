@@ -390,8 +390,10 @@ export function pageGuard(nonce) {
             }
             catch { /* another site's document */ }
         };
-        win.addEventListener('load', reloaded, true);
-        restores.push(() => win.removeEventListener('load', reloaded, true));
+        // (A load event never reaches the window, so the listener is on the document.)
+        const doc = win.document;
+        doc.addEventListener('load', reloaded, true);
+        restores.push(() => doc.removeEventListener('load', reloaded, true));
     }
     // Timers and requests the script itself starts are its own: they are waited for (up to the ceiling) and what is
     // still pending when the guard ends is cancelled, so an action cannot be put off until the guard is gone.
@@ -501,6 +503,11 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
     const initiators = new Map(), worlds = new Map();
     const pendingRequests = new Map();
     const verdicts = new Map();
+    // The page's own requests a wrapper let through, by method and address, each spent by one request at the network.
+    // Chrome records only the top frame of a fetch's or beacon's initiator (the guard's wrapper) and the async stack under
+    // it, so a page handler's beacon after a click the script scheduled would otherwise be taken for the script's.
+    const pageOwn = new Map();
+    const requestKey = (method, url) => `${method.toUpperCase()} ${url}`;
     let topFrame = '', paused, lastRequest = Date.now();
     // Whose call this is: the first frame that is not the guard's own, on the stack or, when the call was made by a
     // native the page scheduled, on the stack that scheduled it. The script's code (and code it created by eval or
@@ -587,6 +594,14 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
                 if (verdict.run && action.kind === 'request')
                     verdicts.set(JSON.stringify({ kind: 'request', via: 'network', url: action.url, method: String(action.method).toUpperCase() }), Promise.resolve(verdict));
             }
+            else {
+                const read = await send('Debugger.evaluateOnCallFrame', { callFrameId: top.callFrameId, expression: 'box.info', returnByValue: true, throwOnSideEffect: true });
+                const info = read.result.value;
+                if (isRecord(info) && info.action === 'request' && typeof info.url === 'string' && typeof info.method === 'string') {
+                    const key = requestKey(info.method, info.url);
+                    pageOwn.set(key, (pageOwn.get(key) ?? 0) + 1); /* SCRIPT_GUARD_PAGE_OWN_TEST_POINT */
+                }
+            }
         }
         catch {
             verdict = { run: false, message: UNREADABLE };
@@ -610,9 +625,12 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
             initiator = initiators.get(event.networkId);
         }
         let run = true;
-        if (initiator?.stack && owned(initiator.stack.callFrames, initiator.stack.parent)) {
+        const document = event.resourceType === 'Document', key = requestKey(event.request.method, event.request.url);
+        const passed = !document && (pageOwn.get(key) ?? 0) > 0;
+        if (passed)
+            pageOwn.set(key, pageOwn.get(key) - 1);
+        if (!passed && initiator?.stack && owned(initiator.stack.callFrames, initiator.stack.parent)) {
             pendingRequests.set(event.requestId, true);
-            const document = event.resourceType === 'Document';
             // A form's POST is a navigation, judged by its submit; any other request is judged with the method Chrome sends.
             run = (await verdictFor(document ? { kind: 'navigate', via: 'network', url: event.request.url }
                 : { kind: 'request', via: 'network', url: event.request.url, method: event.request.method.toUpperCase() })).run;

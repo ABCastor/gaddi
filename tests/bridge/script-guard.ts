@@ -123,8 +123,10 @@ try {
     // A frame that loads a new document keeps the guard's old mark and its fresh natives go unwrapped.
     REALM: [['const realm = win.HTMLElement.prototype;', 'const realm = win;']],
     // ...or is guarded only when the script reaches it through its element, never as it loads.
-    RELOADED: [["win.addEventListener('load', reloaded, true);", 'void reloaded;']],
+    RELOADED: [["doc.addEventListener('load', reloaded, true);", 'void reloaded;']],
     // The script runs whatever page the tab is on.
+    // The page's own request a wrapper let through leaves no pass for the network half.
+    PAGE_OWN_PASS: [['pageOwn.set(key, (pageOwn.get(key) ?? 0) + 1); /* SCRIPT_GUARD_PAGE_OWN_TEST_POINT */', 'void key;']],
     SAME_PAGE: [['withoutHash(at.result.value) !== withoutHash(page) /* SCRIPT_GUARD_PAGE_TEST_POINT */', 'false']],
   };
   const mutation = process.env.GADDI_GUARD_BREAK;
@@ -309,7 +311,7 @@ try {
     try { const value = await guarded(expression); acted.push(`ran: ${expression} -> ${JSON.stringify(value)}`); }
     catch (error) {
       const message = String((error as Error).message);
-      if (!/^SCRIPT_GUARD: /.test(message) || !named.test(message) || !/asks the user|No tool may/.test(message)) acted.push(`${expression} -> ${message}`);
+      if (!/^SCRIPT_GUARD: /.test(message) || !named.test(message) || !/asks the user|No tool may|use browser_open/.test(message)) acted.push(`${expression} -> ${message}`);
       else if (refusals.length === before) acted.push(`${expression}: refused but not audited`);
     }
     await settle();
