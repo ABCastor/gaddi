@@ -8,7 +8,7 @@ cp package.json "$COPY/"
 cp shared/protocol.ts "$COPY/shared/"
 cp tests/policy/overlay.ts "$COPY/tests/policy/"
 for mutation in DEFAULT MERGE INVALID; do
-  cp daemon/policy.ts "$COPY/daemon/"
+  cp daemon/policy.ts daemon/kinds.ts "$COPY/daemon/"
   cp policy/policy.default.json "$COPY/policy/"
   node --input-type=module - "$COPY" "$mutation" <<'NODE'
 import fs from 'node:fs';

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { isRecord, isBrokerResult, isTabInfo, parseJSON } from '../../shared/protocol.ts';
-import type { BrokerResult, Reply, TabInfo, ChromeRequest } from '../../shared/protocol.ts';
+import type { BrokerResult, Reply, TabInfo, ChromeRequest, KindsView } from '../../shared/protocol.ts';
 import type { ApprovalRecord } from '../../daemon/approvals.ts';
 // `remote` and `digest` appear only while the user's other device may answer the request (remote approval).
 export type PublicApproval = Omit<ApprovalRecord, 'actionHash' | 'grant'> & { remote?: boolean; digest?: string; epoch?: string };
@@ -25,6 +25,10 @@ interface ExtraResults {
   show: TabInfo;
   group: { tabs: TabInfo[]; group: string };
 }
+const isKindsView = (value: unknown): value is KindsView => isRecord(value) && Array.isArray(value.switches) && Array.isArray(value.alwaysAsks)
+  && typeof value.canonical === 'string' && typeof value.digest === 'string'
+  && value.switches.every(entry => isRecord(entry) && typeof entry.kind === 'string' && (entry.mode === 'ask' || entry.mode === 'allow')
+    && Array.isArray(entry.sites) && typeof entry.asked7d === 'number');
 export type TestResult<M extends string> = M extends keyof ExtraResults ? ExtraResults[M] : BrokerResult<M>;
 export function isApproval(a: unknown): a is PublicApproval {
  return isRecord(a) && ['id','kind','caller','url','detail','reason','status','createdAt','expiresAt'].every(k => typeof a[k] === 'string')
@@ -57,6 +61,8 @@ function isTestResult<M extends string>(method: M, value: unknown): value is Tes
    && (value.fingerprint === undefined || typeof value.fingerprint === 'string') && (value.enabledAt === undefined || typeof value.enabledAt === 'string')
    && (value.candidate === null || isRecord(value.candidate) && typeof value.candidate.fingerprint === 'string');
   case 'bridge.status': return isRecord(value) && typeof value.connected === 'boolean';
+  case 'kinds.get': case 'kinds.set': return isKindsView(value);
+  case 'kinds.preview': return isRecord(value) && typeof value.canonical === 'string' && typeof value.digest === 'string' && typeof value.loosens === 'boolean';
   case 'status': return isRecord(value) && typeof value.version === 'number';
   case 'eval': return isRecord(value) && Object.hasOwn(value, 'value');
   case 'scroll': case 'emulate': return isRecord(value) && typeof value.ok === 'boolean';

@@ -19,6 +19,8 @@ import { createOwnerNotices } from '../../daemon/owner-needed.ts';
 import { wakeApprovalApp } from '../../daemon/approval-wake.ts';
 import { createGrants, checkGrant, parseGrantRequest, grantDetail, isGrantSpec, ruleString } from '../../daemon/grants.ts';
 import { createRemote } from '../../daemon/remote.ts';
+import { AT_STAKE, SWITCHABLE, cardChoices, decideKind, reasonKind } from '../../daemon/kinds.ts';
+import { checkKindGrant } from '../../daemon/grants.ts';
 import { readBrowser } from '../../mcp/reader.ts';
 import { redactURLs, redactURLText } from '../../shared/url-redaction.ts';
 
@@ -65,6 +67,8 @@ const context = vm.createContext({
   loadPolicy, checkNavigation, checkClick, checkPress, checkType, checkEval, checkUpload, checkSignin, hostOf,
   createApprovals, GateError, approvalRef, cleanURL, cleanDetail, approvalContext, createProofVerifier, approvalMessage,
   createGrants, checkGrant, parseGrantRequest, grantDetail, isGrantSpec, ruleString, createRemote,
+  // KIND-SETTINGS: the gate judges every hold's kind.
+  AT_STAKE, SWITCHABLE, cardChoices, decideKind, reasonKind, checkKindGrant,
   readUpload, UPLOAD_CHUNK, signinSite, listLogins, chooseLogin, runSignin, createSigninSecrets, createOwnerNotices,
   createBridge: () => bridge, isRecord, parseJSON, errorMessage, hasErrorCode, versionParam, waitParams, FRAME_TOOLS, redactURLs, redactURLText,
   // Chrome recovery is not under test here: a connected bridge never needs it.

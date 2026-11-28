@@ -9,9 +9,14 @@ import { checkEval, checkExtension, checkSignin, checkUpload, loadPolicy, setKin
 import type { Policy, PolicyCheck } from '../../daemon/policy.ts';
 import { KINDS, SWITCHABLE, VERB_KINDS, PATTERN_KINDS, REASON_PREFIXES, actionKinds, canonicalKinds, cardChoices, cartPage, decideKind,
   displayKind, kindSettingsShape, kindSite, kindsDigest, kindsLoosen, reasonKind, reasonKinds, rememberedKind, verbKind } from '../../daemon/kinds.ts';
-import type { KindFacts, KindSettings } from '../../daemon/kinds.ts';
+import type { Kind, KindFacts, KindSettings } from '../../daemon/kinds.ts';
 import { checkKindGrant, parseGrantRules } from '../../daemon/grants.ts';
 import type { Grant } from '../../daemon/grants.ts';
+import type { HoldKind, SwitchableKind } from '../../shared/protocol.ts';
+
+// The app's protocol types name the same kinds and switches as the table (checked by tests/typescript.test.sh).
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+export const PROTOCOL_KINDS: [Same<Kind, HoldKind>, Same<typeof SWITCHABLE[number], SwitchableKind>] = [true, true];
 
 const repo = path.resolve(import.meta.dirname, '../..');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaddi-kinds-'));

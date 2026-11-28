@@ -69,7 +69,7 @@ export interface BrokerParams extends ChromeParams {
   // the key that Touch ID turns on, and one decision is `{ id, verb, nonce, ts, sig }`.
   fingerprint?: string; verb?: string; nonce?: string; ts?: number; sig?: string;
   // KIND-SETTINGS (Gaddi app only): the complete new switches for kinds.preview and kinds.set (daemon/kinds.ts KindSettings).
-  kinds?: Partial<Record<'script' | 'checkout' | 'upload' | 'delete' | 'post' | 'signin', { mode?: 'ask' | 'allow'; sites?: string[] }>>;
+  kinds?: KindSettings;
 }
 type ExtensionOperation = 'list' | 'reload' | 'enable' | 'disable' | 'uninstall' | 'install';
 export interface ExtensionInfo {
@@ -255,7 +255,23 @@ interface BookmarkInfo { path: string; title: string; url: string }
 interface ScreenshotResult { path: string; mimeType: string; tab?: number; url?: string;
   width?: number; height?: number; box?: { x: number; y: number; width: number; height: number };
   frame?: { frameId: number; url: string } }
+// KIND-SETTINGS: the Gaddi app's settings pane. kinds.get and kinds.set return KindsView, and every kinds.changed event
+// carries one; kinds.preview says what kinds.set would sign (KIND-SIGNED: `kinds.set|<digest>|<ts>` when `loosens`).
+export type SwitchableKind = 'script' | 'checkout' | 'upload' | 'delete' | 'post' | 'signin';
+export type HoldKind = SwitchableKind | 'money' | 'send' | 'account' | 'extension' | 'custom';
+export type KindSettings = Partial<Record<SwitchableKind, { mode?: 'ask' | 'allow'; sites?: string[] }>>;
+// sitesFrom: upload and signin sites are their remembered lists, changed by uploads.revoke and signin.revoke, not kinds.set.
+export interface KindSwitchView { kind: SwitchableKind; mode: 'ask' | 'allow'; sites: string[]; asked7d: number; sitesFrom?: 'uploads.remember' | 'signin.remember' }
+export interface KindsView { switches: KindSwitchView[]; alwaysAsks: { kind: HoldKind; asked7d: number }[]; settings: KindSettings; canonical: string; digest: string }
+export interface KindsPreview { settings: KindSettings; canonical: string; digest: string; loosens: boolean }
+export interface KindsChangedEvent { event: 'kinds.changed'; data: KindsView }
+// KIND-CARD: the kind fields a pending approval carries for the card. alwaysKind offers "Always allow <kind> on <site>",
+// signed as approvalMessage + `|remember-kind|<kind>|<site>`; grantRules are the browser_grant rules that would cover it.
+export interface ApprovalKindFields { holdKind?: HoldKind; atStake?: string; alwaysKind?: { kind: SwitchableKind; site: string }; grantRules?: string[] }
 export interface BrokerResults {
+  'kinds.get': KindsView;
+  'kinds.set': KindsView;
+  'kinds.preview': KindsPreview;
   signin: SigninResult;
   tabs: { tabs: TabInfo[] };
   bookmarks: { bookmarks: BookmarkInfo[] };

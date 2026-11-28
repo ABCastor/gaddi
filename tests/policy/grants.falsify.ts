@@ -52,7 +52,7 @@ const mutations: Mutation[] = [
   { name: 'ENCODED', assertion: 'ASSERT_GRANT_ADDRESS',
     old: String.raw`if (/[\\?#]|%(?:2e|2f|5c)/i.test(text) ||`, replacement: 'if (false ||' },
   { name: 'PROTECTED_RULE', assertion: 'ASSERT_GRANT_PROTECTED_RULE',
-    old: 'if (patterns.some(pattern => rx(pattern)?.test(canonical))) bad(', replacement: 'if (false) bad(' },
+    old: "if (patterns.some(pattern => !(permission === 'checkout' && PATTERN_KINDS[pattern] === 'checkout') && rx(pattern)?.test(canonical))) bad(", replacement: 'if (false) bad(' },
   { name: 'GMAIL_RULE', assertion: 'ASSERT_GRANT_GMAIL_RULE',
     old: 'if (hosts.some(host => rx(host)?.test(hostOf(canonical)))) bad(', replacement: 'if (false) bad(' },
   { name: 'COUNT', assertion: 'ASSERT_GRANT_COUNT',

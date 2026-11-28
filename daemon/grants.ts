@@ -203,16 +203,16 @@ export function checkGrant(grants: readonly Grant[], policy: Policy, pageURL: st
 //     (money, account), a protected address of the user's (custom) or a checkout verb on a payment page (money) stays held.
 //  3. A deny-rule host is never covered, as no grant rule can name one.
 export function checkKindGrant(grants: readonly Grant[], policy: Policy, check: PolicyCheck, facts: KindFacts): GrantCheck {
-  if (check.outcome !== 'hold' || grants.length === 0) return check;
+  if (check.outcome !== 'hold' || !grants.length) return check;
   const kinds = actionKinds(policy, check, facts);
   if (!kinds.some(kind => kind === 'script' || kind === 'checkout')) return check;
   const urls = facts.urls.filter((url): url is string => !!url).map(parseURL);
   if (!urls.length || urls.some(url => !url || protections(policy).hosts.some(host => rx(host)?.test(hostOf(url.href))))) return check;
   let id: string | undefined;
   for (const kind of kinds) for (const url of urls as URL[]) {
-    const grant = grants.find(grant => grant.rules.some(rule => rule.permission === kind && covers(rule, url)));
-    if (!grant) return check;
-    id ??= grant.id;
+    const covering = grants.find(grant => grant.rules.some(rule => rule.permission === kind && covers(rule, url)));
+    if (covering === undefined) return check;
+    id ??= covering.id;
   }
   return { outcome: 'allow', reason: 'session grant', grant: id };
 }

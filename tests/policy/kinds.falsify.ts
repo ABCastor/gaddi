@@ -28,7 +28,7 @@ const mutations: Mutation[] = [
   { name: 'CANONICAL', file: kinds, assertion: 'ASSERT_KIND_SIGNED_TEXT', old: "  return lines.sort().join('\\n');", replacement: "  return lines.join('\\n');" },
   { name: 'CARD_SINGLE', file: kinds, assertion: 'ASSERT_KIND_CARD', old: 'decision.origins.length === 1 && decision.kinds.length === 1 ? decision.kinds[0] : undefined;', replacement: 'decision.kind;' },
   { name: 'CARD_SITE', file: kinds, assertion: 'ASSERT_KIND_CARD', old: "return originOf(String(record.url ?? '')) === offer.site ? {", replacement: 'return true ? {' },
-  { name: 'GRANT_EVERY', file: grants, assertion: 'ASSERT_KIND_GRANT', old: '    if (!grant) return check;\n    id ??= grant.id;', replacement: '    if (!grant) continue;\n    id ??= grant.id;' },
+  { name: 'GRANT_EVERY', file: grants, assertion: 'ASSERT_KIND_GRANT', old: '    if (covering === undefined) return check;', replacement: '    if (covering === undefined) continue;' },
   { name: 'GRANT_ONLY', file: grants, assertion: 'ASSERT_KIND_GRANT', old: "if (!kinds.some(kind => kind === 'script' || kind === 'checkout')) return check;", replacement: '' },
   { name: 'GRANT_CHECKOUT_ADDRESS', file: grants, assertion: 'ASSERT_KIND_GRANT', old: "!(permission === 'checkout' && PATTERN_KINDS[pattern] === 'checkout') && ", replacement: '' },
 ];

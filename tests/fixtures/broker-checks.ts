@@ -3122,7 +3122,6 @@ async function kindChecks(c: Client, b: Bridge) {
     const was = b.tabs[0].url; b.tabs[0].url = url; b.control.describeName = name;
     try { await fn(); } finally { b.tabs[0].url = was; b.control.describeName = undefined; }
   };
-  const click = (params: IncomingParams = {}) => c.call('click', { tab: 7, selector: '#plain', ...params });
   const evals = () => b.calls.filter(m => m.method === 'chrome.eval');
   const script = (tab = 7, params: IncomingParams = {}) => c.call('eval', { tab, expression: "document.querySelector('#go').click()", write: true, ...params });
   const cancelAll = async () => { for (const p of (await result(c, 'approvals.list')).pending) await c.call('approval.cancel', { id: p.id }); };
@@ -3192,8 +3191,9 @@ async function kindChecks(c: Client, b: Bridge) {
   });
 
   await check('ASSERT_KIND_FLOORS', async () => {
-    for (const bad of [{ money: { mode: 'allow' } }, { send: { sites: [SITE] } }, { custom: { mode: 'allow' } }, { checkout: { mode: 'block' } },
-      { delete: { sites: ['https://mail.google.com'] } }, { upload: { sites: [SITE] } }]) {
+    const refused: Settings[] = [{ money: { mode: 'allow' } }, { send: { sites: [SITE] } }, { custom: { mode: 'allow' } }, { checkout: { mode: 'block' } },
+      { delete: { sites: ['https://mail.google.com'] } }, { upload: { sites: [SITE] } }];
+    for (const bad of refused) {
       assert.equal((await setKinds(bad, signedFor(bad))).error?.code, 'approval-invalid', `refused even with a valid signature: ${JSON.stringify(bad)}`);
     }
     assert.equal((await result(c, 'kinds.get')).digest, crypto.createHash('sha256').update('').digest('hex'), 'nothing was written');
