@@ -468,7 +468,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     meta.url = url;
     await gate({ kind: method, meta, detail: url, action: { method, caller: meta.caller, url, group, foreground: params.foreground ?? false },
       check: zoneNavigation(checkNavigation(policy, url), url, meta), approval: params.approval,
-      kindFacts: { acting: url, urls: [url] } });
+      kindFacts: { acting: url, urls: [url], navigate: true } });
     const result = await request('open', { url, group, foreground: params.foreground === true });
     meta.tab = tabId(tabObject(result)); meta.url = tabObject(result)?.url || url;
     noteSite(grantSession(params), String(meta.url));
@@ -597,7 +597,9 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
       try {
         await gate({ kind: 'signin', meta, detail: title,
           check: creating ? creationCheck(site) : checkSignin(policy, site), approval: params.approval,
-          kindFacts: { urls: [site + '/'] },
+          // A login is filled into the page that is open, so the page's own address is judged too: a password fill on a
+          // payment or account page carries that kind and asks, whatever the sign-in switch says.
+          kindFacts: { acting: pageURL, urls: [site + '/', pageURL] },
           action: { method: 'signin', caller: meta.caller, url: pageURL, tab: resolvedTab, item: item.id, title, site, signup,
             ...(creating ? { create: params.create } : {}) } });
       } catch (error) {
@@ -740,7 +742,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
       secretFill = { item: selection.item, site };
       check = checkSignin(policy, site);
       gateKind = 'signin';
-      kindFacts = { urls: [site + '/'] };
+      kindFacts = { acting: pageURL, urls: [site + '/', pageURL] };
       detail = cleanDetail(`Fill the password of ${selection.item.title}`);
     } else {
       if (typeof params.text !== 'string') throw new Error('text must be a string');
@@ -835,7 +837,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     if (Object.keys(bound).length) args._description = bound;
   } else if (method === 'goto') {
     args.url = navigationURL(params.url); detail = args.url; check = zoneNavigation(checkNavigation(policy, args.url), args.url, meta);
-    kindFacts = { acting: args.url, urls: [args.url] };
+    kindFacts = { acting: args.url, urls: [args.url], navigate: true };
   } else if (method === 'eval') {
     args.expression = requiredString(params.expression, 'expression');
     if (params.write !== undefined && typeof params.write !== 'boolean') throw new Error('write must be boolean');

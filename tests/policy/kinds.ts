@@ -74,7 +74,30 @@ check('ASSERT_KIND_K2_CART', () => {
   for (const page of ['/cartoon', '/settings', '/', '/carrello/conferma', '/account/carts-history'])
     assert.equal(verbKind(base, 'remove', SHOP + page), 'delete', `elsewhere it is delete: ${page}`);
   assert.equal(cartPage(base, `${SHOP}/carrello/conferma`), false, 'an order confirmation is a money address, not a cart');
+  assert.equal(cartPage(base, `${SHOP}/cart?next=/payment/now`), false, 'a cart address that also reads as a money address is a money address');
   assert.equal(verbKind(base, 'delete account', `${SHOP}/cart`), 'account', 'deleting an account on a cart page is still an account change');
+  // A path that only contains a segment named like a cart is not a cart: there "Delete" deletes something real.
+  for (const page of ['/alice/cart/settings', '/home/basket', '/orgs/cart/people', '/mail/Cart/42', '/cart/checkout/confirm', '/basket/checkout/review',
+    '/cart/items/7/delete', '/account/cart'])
+    assert.equal(verbKind(base, 'delete', SHOP + page), 'delete', `a segment named like a cart is not the cart: ${page}`);
+  for (const page of ['/it/cart', '/en-gb/cart/', '/shop/cart', '/store/basket', '/checkout/cart/', '/gp/cart/view.html', '/cart/view'])
+    assert.equal(cartPage(base, SHOP + page), true, `the whole path is the cart: ${page}`);
+});
+check('ASSERT_KIND_COMMIT_PAGE_ACTS', () => {
+  const both = using({ checkout: { mode: 'allow' }, script: { mode: 'allow' }, signin: { mode: 'allow' }, delete: { mode: 'allow' } });
+  const frame = 'https://pay.example/checkout/buy/abc?embed=1';
+  // Whatever acts inside the page where the order is placed is money, also when that page is embedded elsewhere.
+  assert.equal(allowed(both, 'url-pattern:/checkout', { name: 'Subscribe', acting: frame, urls: [frame, `${SHOP}/pricing`] }), false, 'a click inside an embedded checkout page asks');
+  assert.equal(allowed(both, 'verb:rimuovi', on(`${SHOP}/checkout/review`, 'Rimuovi')), false, 'a held click on the checkout page asks');
+  assert.equal(allowed(both, 'page script that can change the page', on(`${SHOP}/cart/checkout/confirm`)), false, 'a script on a checkout page under a cart path asks');
+  assert.equal(allowed(both, 'verb:checkout', on(`${SHOP}/basket/checkout/review`, 'Checkout')), false, 'a checkout button there is the commit');
+  assert.equal(allowed(both, 'sign-in needs owner approval', { acting: `${SHOP}/bonifico/conferma`, urls: [`${SHOP}/`, `${SHOP}/bonifico/conferma`] }), false, 'a password fill on a payment page asks');
+  assert.equal(allowed(both, 'sign-in needs owner approval', { acting: `${SHOP}/login`, urls: [`${SHOP}/`, `${SHOP}/login`] }), true, 'a sign-in on a login page runs when the user allowed sign-in');
+  assert.equal(allowed(both, 'create and save a new 1Password login', { acting: `${SHOP}/join`, urls: [`${SHOP}/`, `${SHOP}/join`] }), false, 'creating an account as the user always asks');
+  // Opening such an address is only the walk there.
+  assert.equal(allowed(both, 'url-pattern:/checkout', { acting: `${SHOP}/checkout/shipping`, urls: [`${SHOP}/checkout/shipping`], navigate: true }), true, 'goto a checkout address is the walk');
+  assert.equal(allowed(both, 'verb:vai alla cassa', { name: 'Vai alla cassa', acting: `${SHOP}/it/product/7`, urls: [`${SHOP}/it/product/7`, `${SHOP}/it/checkout`] }), true, 'a link from a product page to the checkout is the walk');
+  assert.equal(allowed(both, 'verb:rimuovi', on(`${SHOP}/checkout/cart`, 'Rimuovi')), true, 'the cart is not the commit page');
 });
 check('ASSERT_KIND_K2_COMMIT', () => {
   for (const page of ['/checkout/shipping', '/checkout', '/cassa', '/payment', '/ordine/conferma'])
@@ -215,7 +238,9 @@ check('ASSERT_KIND_CARD', () => {
     ['verb:delete', on('https://mail.google.com/mail', 'Delete')], ['disable Chrome extension', { urls: ['chrome://extensions/'] }]] as const)
     assert.equal(card(reason, facts).alwaysKind, undefined, `${reason}: Allow once only`);
   assert.deepEqual(card('verb:delete', on(`${SHOP}/x`, 'Delete', ['https://other.example/y'])), {}, 'two sites: nothing to remember or grant');
-  assert.deepEqual(card('verb:post', on(`${SHOP}/checkout/review`, 'Post')).grantRules, [`post ${SHOP}`, `checkout ${SHOP}`]);
+  assert.deepEqual(card('verb:post', on(`${SHOP}/checkout/cart`, 'Post')).grantRules, [`post ${SHOP}`, `checkout ${SHOP}`]);
+  // On the page where the order is placed a held click is money (ASSERT_KIND_COMMIT_PAGE_ACTS): nothing to remember or grant.
+  assert.deepEqual(card('verb:post', on(`${SHOP}/checkout/review`, 'Post')), {});
   assert.deepEqual(rememberedKind({ alwaysKind: { kind: 'checkout', site: SHOP }, url: `${SHOP}/cart` }), { kind: 'checkout', site: SHOP });
   for (const forged of [{ alwaysKind: { kind: 'checkout', site: 'https://other.example' }, url: `${SHOP}/cart` },
     { alwaysKind: { kind: 'money', site: SHOP }, url: `${SHOP}/cart` }, { alwaysKind: { kind: 'upload', site: SHOP }, url: `${SHOP}/cart` }, { url: `${SHOP}/cart` }])
@@ -238,8 +263,9 @@ check('ASSERT_KIND_GRANT', () => {
     ['verb:rimuovi', on(`${SHOP}/cart`, 'Rimuovi', ['https://other.example/cart'])], ['verb:delete', on(`${SHOP}/items`, 'Delete')]] as const)
     assert.equal(decide(both, reason, facts).outcome, 'hold', `${reason} on ${facts.acting}`);
   assert.equal(decide([grant([`script ${SHOP}`])], 'page script that can change the page', on(`${SHOP}/checkout/cart`)).outcome, 'hold', 'a checkout page needs checkout too');
-  assert.equal(decide([grant([`post ${SHOP}`, `checkout ${SHOP}`])], 'verb:post', on(`${SHOP}/checkout/review`, 'Post')).outcome, 'allow', 'every kind covered');
-  assert.equal(decide([grant([`checkout ${SHOP}`])], 'verb:post', on(`${SHOP}/checkout/review`, 'Post')).outcome, 'hold', 'post not covered');
+  assert.equal(decide([grant([`post ${SHOP}`, `checkout ${SHOP}`])], 'verb:post', on(`${SHOP}/checkout/cart`, 'Post')).outcome, 'allow', 'every kind covered');
+  assert.equal(decide([grant([`checkout ${SHOP}`])], 'verb:post', on(`${SHOP}/checkout/cart`, 'Post')).outcome, 'hold', 'post not covered');
+  assert.equal(decide([grant([`post ${SHOP}`, `checkout ${SHOP}`])], 'verb:post', on(`${SHOP}/checkout/review`, 'Post')).outcome, 'hold', 'no grant covers a click on the page where the order is placed');
   assert.equal(decide([grant([`delete ${SHOP}`])], 'verb:delete', on(`${SHOP}/items`, 'Delete')).outcome, 'hold', 'upload, post and delete keep the old scan');
   assert.equal(decide([], 'page script that can change the page', on(`${SHOP}/x`)).outcome, 'hold');
 });

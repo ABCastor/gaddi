@@ -68,7 +68,7 @@ export const PATTERN_KINDS: Readonly<Record<string, Kind>> = Object.freeze({
 let reasonTable: Readonly<Record<string, Kind>> | undefined;
 export const reasonKinds = (): Readonly<Record<string, Kind>> => reasonTable ??= Object.freeze<Record<string, Kind>>({
   [UPLOAD_HOLD]: 'upload', [EVAL_WRITE_HOLD]: 'script',
-  'sign-in needs owner approval': 'signin', 'create and save a new 1Password login': 'signin', 'standing sign-in permission': 'signin',
+  'sign-in needs owner approval': 'signin', 'create and save a new 1Password login': 'account', 'standing sign-in permission': 'signin',
   'install extension outside owner repositories': 'extension', 'disable Chrome extension': 'extension', 'uninstall Chrome extension': 'extension',
   'send destination requires approval': 'send',
   'click inside an embedded document Gaddi cannot inspect': 'custom', 'drop inside an embedded document Gaddi cannot inspect': 'custom',
@@ -76,8 +76,11 @@ export const reasonKinds = (): Readonly<Record<string, Kind>> => reasonTable ??=
 });
 export const REASON_PREFIXES = ['verb:', 'enter-submits:', 'url-pattern:', 'key:'] as const;
 
-// K2: a cart page, matched on the path at a segment boundary: /cart, /cart.html and /gp/cart/view are carts, /cartoon is not.
-export const CART_PAGES = ['/cart', '/carrello', '/basket', '/checkout/cart', '/gp/cart'];
+// K2: a cart page is a page whose WHOLE path is the cart: an optional language segment, an optional store prefix, the
+// cart word, and at most a view tail. /cart, /it/cart/, /cart.html, /checkout/cart and /gp/cart/view.html are carts.
+// Invariant: a path that merely contains a segment named cart is not one. /alice/cart/settings is a repository's
+// settings and /home/basket a folder, where "Delete" deletes something real; /cart/checkout/confirm is a checkout page.
+const CART_PATH = /^(?:\/[a-z]{2}(?:[-_][a-z]{2})?)?(?:\/(?:gp|shop|store|checkout))?\/(?:cart|carrello|basket)(?:\/|\.html?|\/view(?:\.html?)?\/?)?$/;
 const parse = (url: string | undefined) => { try { return url ? new URL(url) : undefined; } catch { return undefined; } };
 function patternKinds(policy: Policy, url: string | undefined): Kind[] {
   if (!url) return [];
@@ -87,8 +90,7 @@ function patternKinds(policy: Policy, url: string | undefined): Kind[] {
 export function cartPage(policy: Policy, url: string | undefined) {
   const page = parse(url);
   if (!page || patternKinds(policy, url).includes('money')) return false;
-  const path = page.pathname.toLowerCase();
-  return CART_PAGES.some(cart => new RegExp(`${cart.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[/.;]|$)`).test(path));
+  return CART_PATH.test(page.pathname.toLowerCase());
 }
 // K2: a page whose own address is a checkout or payment page, where a checkout verb may be the commit, not the walk.
 function commitPage(policy: Policy, url: string | undefined) {
@@ -115,7 +117,8 @@ export function reasonKind(policy: Policy, reason: string | undefined, actingURL
 
 // What the broker knows about a held action: its reason, every name it acts on (the grant scan's name), the address of
 // the document that acts, and every address it touches (that document, the tab, a link's destination).
-export interface KindFacts { name?: string; acting?: string; urls: readonly (string | undefined)[] }
+// `navigate`: the action only opens `acting` (goto, open). Everything else acts inside the document at `acting`.
+export interface KindFacts { name?: string; acting?: string; urls: readonly (string | undefined)[]; navigate?: boolean }
 // Every kind an action carries: its reason's, every hold verb in its names, every protected address it touches.
 export function actionKinds(policy: Policy, check: PolicyCheck, facts: KindFacts): Kind[] {
   const kinds = new Set<Kind>([reasonKind(policy, check.reason, facts.acting)]);
@@ -123,9 +126,11 @@ export function actionKinds(policy: Policy, check: PolicyCheck, facts: KindFacts
     if (phraseIn(facts.name, verb)) kinds.add(verbKind(policy, verb, facts.acting));
   }
   for (const url of facts.urls) for (const kind of patternKinds(policy, url)) kinds.add(kind);
-  // K5.1: a script on a checkout page that is not the cart is on the page where the order is placed, so it is money
-  // there, as a checkout verb is (K2). Invariant: allowing scripts and checkout never waives a script on that page.
-  if (kinds.has('script') && facts.urls.some(url => commitPage(policy, url))) kinds.add('money');
+  // Invariant (K2, K5.1): the page where the order is placed is money for whatever ACTS in it. A held click, key, choice,
+  // sign-in or script whose own document is a checkout page other than the cart, or a payment page, carries money, also
+  // when that document is embedded in another site's page; so allowing checkout or scripts never waives it. Opening
+  // such an address (goto, open, a link that leads there) is only the walk, and stays checkout.
+  if (!facts.navigate && (commitPage(policy, facts.acting) || kinds.has('script') && facts.urls.some(url => commitPage(policy, url)))) kinds.add('money');
   return [...kinds];
 }
 export const displayKind = (kinds: readonly Kind[]): Kind => STRICTNESS.find(kind => kinds.includes(kind)) ?? 'custom';
