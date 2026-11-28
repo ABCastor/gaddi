@@ -72,6 +72,10 @@ struct Approval: Equatable {
     /// broker's one plain line naming a sibling site the agent worked on that it does not cover. Display only.
     let covers: [String]
     let originHint: String?
+    /// KIND-CARD: the one at-stake line the broker sends for paying, sending and account security (display only),
+    /// and the "Always allow <kind> on <site>" choice it offers. The broker decides both; the app never computes them.
+    let atStake: String?
+    let alwaysKind: AlwaysKind?
     init?(_ object: JSONObject) {
         guard let id = string(object["id"]), let kind = object["kind"] as? String,
               let detail = object["detail"] as? String else { return nil }
@@ -90,6 +94,8 @@ struct Approval: Equatable {
         let scope = object["scope"] as? JSONObject ?? [:]
         covers = ((scope["covers"] as? [Any]) ?? []).compactMap { $0 as? String }.map(displayLine).filter { !$0.isEmpty }
         originHint = text(scope["hint"])
+        atStake = text(object["atStake"])
+        alwaysKind = AlwaysKind(object["alwaysKind"])
         tab = string(object["tab"]) ?? ""
         reason = object["reason"] as? String ?? "No reason supplied"
         caller = object["caller"] as? String ?? "unknown"
@@ -110,6 +116,9 @@ struct Approval: Equatable {
         return site
     }
     var canRemember: Bool { kind == "signin" && site != nil || sendPermission != nil || uploadSite != nil }
+    /// KIND-CARD: the broker's "Always allow <kind> on <site>", when this card has no older Always allow of its own
+    /// (the broker signs those first, daemon/proof.ts approvalMessage).
+    var alwaysAllow: AlwaysKind? { canRemember ? nil : alwaysKind }
     /// TEST-ZONE: the whole sites this request could be answered for, for good, by making them test zones.
     /// Only the holds a zone can waive offer it: a grant request, an upload, or a post/delete control. The broker
     /// checks every site again (protected sites and addresses are refused there).
@@ -165,6 +174,8 @@ struct Approval: Equatable {
         let digest = SHA256.hash(data: Data(detail.utf8)).map { String(format: "%02x", $0) }.joined()
         let message = "\(verb)|\(id)|\(kind)|\(tab)|\(digest)|\(timestamp)"
         guard remember else { return message }
+        // KIND-CARD: Always allow <kind> on <site> signs its kind and exact site in a form no other remember shares.
+        if verb == "grant", let always = alwaysAllow { return "\(message)|remember-kind|\(always.kind)|\(always.site)" }
         guard verb == "grant", canRemember, let site, !site.isEmpty, !site.contains("|") else {
             throw AppError("Only a sign-in, eligible send or eligible upload grant can remember a site")
         }
@@ -229,6 +240,174 @@ struct SendPermission: Equatable {
     var label: String { kind == "press" ? "Send with Enter" : "Send button" }
     var parameters: JSONObject { ["site": site, "kind": kind, "reason": reason] }
     func revokeMessage(timestamp: Int64) -> String { "sends.revoke|\(site)|\(kind)|\(reason)|\(timestamp)" }
+}
+
+// ---------------------------------------------------------------- KIND-SETTINGS: what agents may do without asking
+
+/// The six things the user may let agents do without asking (daemon/kinds.ts SWITCHABLE). Everything else always asks.
+let switchableKinds = ["script", "checkout", "upload", "delete", "post", "signin"]
+
+/// KIND-CARD: the broker's "Always allow <kind> on <site>" offer: one switchable kind on one exact site.
+struct AlwaysKind: Equatable {
+    let kind: String
+    let site: String
+    init?(_ value: Any?) {
+        guard let object = value as? JSONObject, let kind = object["kind"] as? String, switchableKinds.contains(kind),
+              let site = object["site"] as? String, !site.contains("|"), zoneOrigin(site) == site else { return nil }
+        self.kind = kind; self.site = site
+    }
+}
+
+/// One switch as the broker reports it: ask or allow, the sites where it is allowed, and how often it asked lately.
+struct KindSwitch: Equatable {
+    let kind: String
+    var mode: String
+    var sites: [String]
+    let asked7d: Int
+    /// "uploads.remember" or "signin.remember": these sites are the remembered lists, removed with their own revoke
+    /// call, never by kinds.set. nil: the sites belong to this switch and Save writes them.
+    let sitesFrom: String?
+    var listed: Bool { sitesFrom == nil }
+    init?(_ value: Any?) {
+        guard let object = value as? JSONObject, let kind = object["kind"] as? String, !kind.isEmpty, !kind.contains("|"),
+              let mode = object["mode"] as? String, ["ask", "allow"].contains(mode),
+              let sites = object["sites"] as? [String], sites.allSatisfy({ !$0.isEmpty && !$0.contains("|") && !$0.contains("\n") }),
+              let asked = object["asked7d"] as? NSNumber, CFGetTypeID(asked) != CFBooleanGetTypeID(), asked.intValue >= 0 else { return nil }
+        let from = object["sitesFrom"] as? String
+        guard object["sitesFrom"] == nil || from == "uploads.remember" || from == "signin.remember" else { return nil }
+        self.kind = kind; self.mode = mode; self.sites = sites; self.asked7d = asked.intValue; self.sitesFrom = from
+    }
+}
+
+/// KIND-SETTINGS: what kinds.get, kinds.set and every kinds.changed event carry.
+struct KindsView: Equatable {
+    let switches: [KindSwitch]
+    /// The kinds that always ask and have no setting (money, send, account, extension, custom).
+    let alwaysAsks: [String]
+    init?(_ object: JSONObject) {
+        guard let rows = object["switches"] as? [Any], !rows.isEmpty else { return nil }
+        let switches = rows.compactMap(KindSwitch.init)
+        // A switch the app cannot read is authority the user cannot see, so a malformed view is refused whole.
+        guard switches.count == rows.count, Set(switches.map(\.kind)).count == switches.count else { return nil }
+        let fixed = (object["alwaysAsks"] as? [Any] ?? []).compactMap { ($0 as? JSONObject)?["kind"] as? String }
+        self.switches = switches; alwaysAsks = fixed
+    }
+    var allowed: [KindSwitch] { switches.filter { $0.mode == "allow" } }
+}
+
+/// KIND-SIGNED: the text a change's Touch ID signature binds, built from exactly the settings the pane shows, the way
+/// daemon/kinds.ts canonicalKinds builds it: one line per allowed switch (`script=allow`) and per listed site
+/// (`checkout@https://shop.example`), sorted by UTF-16 code units, joined by a newline, empty when every switch asks.
+/// Sites from the remembered upload and sign-in lists are not part of it: kinds.set never writes those.
+func kindsCanonical(_ switches: [KindSwitch]) -> String {
+    var lines: [String] = []
+    for entry in switches {
+        if entry.mode == "allow" { lines.append("\(entry.kind)=allow") }
+        if entry.listed { for site in Set(entry.sites) { lines.append("\(entry.kind)@\(site)") } }
+    }
+    return lines.sorted { Array($0.utf16).lexicographicallyPrecedes(Array($1.utf16)) }.joined(separator: "\n")
+}
+func kindsDigest(_ canonical: String) -> String {
+    SHA256.hash(data: Data(canonical.utf8)).map { String(format: "%02x", $0) }.joined()
+}
+/// KIND-SIGNED: what Touch ID signs to save settings that let agents do more.
+func kindsSetMessage(digest: String, timestamp: Int64) throws -> String {
+    guard digest.utf8.count == 64, digest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+        throw AppError("Invalid settings digest")
+    }
+    return "kinds.set|\(digest)|\(timestamp)"
+}
+
+/// The pane's pending edits, applied by one Save. Only the user's own edits are kept: what the pane shows is always
+/// the broker's latest view with these on top, so a change saved elsewhere (a card's Always allow) is never undone.
+struct KindsEdits: Equatable {
+    var modes: [String: String] = [:]
+    /// Sites taken off a switch's own list (never the remembered upload and sign-in lists, which have their own revoke).
+    var removed: [String: Set<String>] = [:]
+    var isEmpty: Bool { modes.isEmpty && removed.isEmpty }
+}
+struct KindsDraft: Equatable {
+    let base: KindsView
+    let edits: KindsEdits
+    var switches: [KindSwitch] {
+        base.switches.map { entry in
+            var shown = entry
+            if let mode = edits.modes[entry.kind] { shown.mode = mode }
+            if entry.listed, let gone = edits.removed[entry.kind] { shown.sites = entry.sites.filter { !gone.contains($0) } }
+            return shown
+        }
+    }
+    var canonical: String { kindsCanonical(switches) }
+    var digest: String { kindsDigest(canonical) }
+    /// Whether Save would change anything the broker stores.
+    var changed: Bool { canonical != kindsCanonical(base.switches) }
+    /// Whether Reset to defaults would change anything: every switch asks and no switch lists a site of its own.
+    var isDefault: Bool { canonical.isEmpty }
+    /// The complete new settings for kinds.preview and kinds.set (daemon/kinds.ts KindSettings): allowed switches, and
+    /// the sites of the switches that own their list. Ask is the default, so it is left out.
+    var settings: JSONObject {
+        var out: JSONObject = [:]
+        for entry in switches {
+            var item: JSONObject = [:]
+            if entry.mode == "allow" { item["mode"] = "allow" }
+            if entry.listed && !entry.sites.isEmpty { item["sites"] = Array(Set(entry.sites)).sorted() }
+            if !item.isEmpty { out[entry.kind] = item }
+        }
+        return out
+    }
+    /// Reset to defaults: every switch back to ask and every switch's own sites removed. Remembered upload and sign-in
+    /// sites stay; they are removed one by one with their own Remove.
+    static func reset(_ base: KindsView) -> KindsEdits {
+        var edits = KindsEdits()
+        for entry in base.switches {
+            edits.modes[entry.kind] = "ask"
+            if entry.listed && !entry.sites.isEmpty { edits.removed[entry.kind] = Set(entry.sites) }
+        }
+        return edits
+    }
+}
+
+/// What the broker says a change would sign, and whether it lets agents do more (kinds.preview).
+struct KindsPreview: Equatable {
+    let canonical: String
+    let digest: String
+    let loosens: Bool
+    init?(_ object: JSONObject) {
+        guard let canonical = object["canonical"] as? String, let digest = object["digest"] as? String,
+              let loosens = object["loosens"] as? Bool else { return nil }
+        self.canonical = canonical; self.digest = digest; self.loosens = loosens
+    }
+}
+
+/// KIND-SIGNED: Save, the same for the app and its tests (which pass a fake daemon and a disposable software key).
+enum KindsSave {
+    typealias Call = (String, JSONObject) throws -> JSONObject
+    /// Asks the broker what this change would sign. Invariant: the broker's text must be exactly the one built here
+    /// from what the user sees, so a Touch ID signature can only ever bind the settings on screen.
+    static func preview(_ draft: KindsDraft, call: Call) throws -> KindsPreview {
+        guard let preview = KindsPreview(try call("kinds.preview", ["kinds": draft.settings])) else {
+            throw AppError("Gaddi returned an invalid settings preview")
+        }
+        guard preview.canonical == draft.canonical, preview.digest == draft.digest else {
+            throw AppError("Gaddi described these settings differently from what is shown; nothing was saved")
+        }
+        return preview
+    }
+    /// Previews again, then sends kinds.set: signed over kinds.set|<digest>|<ts> when the change lets agents do more,
+    /// with no signature when it only takes authority away. `sign` is nil when no Touch ID was asked for; a change that
+    /// loosens is then refused here and never sent unsigned.
+    static func save(_ draft: KindsDraft, call: Call, sign: ((String) throws -> Data)?) throws -> KindsView {
+        let preview = try preview(draft, call: call)
+        var parameters: JSONObject = ["kinds": draft.settings]
+        if preview.loosens {
+            guard let sign else { throw AppError("This change lets agents do more, so it needs Touch ID. Press Save again.") }
+            let ts = Int64(Date().timeIntervalSince1970 * 1000)
+            let signature = try sign(try kindsSetMessage(digest: draft.digest, timestamp: ts))
+            parameters["proof"] = ["ts": ts, "sig": signature.base64EncodedString()]
+        }
+        guard let view = KindsView(try call("kinds.set", parameters)) else { throw AppError("Gaddi returned invalid settings") }
+        return view
+    }
 }
 
 /// An owner-approved, time-limited permission for one chat. The broker never sends the chat's
@@ -317,6 +496,8 @@ struct Snapshot: Equatable {
     var remoteDecisions: [RemoteDecision] = []
     /// OWNER-NEEDED: sign-ins waiting for the user's own hand (security key, passkey, phone, code, 1Password).
     var ownerNotices: [OwnerNotice] = []
+    /// KIND-SETTINGS: the switches, or nil from a broker that has none.
+    var kinds: KindsView?
 }
 
 /// OWNER-NEEDED: the broker's "Gaddi needs you on <origin>: <reason>". It is information, never a decision: clicking it
@@ -487,6 +668,15 @@ final class BrowserModel {
             } catch {
                 if !error.localizedDescription.contains("unknown method") { throw error }
             }
+            // KIND-SETTINGS: a broker without switches is simply older; a malformed answer is an error, because a switch
+            // the user cannot see is authority the user cannot end.
+            do {
+                let answer = try client.call("kinds.get")
+                guard let view = KindsView(answer) else { throw AppError("Daemon returned invalid settings for what agents may do without asking") }
+                next.kinds = view
+            } catch {
+                if !error.localizedDescription.contains("unknown method") { throw error }
+            }
             next.remoteApprovable = Set(approvalRows.filter { $0["status"] as? String == "pending" && $0["remote"] as? Bool == true }
                 .compactMap { string($0["id"]) })
             // A request that was granted stays in the waiting list until its agent retries, so both lists are read.
@@ -510,7 +700,7 @@ final class BrowserModel {
         let data = event["data"] as? JSONObject ?? event
         onEvent?(name, data)
         switch name {
-        case "approval.pending", "approval.resolved", "signin.remembered", "sends.remembered", "uploads.remembered", "grants.changed", "remote.changed", "zones.changed",
+        case "approval.pending", "approval.resolved", "signin.remembered", "sends.remembered", "uploads.remembered", "grants.changed", "remote.changed", "zones.changed", "kinds.changed",
              "owner.needed", "owner.withdrawn":
             refresh()
         default: break

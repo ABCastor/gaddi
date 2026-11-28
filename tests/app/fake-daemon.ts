@@ -3,6 +3,7 @@ import net from 'node:net';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 
 const socketPath = process.env.GADDI_SOCKET;
 // Either home is disposable; the point is that the live broker's socket can never be named.
@@ -32,6 +33,41 @@ const notice = (id: string, origin: string, reason = 'finish signing in (securit
 let notices = [notice('own-key', 'https://example.test'), notice('own-leak', 'https://example.test/u/2fa?user=CANARY_NOTICE_QUERY'),
   notice('own-lines', 'https://example.test', 'line one\nCANARY_NOTICE_LINE')];
 const started = Date.now();
+// KIND-SETTINGS: the switches as the broker reports them, rebuilt here without broker code. Upload and signin sites are
+// the remembered lists. Mode `kinds` starts with scripts allowed and one checkout site; every other mode starts at ask.
+const SWITCHES = ['script', 'checkout', 'upload', 'delete', 'post', 'signin'], LISTED = ['script', 'checkout', 'delete', 'post'];
+type KindSettings = Record<string, { mode?: string; sites?: string[] }>;
+let kindSettings: KindSettings = mode === 'kinds' ? { script: { mode: 'allow' }, checkout: { sites: ['https://shop.example.test'] } } : {};
+const asked: Record<string, number> = { script: 19, checkout: 9, upload: 5, delete: 4, post: 0, signin: 1, money: 2, send: 1, account: 0, extension: 0, custom: 3 };
+let refuseNext = false, lieNext = false;
+const subscribers = new Set<net.Socket>();
+function kindsCanonical(settings: KindSettings) {
+  const lines: string[] = [];
+  for (const kind of SWITCHES) {
+    if (settings[kind]?.mode === 'allow') lines.push(`${kind}=allow`);
+    for (const site of new Set(settings[kind]?.sites ?? [])) lines.push(`${kind}@${site}`);
+  }
+  return lines.sort().join('\n');
+}
+const kindsDigest = (settings: KindSettings) => crypto.createHash('sha256').update(kindsCanonical(settings), 'utf8').digest('hex');
+const kindsLoosen = (now: KindSettings, next: KindSettings) => SWITCHES.some(kind => next[kind]?.mode === 'allow' && now[kind]?.mode !== 'allow'
+  || (next[kind]?.sites ?? []).some(site => !(now[kind]?.sites ?? []).includes(site)));
+function kindsView() {
+  return { switches: SWITCHES.map(kind => ({ kind, mode: kindSettings[kind]?.mode ?? 'ask', asked7d: asked[kind],
+      sites: kind === 'upload' ? ['https://uploads.example.test:8443'] : kind === 'signin' ? ['https://remembered.example.test:8443'] : kindSettings[kind]?.sites ?? [],
+      ...(kind === 'upload' ? { sitesFrom: 'uploads.remember' } : kind === 'signin' ? { sitesFrom: 'signin.remember' } : {}) })),
+    alwaysAsks: ['money', 'send', 'account', 'extension', 'custom'].map(kind => ({ kind, asked7d: asked[kind] })),
+    settings: kindSettings, canonical: kindsCanonical(kindSettings), digest: kindsDigest(kindSettings) };
+}
+function proposed(value: unknown): KindSettings {
+  assert(value !== null && typeof value === 'object' && !Array.isArray(value));
+  for (const [kind, entry] of Object.entries(value)) {
+    assert(SWITCHES.includes(kind) && entry && typeof entry === 'object');
+    for (const key of Object.keys(entry)) assert(key === 'mode' || key === 'sites' && LISTED.includes(kind), `${kind}.${key}`);
+  }
+  return value as KindSettings;
+}
+function kindsChanged() { for (const socket of subscribers) event(socket, 'kinds.changed', kindsView()); }
 function log(value: unknown) { if (record) fs.appendFileSync(record, JSON.stringify(value) + '\n'); }
 function reply(socket: net.Socket, id: unknown, result: unknown) { socket.write(JSON.stringify({ id, result }) + '\n'); }
 function event(socket: net.Socket, name: string, data: Record<string, unknown>, flat = false) {
@@ -44,7 +80,7 @@ function event(socket: net.Socket, name: string, data: Record<string, unknown>, 
 }
 const server = net.createServer(socket => {
   connections.add(socket);
-  socket.on('close', () => connections.delete(socket));
+  socket.on('close', () => { connections.delete(socket); subscribers.delete(socket); });
   socket.on('error', () => {});
   let buffer = '';
   socket.setEncoding('utf8');
@@ -57,10 +93,11 @@ const server = net.createServer(socket => {
       log({ method: request.method, params: request.params });
       const { id, method } = request;
       if (method === 'events.subscribe') {
-        subscriptions++;
+        subscriptions++; subscribers.add(socket);
         log({ subscriptions });
         if (mode === 'refuse') { socket.end(JSON.stringify({ id, error: { message: 'No subscription' } }) + '\n'); continue; }
         reply(socket, id, { subscribed: true });
+        if (mode === 'kinds') continue; // Only the settings' own events: see test.kinds-change.
         if (mode === 'quiet-snapshot') {
           if (subscriptions === 1) setTimeout(() => pending.push(approval('lost-event', 'Quiet task')), 250);
           continue; // Both notification delivery and approval.pending events are absent.
@@ -111,6 +148,36 @@ const server = net.createServer(socket => {
         reply(socket, id, { rules: [] });
       } else if (method === 'signin.remembered') {
         reply(socket, id, { sites: ['https://remembered.example.test:8443'] });
+      } else if (method === 'kinds.get') {
+        reply(socket, id, kindsView());
+      } else if (method === 'kinds.preview') {
+        const next = proposed((request.params as { kinds?: unknown }).kinds);
+        // test.kinds-lie: one preview names other settings than the ones asked about.
+        const shown = lieNext ? { ...next, delete: { mode: 'allow' } } : next;
+        lieNext = false;
+        reply(socket, id, { settings: shown, canonical: kindsCanonical(shown), digest: kindsDigest(shown), loosens: kindsLoosen(kindSettings, next) });
+      } else if (method === 'kinds.set') {
+        const { kinds, proof } = request.params as { kinds?: unknown; proof?: unknown };
+        const next = proposed(kinds);
+        if (refuseNext) {
+          refuseNext = false;
+          socket.end(JSON.stringify({ id, error: { code: 'approval-invalid', message: 'a refused host or an address the user protected cannot be allowed' } }) + '\n');
+        } else if (kindsLoosen(kindSettings, next) && proof === undefined) {
+          socket.end(JSON.stringify({ id, error: { code: 'proof-invalid', message: 'signature required' } }) + '\n');
+        } else {
+          // The signature itself is checked afterwards by the test, with the broker's own verifier.
+          kindSettings = next;
+          reply(socket, id, kindsView());
+          kindsChanged();
+        }
+      } else if (method === 'test.kinds-refuse') {
+        refuseNext = true; reply(socket, id, {});
+      } else if (method === 'test.kinds-lie') {
+        lieNext = true; reply(socket, id, {});
+      } else if (method === 'test.kinds-change') {
+        // A change made elsewhere (a card's Always allow): the broker announces it with kinds.changed.
+        kindSettings = { ...kindSettings, delete: { mode: 'allow' } };
+        reply(socket, id, {}); kindsChanged();
       } else if (method === 'test.error') {
         socket.end(JSON.stringify({ id, error: { message: 'synthetic refusal' } }) + '\n');
       } else if (method === 'test.wrong-id') {
