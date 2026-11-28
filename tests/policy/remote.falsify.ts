@@ -16,6 +16,7 @@ const mutations: Mutation[] = [
     old: "remoteWaivable(policy, facts.pageURL, { outcome: 'hold', reason: facts.reason }, facts.scope)", replacement: 'true' },
   { name: 'CAP', assertion: 'ASSERT_REMOTE_KINDS', old: 'a.grant.minutes <= REMOTE_GRANT_MINUTES', replacement: 'true' },
   { name: 'RULE_CAP', assertion: 'ASSERT_REMOTE_KINDS', old: ' && a.grant.rules.length <= 20', replacement: '' },
+  { name: 'RULE_PERMISSIONS', assertion: 'ASSERT_REMOTE_KINDS', old: "\n      && a.grant.rules.every(rule => rule.permission === 'upload' || rule.permission === 'post' || rule.permission === 'delete');", replacement: ';' },
   { name: 'CAP_VALUE', assertion: 'ASSERT_REMOTE_KINDS', old: 'export const REMOTE_GRANT_MINUTES = 120;', replacement: 'export const REMOTE_GRANT_MINUTES = 720;' },
   { name: 'GRANT_SPEC', assertion: 'ASSERT_REMOTE_KINDS', old: 'isGrantSpec(a.grant) && ', replacement: '' },
   { name: 'EPOCH', assertion: 'ASSERT_REMOTE_EPOCH', old: "epoch = crypto.randomBytes(16).toString('hex')", replacement: "epoch = '0'.repeat(32)" },

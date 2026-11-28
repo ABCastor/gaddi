@@ -152,6 +152,9 @@ check('ASSERT_REMOTE_KINDS', () => {
   const many = Array.from({ length: 24 }, (_, i) => ({ permission: 'post', origin: `https://app${i}.example.test`, path: '/' }));
   assert.equal(remote.eligible(record({ kind: 'grant', grant: { ...spec(60), rules: many.slice(0, 20) } }), undefined, policy), true);
   assert.equal(remote.eligible(record({ kind: 'grant', grant: { ...spec(60), rules: many } }), undefined, policy), false, 'over twenty rules stays Touch ID only');
+  // KIND-GRANT: the phone's tier is not widened, so a grant request naming script or checkout waits for Touch ID.
+  for (const rule of ['script https://shop.example/', 'checkout https://shop.example/'])
+    assert.equal(remote.eligible(record({ kind: 'grant', grant: { ...spec(60), rules: parseGrantRules(['upload https://shop.example/account', rule], policy) } }), undefined, policy), false, rule);
   assert.equal(remote.eligible(record({ kind: 'grant' }), undefined, policy), false, 'a grant request without its spec');
   assert.equal(remote.eligible(record({ kind: 'grant', grant: { minutes: 60 } }), undefined, policy), false, 'or with a broken one');
 });
