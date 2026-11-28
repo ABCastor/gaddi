@@ -774,23 +774,31 @@ final class KindsPane: NSStackView {
         for entry in draft.switches {
             let row = NSStackView(); row.orientation = .vertical; row.alignment = .leading; row.spacing = 4
             func line(_ view: NSView) { row.addArrangedSubview(view); view.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true }
+            // The name, and under it how often this asked lately: what the user decides with.
+            let unsaved = before[entry.kind].map { $0.mode != entry.mode || $0.sites != entry.sites } ?? false
             let name = text(KindWords.name(entry.kind), weight: 600, color: Palette.ink)
-            var choices: [NSView] = [name, NSView()]
+            let count = text(KindWords.asked(entry.asked7d) + (unsaved ? " · changed, not saved yet" : ""))
+            let label = NSStackView(views: [name, count]); label.orientation = .vertical; label.alignment = .leading; label.spacing = 2
+            var choices: [NSView] = [label]
+            // One width for both, the widest with its check mark, so the two columns line up from row to row.
+            let modeWidth = PanelButton("Allow", kind: .secondary, symbol: "checkmark") {}.intrinsicContentSize.width
             for (mode, title) in [("ask", "Ask"), ("allow", "Allow")] {
                 let chosen = entry.mode == mode
                 // The chosen mode carries a check mark; both stay ordinary panel buttons.
                 let button = PanelButton(title, kind: .secondary, symbol: chosen ? "checkmark" : nil) { setMode(entry.kind, mode) }
                 button.setAccessibilityLabel("\(KindWords.name(entry.kind)): \(title)\(chosen ? ", chosen" : "")")
                 button.isEnabled = canSave
+                button.widthAnchor.constraint(equalToConstant: modeWidth).isActive = true
                 choices.append(button)
             }
             let top = NSStackView(views: choices); top.spacing = 8; top.alignment = .centerY
+            top.setCustomSpacing(8, after: label)
             line(top)
+            // The words take what the two buttons leave, so a long count wraps under the name instead of vanishing.
+            label.widthAnchor.constraint(equalTo: top.widthAnchor, constant: -(2 * modeWidth + 16)).isActive = true
+            for field in [name, count] { field.widthAnchor.constraint(equalTo: label.widthAnchor).isActive = true }
+            row.setCustomSpacing(8, after: top)
             line(text(KindWords.line(entry.kind)))
-            let unsaved = before[entry.kind].map { $0.mode != entry.mode || $0.sites != entry.sites } ?? false
-            let count = text(KindWords.asked(entry.asked7d) + (unsaved ? " · changed, not saved yet" : ""))
-            count.font = Typeface.figures(12)
-            line(count)
             if !entry.sites.isEmpty {
                 let open = expanded.contains(entry.kind)
                 let sites = entry.sites.count == 1 ? "1 site" : "\(entry.sites.count) sites"
