@@ -41,7 +41,8 @@ export interface GuardRefusal { kind: GuardAction['kind'] | 'unknown'; via: stri
 // SCRIPT-GUARD invariant 1: until the user's setting for scripts is connected (the lead's seam), no broker a person
 // starts runs a writing script without its card. The guarded mode is reached only through this switch, which holds
 // only for a test broker: GADDI_TEST_SCRIPT_GUARD=1 AND a GADDI_HOME that is set and is not the real Gaddi home. The
-// LaunchAgent sets neither, so a normally started broker cannot have it on.
+// LaunchAgent (install/com.abcastor.gaddi.plist) never sets the variable, and on the real home it is ignored, so a
+// normally started broker cannot have it on.
 export function scriptGuardTestSwitch(env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.GADDI_TEST_SCRIPT_GUARD !== '1' || !env.GADDI_HOME) return false;
   return path.resolve(env.GADDI_HOME) !== path.join(os.homedir(), 'Library/Application Support/Gaddi') /* SCRIPT_GUARD_SWITCH_TEST_POINT */;
