@@ -14,6 +14,7 @@ const mutations: Mutation[] = [
   { name: 'CART_MONEY', file: kinds, assertion: 'ASSERT_KIND_K2_CART', old: "if (!page || patternKinds(policy, url).includes('money')) return false;", replacement: 'if (!page) return false;' },
   { name: 'COMMIT', file: kinds, assertion: 'ASSERT_KIND_K2_COMMIT', old: "return kind === 'checkout' && commitPage(policy, actingURL) ? 'money' : kind;", replacement: 'return kind;' },
   { name: 'NAMES', file: kinds, assertion: 'ASSERT_KIND_STRICTER', old: 'if (phraseIn(facts.name, verb)) kinds.add(verbKind(policy, verb, facts.acting));', replacement: 'void verb;' },
+  { name: 'SCRIPT_CHECKOUT_PAGE', file: kinds, assertion: 'ASSERT_KIND_SCRIPT_PROTECTED', old: "if (kinds.has('script') && facts.urls.some(url => commitPage(policy, url))) kinds.add('money');", replacement: '' },
   { name: 'ADDRESSES', file: kinds, assertion: 'ASSERT_KIND_SCRIPT_PROTECTED', old: 'for (const url of facts.urls) for (const kind of patternKinds(policy, url)) kinds.add(kind);', replacement: '' },
   { name: 'SWITCH_ONLY', file: kinds, assertion: 'ASSERT_KIND_ALWAYS_ASK', old: '  if (!isSwitchable(kind)) return undefined;\n', replacement: '' },
   { name: 'EVERY', file: kinds, assertion: 'ASSERT_KIND_EVERY_SITE', old: '    if (by === undefined) return decision;', replacement: '    if (by === undefined) continue;' },

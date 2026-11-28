@@ -123,6 +123,9 @@ export function actionKinds(policy: Policy, check: PolicyCheck, facts: KindFacts
     if (phraseIn(facts.name, verb)) kinds.add(verbKind(policy, verb, facts.acting));
   }
   for (const url of facts.urls) for (const kind of patternKinds(policy, url)) kinds.add(kind);
+  // K5.1: a script on a checkout page that is not the cart is on the page where the order is placed, so it is money
+  // there, as a checkout verb is (K2). Invariant: allowing scripts and checkout never waives a script on that page.
+  if (kinds.has('script') && facts.urls.some(url => commitPage(policy, url))) kinds.add('money');
   return [...kinds];
 }
 export const displayKind = (kinds: readonly Kind[]): Kind => STRICTNESS.find(kind => kinds.includes(kind)) ?? 'custom';

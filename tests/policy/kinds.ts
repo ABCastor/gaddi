@@ -174,7 +174,7 @@ check('ASSERT_KIND_SCRIPT_PROTECTED', () => {
   const scripts = using({ script: { mode: 'allow' }, checkout: { mode: 'allow' } });
   const run = (url: string, policy = scripts) => allowed(policy, 'page script that can change the page', on(url));
   assert.ok(run(`${SHOP}/search`)); assert.ok(run(`${SHOP}/checkout/cart`), 'a cart page, with checkout allowed');
-  for (const page of [`${SHOP}/payment/new`, `${SHOP}/checkout/payment`, `${SHOP}/settings/security`, 'https://accounts.google.com/x/password',
+  for (const page of [`${SHOP}/payment/new`, `${SHOP}/checkout/payment`, `${SHOP}/checkout/shipping`, `${SHOP}/cassa`, `${SHOP}/settings/security`, 'https://accounts.google.com/x/password',
     `${SHOP}/unsubscribe`, 'https://mail.google.com/mail/u/0'])
     assert.equal(run(page), false, `a waived script never runs on ${page}`);
   const own = using({ script: { mode: 'allow' } }, { hold: { ...base.hold, url_patterns: [...base.hold.url_patterns, 'shop\\.example/billing'] } });
