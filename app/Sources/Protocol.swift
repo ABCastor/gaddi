@@ -312,9 +312,8 @@ func kindsDigest(_ canonical: String) -> String {
 }
 /// KIND-SIGNED: what Touch ID signs to save settings that let agents do more.
 func kindsSetMessage(digest: String, timestamp: Int64) throws -> String {
-    guard digest.utf8.count == 64, digest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
-        throw AppError("Invalid settings digest")
-    }
+    // A SHA-256 digest in lowercase hex: the same 64-digit shape as a key fingerprint.
+    guard isKeyFingerprint(digest) else { throw AppError("Invalid settings digest") }
     return "kinds.set|\(digest)|\(timestamp)"
 }
 
