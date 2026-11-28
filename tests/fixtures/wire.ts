@@ -9,7 +9,7 @@ export type PublicApproval = Omit<ApprovalRecord, 'actionHash' | 'grant'> & { re
 export interface PublicGrant { id: string; caller: string; label: string | null; rules: string[]; createdAt: string; expiresAt: string; mine: boolean; approver?: 'remote' }
 // What remote.status, remote.enable and remote.disable answer.
 export interface RemoteState { enabled: boolean; fingerprint?: string; enabledAt?: string; epoch?: string; candidate: { fingerprint: string } | null }
-export interface AuditEntry { method: string; outcome: string; caller: string; tab: number | null; url: string; changed?: boolean; tabs?: { tab: number; url: string }[]; grant?: string; reason?: string; rules?: string[]; expiresAt?: string }
+export interface AuditEntry { method: string; outcome: string; caller: string; tab: number | null; url: string; changed?: boolean; tabs?: { tab: number; url: string }[]; grant?: string; reason?: string; rules?: string[]; expiresAt?: string; holdKind?: string; atStake?: string; setting?: string; settingSite?: string }
 interface ExtraResults {
   'approvals.list': { pending: PublicApproval[]; recent: PublicApproval[]; grants: PublicGrant[] };
   approvals: { pending: PublicApproval[]; recent: PublicApproval[]; grants: PublicGrant[] };
@@ -82,7 +82,10 @@ export function checkedReply(value: unknown): Reply {
   if (error.approval !== undefined) {
    assert.ok(isRecord(error.approval)); const a = error.approval;
    assert.ok(typeof a.id === 'string' && typeof a.reason === 'string' && typeof a.expires === 'string');
-   reply.error.approval = { id: a.id, reason: a.reason, expires: a.expires, ...(typeof a.waited === 'number' ? { waited: a.waited } : {}) };
+   reply.error.approval = { id: a.id, reason: a.reason, expires: a.expires, ...(typeof a.waited === 'number' ? { waited: a.waited } : {}),
+    // KIND-REPLY: the kind, and the browser_grant rules that would cover the action.
+    ...(typeof a.holdKind === 'string' ? { holdKind: a.holdKind } : {}),
+    ...(Array.isArray(a.grantRules) && a.grantRules.every(rule => typeof rule === 'string') ? { grantRules: a.grantRules as string[] } : {}) };
   }
  }
  return reply;

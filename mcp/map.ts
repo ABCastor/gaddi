@@ -22,7 +22,11 @@ export function mapSocketError(error: unknown): CallToolResult {
     // HELD-WAIT and SAME-ACTION: the broker already waited for an answer, and the same call repeated later spends the
     // approval with or without its id, so the agent can move on and come back instead of asking twice.
     const waited = typeof approval.waited === 'number' ? ` Gaddi already waited ${approval.waited}s for an answer.` : '';
-    return text(`HELD (approval ${id}): ${reason}.${waited} The owner approves in Gaddi with Touch ID, or by phone when browser_approvals marks the request remote; retry with approval=${id} once the user approves (repeating the same call also spends it; never ask twice).${expires}`);
+    // KIND-REPLY: the kind in plain words, and the browser_grant rules that would cover it, when there are any.
+    const kind = typeof approval.holdKind === 'string' ? ` Kind: ${approval.holdKind}.` : '';
+    const rules = Array.isArray(approval.grantRules) && approval.grantRules.length
+      ? ` To skip such holds for this chat, ask once with browser_grant rules ${approval.grantRules.map(rule => `"${String(rule)}"`).join(', ')}.` : '';
+    return text(`HELD (approval ${id}): ${reason}.${kind}${rules}${waited} The owner approves in Gaddi with Touch ID, or by phone when browser_approvals marks the request remote; retry with approval=${id} once the user approves (repeating the same call also spends it; never ask twice).${expires}`);
   }
   if (code === 'denied') {
     return text(`DENIED: ${reason}. There is no approval path for this action.`);

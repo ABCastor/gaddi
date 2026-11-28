@@ -2119,7 +2119,8 @@ async function sessionGrant(c: Client, b: Bridge) {
   await check('ASSERT_GRANT_NEVER', async () => {
     const session = await liveSession();
     const before = (await result(c, 'approvals.list')).pending.filter(a => a.kind === 'grant').length;
-    for (const word of ['send', 'pay', 'signin', 'purchase', 'buy', 'checkout', 'transfer', 'unsubscribe', 'password', 'Send']) {
+    // 'checkout' left this list on 28 Nov 2026: KIND-GRANT made it a grant permission (ASSERT_KIND_GRANT covers it).
+    for (const word of ['send', 'pay', 'signin', 'purchase', 'buy', 'transfer', 'unsubscribe', 'password', 'Send']) {
       const reply = await ask(session, [`${word} https://unseen.example/`], 60);
       assert.equal(reply.error?.code, 'error', `${word} must be refused`);
       assert.match(reply.error?.message ?? '', /can never be granted/, word);

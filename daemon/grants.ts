@@ -205,7 +205,7 @@ export function checkGrant(grants: readonly Grant[], policy: Policy, pageURL: st
 export function checkKindGrant(grants: readonly Grant[], policy: Policy, check: PolicyCheck, facts: KindFacts): GrantCheck {
   if (check.outcome !== 'hold' || grants.length === 0) return check;
   const kinds = actionKinds(policy, check, facts);
-  if (!kinds.some(kind => kind === 'script' || kind === 'checkout') || !kinds.every(kind => isPermission(kind))) return check;
+  if (!kinds.some(kind => kind === 'script' || kind === 'checkout')) return check;
   const urls = facts.urls.filter((url): url is string => !!url).map(parseURL);
   if (!urls.length || urls.some(url => !url || protections(policy).hosts.some(host => rx(host)?.test(hostOf(url.href))))) return check;
   let id: string | undefined;

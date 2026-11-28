@@ -1,0 +1,243 @@
+// Pure checks of daemon/kinds.ts (KIND-TABLE, KIND-SETTINGS, KIND-SIGNED, KIND-CARD) and of grants.ts:checkKindGrant
+// (KIND-GRANT). No daemon, socket or browser. Every ASSERT_KIND_* name is falsified by a mutation in
+// tests/policy/kinds.falsify.ts; the broker wiring is tested in tests/gates/kinds.test.sh.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { checkEval, checkExtension, checkSignin, checkUpload, loadPolicy, setKinds, SITE_KEYS } from '../../daemon/policy.ts';
+import type { Policy, PolicyCheck } from '../../daemon/policy.ts';
+import { KINDS, SWITCHABLE, VERB_KINDS, PATTERN_KINDS, REASON_PREFIXES, actionKinds, canonicalKinds, cardChoices, cartPage, decideKind,
+  displayKind, kindSettingsShape, kindSite, kindsDigest, kindsLoosen, reasonKind, reasonKinds, rememberedKind, verbKind } from '../../daemon/kinds.ts';
+import type { KindFacts, KindSettings } from '../../daemon/kinds.ts';
+import { checkKindGrant, parseGrantRules } from '../../daemon/grants.ts';
+import type { Grant } from '../../daemon/grants.ts';
+
+const repo = path.resolve(import.meta.dirname, '../..');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaddi-kinds-'));
+const overlay = path.join(dir, 'policy.json');
+const shipped = JSON.parse(fs.readFileSync(path.join(repo, 'policy/policy.default.json'), 'utf8'));
+const base = loadPolicy({ overlay: path.join(dir, 'absent.json'), off: false });
+const using = (kinds: KindSettings, extra: Partial<Policy> = {}): Policy => ({ ...base, ...extra, kinds });
+let passed = 0, failed = 0;
+function check(name: string, fn: () => void) {
+  try { fn(); passed++; console.log(`PASS ${name}`); }
+  catch (error) {
+    failed++; process.exitCode = 1;
+    console.log(`FAIL ASSERTION kinds: ${name}: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
+  }
+}
+const hold = (reason: string): PolicyCheck => ({ outcome: 'hold', reason });
+const SHOP = 'https://shop.example';
+const on = (url: string, name?: string, more: string[] = []): KindFacts => ({ ...(name ? { name } : {}), acting: url, urls: [url, ...more] });
+const allowed = (policy: Policy, reason: string, facts: KindFacts) => decideKind(policy, hold(reason), facts).allow;
+
+// ---------------------------------------------------------------- the table is total
+check('ASSERT_KIND_TOTAL', () => {
+  assert.equal(KINDS.length, 11, 'eleven kinds: subscription folds into account');
+  assert.deepEqual([...SWITCHABLE].sort(), ['checkout', 'delete', 'post', 'script', 'signin', 'upload']);
+  assert.deepEqual(Object.keys(VERB_KINDS).sort(), [...shipped.hold.verbs].sort(), 'every shipped hold verb has a kind, and no stale entry');
+  assert.deepEqual(Object.keys(PATTERN_KINDS).sort(), [...shipped.hold.url_patterns].sort(), 'every shipped protected address has a kind');
+  for (const kind of [...Object.values(VERB_KINDS), ...Object.values(PATTERN_KINDS), ...Object.values(reasonKinds())]) assert.ok(KINDS.includes(kind), kind);
+  // Every hold reason the broker's sources write: a fixed one is in the table, a built one starts with a known prefix.
+  const sources = fs.readdirSync(path.join(repo, 'daemon')).filter(file => file.endsWith('.ts'))
+    .map(file => fs.readFileSync(path.join(repo, 'daemon', file), 'utf8')).join('\n');
+  const fixed = [...sources.matchAll(/HOLD\('([^']+)'\)/g), ...sources.matchAll(/outcome: ?'hold', ?reason: ?'([^']+)'/g)].map(m => m[1]);
+  const built = [...sources.matchAll(/HOLD\(`([^`$]*)\$\{/g), ...sources.matchAll(/outcome: ?'hold', ?reason: ?'([^']*)' \+/g)].map(m => m[1]);
+  assert.ok(fixed.length >= 6 && built.length >= 5, 'the scan finds the broker\'s holds');
+  for (const reason of fixed) assert.ok(Object.hasOwn(reasonKinds(), reason) || REASON_PREFIXES.some(prefix => reason.startsWith(prefix)), `a hold reason with no kind: ${reason}`);
+  for (const prefix of built.filter(Boolean)) assert.ok((REASON_PREFIXES as readonly string[]).includes(prefix), `a built reason with no kind: ${prefix}`);
+  for (const reason of Object.keys(reasonKinds())) assert.ok(sources.includes(`'${reason}'`) || ['upload of a local file', 'page script that can change the page',
+    'disable Chrome extension', 'uninstall Chrome extension'].includes(reason), `stale reason: ${reason}`);
+  // The reasons built from an operation or a constant, produced by the real checks.
+  const made = [checkUpload(base), checkEval(base, 'x', true), checkSignin(base, SHOP), checkExtension(base, 'install'),
+    checkExtension(base, 'disable'), checkExtension(base, 'uninstall')];
+  assert.deepEqual(made.map(made => reasonKind(base, made.reason)), ['upload', 'script', 'signin', 'extension', 'extension', 'extension']);
+  for (const rule of SITE_KEYS) assert.equal(verbKind(base, rule.verb), rule.verb === 'delete' ? 'delete' : 'custom', rule.verb);
+  assert.equal(reasonKind(base, 'something new'), 'custom', 'unknown is custom');
+  assert.equal(reasonKind(base, undefined), 'custom');
+  assert.equal(verbKind(base, 'submit record'), 'custom', 'a verb the user added is custom');
+  assert.equal(reasonKind(base, 'url-pattern:ticktick\\.com/billing'), 'custom', 'an address the user added is custom');
+  assert.equal(verbKind(base, 'unsubscribe'), 'account', 'unsubscribing is an account change');
+  assert.equal(reasonKind(base, 'url-pattern:/disdett'), 'account');
+});
+
+// ---------------------------------------------------------------- K2
+check('ASSERT_KIND_K2_CART', () => {
+  for (const page of ['/cart', '/cart/', '/cart.html', '/carrello', '/basket?x=1', '/checkout/cart', '/gp/cart/view.html', '/IT/Cart'])
+    assert.equal(verbKind(base, 'rimuovi', SHOP + page), 'checkout', `removing from a cart is checkout: ${page}`);
+  for (const page of ['/cartoon', '/settings', '/', '/carrello/conferma', '/account/carts-history'])
+    assert.equal(verbKind(base, 'remove', SHOP + page), 'delete', `elsewhere it is delete: ${page}`);
+  assert.equal(cartPage(base, `${SHOP}/carrello/conferma`), false, 'an order confirmation is a money address, not a cart');
+  assert.equal(verbKind(base, 'delete account', `${SHOP}/cart`), 'account', 'deleting an account on a cart page is still an account change');
+});
+check('ASSERT_KIND_K2_COMMIT', () => {
+  for (const page of ['/checkout/shipping', '/checkout', '/cassa', '/payment', '/ordine/conferma'])
+    assert.equal(verbKind(base, 'vai alla cassa', SHOP + page), 'money', `a checkout verb on a checkout or payment page is money: ${page}`);
+  for (const page of ['/checkout/cart', '/cart', '/product/7', '/'])
+    assert.equal(verbKind(base, 'proceed to checkout', SHOP + page), 'checkout', `walking to the checkout: ${page}`);
+  for (const page of ['/cart', '/product/7']) assert.equal(verbKind(base, 'pay', SHOP + page), 'money', 'a money verb is always money');
+  assert.deepEqual(actionKinds(base, hold('url-pattern:/checkout'), on(`${SHOP}/checkout/payment`)).sort(), ['checkout', 'money'], 'a money address is money');
+});
+check('ASSERT_KIND_STRICTER', () => {
+  const kinds = actionKinds(base, hold('verb:post'), on(`${SHOP}/blog`, 'Post and pay'));
+  assert.deepEqual(kinds.sort(), ['money', 'post']);
+  assert.equal(displayKind(kinds), 'money', '"Post and pay" is money');
+  assert.equal(allowed(using({ post: { mode: 'allow' } }), 'verb:post', on(`${SHOP}/blog`, 'Post and pay')), false, 'and it asks');
+  assert.equal(displayKind(['checkout', 'script']), 'script');
+  assert.equal(displayKind(['delete', 'custom']), 'custom', 'custom never softens');
+});
+
+// ---------------------------------------------------------------- the switches
+const examples: [typeof SWITCHABLE[number], string, KindFacts][] = [
+  ['script', 'page script that can change the page', on(`${SHOP}/search`)],
+  ['checkout', 'url-pattern:/checkout', on(`${SHOP}/checkout/cart`)],
+  ['checkout', 'verb:rimuovi', on(`${SHOP}/checkout/cart`, 'Rimuovi')],
+  ['upload', 'upload of a local file', on(`${SHOP}/profile`)],
+  ['delete', 'verb:delete', on(`${SHOP}/items/3`, 'Delete')],
+  ['post', 'enter-submits:post', on(`${SHOP}/blog`, 'Post')],
+  ['signin', 'sign-in needs owner approval', { urls: [`${SHOP}/`] }],
+];
+check('ASSERT_KIND_MODES', () => {
+  for (const [kind, reason, facts] of examples) {
+    assert.equal(allowed(base, reason, facts), false, `${kind} asks by default`);
+    assert.equal(allowed(using({ [kind]: { mode: 'ask' } }), reason, facts), false, `${kind} on ask asks`);
+    const decision = decideKind(using({ [kind]: { mode: 'allow' } }), hold(reason), facts);
+    assert.ok(decision.allow, `${kind} on allow runs`);
+    assert.equal(decision.kind, kind); assert.equal(decision.site, undefined, 'a switch, not a site entry, decided');
+    for (const other of SWITCHABLE.filter(other => other !== kind))
+      assert.equal(allowed(using({ [other]: { mode: 'allow' } }), reason, facts), false, `${other} on allow does not cover ${kind}`);
+    if (kind === 'upload' || kind === 'signin') continue;
+    const site = decideKind(using({ [kind]: { sites: [SHOP] } }), hold(reason), facts);
+    assert.ok(site.allow, `${kind} allowed on its site`); assert.equal(site.site, SHOP, 'the site entry is named');
+    assert.equal(allowed(using({ [kind]: { sites: ['https://other.example'] } }), reason, facts), false, `${kind} on another site asks`);
+  }
+  assert.equal(allowed(using({ checkout: { mode: 'allow' } }), 'verb:vai alla cassa', on(`${SHOP}/checkout/shipping`, 'Vai alla cassa')), false,
+    'checkout on allow does not cover the commit on a checkout page (money)');
+  assert.equal(allowed(using({ delete: { mode: 'allow' } }), 'verb:rimuovi', on(`${SHOP}/cart`, 'Rimuovi')), false,
+    'delete on allow does not cover removing from a cart (checkout)');
+  assert.equal(allowed(using({ checkout: { mode: 'allow' } }), 'verb:remove', on(`${SHOP}/settings`, 'Remove')), false,
+    'checkout on allow does not cover a real deletion');
+  assert.equal(decideKind({ ...using({ delete: { mode: 'allow' } }), off: true }, hold('verb:delete'), on(SHOP, 'Delete')).allow, false, 'nothing to decide with the gates off');
+});
+check('ASSERT_KIND_ALWAYS_ASK', () => {
+  const everything = using(Object.fromEntries(SWITCHABLE.map(kind => [kind, { mode: 'allow', sites: [SHOP] }])) as KindSettings);
+  // A hand-built policy that names kinds without a switch, as no validated overlay can.
+  const forged = { ...everything, kinds: { ...everything.kinds, money: { mode: 'allow' }, send: { mode: 'allow' }, account: { mode: 'allow' },
+    extension: { mode: 'allow' }, custom: { mode: 'allow' } } } as unknown as Policy;
+  for (const [reason, facts] of [['verb:pay', on(`${SHOP}/cart`, 'Pay now')], ['verb:send', on(`${SHOP}/inbox`, 'Send')],
+    ['verb:change password', on(`${SHOP}/profile`, 'Change password')], ['url-pattern:/security', on(`${SHOP}/security`)],
+    ['verb:unsubscribe', on(`${SHOP}/news`, 'Unsubscribe')], ['disable Chrome extension', { urls: ['chrome://extensions/'] }],
+    ['key:Meta+Enter on mail.example', on(`${SHOP}/x`)], ['verb:submit record', on(`${SHOP}/x`, 'Submit record')],
+    ['click inside an embedded document Gaddi cannot inspect', on(`${SHOP}/x`)], ['send destination requires approval', on(`${SHOP}/x`)]] as const) {
+    assert.equal(decideKind(forged, hold(reason), facts).allow, false, `${reason} always asks`);
+  }
+});
+check('ASSERT_KIND_EVERY_SITE', () => {
+  const shopOnly = using({ delete: { sites: [SHOP] } });
+  assert.equal(allowed(shopOnly, 'verb:delete', { name: 'Delete', acting: 'https://embed.example/x', urls: ['https://embed.example/x', `${SHOP}/page`] }), false,
+    'an embedded document of another site needs its own allow (FRAME-SCOPE)');
+  assert.equal(allowed(shopOnly, 'verb:delete', on(`${SHOP}/page`, 'Delete', ['https://elsewhere.example/next'])), false, 'and so does a link to another site');
+  assert.ok(allowed(using({ delete: { sites: [SHOP, 'https://embed.example'] } }), 'verb:delete',
+    { name: 'Delete', acting: 'https://embed.example/x', urls: ['https://embed.example/x', `${SHOP}/page`] }), 'both sites allowed');
+  assert.equal(allowed(using({ delete: { mode: 'allow' } }), 'verb:delete', on(`${SHOP}/page`, 'Delete', [`${SHOP}/checkout`])), false,
+    'a link to a checkout page carries checkout too');
+});
+check('ASSERT_KIND_FLOORS', () => {
+  const all = using({ delete: { mode: 'allow' }, post: { mode: 'allow' }, script: { mode: 'allow' } });
+  assert.equal(allowed(all, 'verb:delete', on('https://mail.google.com/mail/u/0', 'Delete')), false, 'never on a deny-rule host');
+  assert.equal(allowed(all, 'enter-submits:delete', on('https://mail.google.com/mail/u/0', '#')), false, "Gmail's delete key always asks");
+  const own = using({ delete: { mode: 'allow' } }, { hold: { ...base.hold, url_patterns: [...base.hold.url_patterns, 'shop\\.example/billing'] } });
+  assert.equal(allowed(own, 'verb:delete', on(`${SHOP}/billing/cards`, 'Delete')), false, "the user's own protected address beats every allow");
+  assert.equal(kindSite(base, 'https://mail.google.com'), false);
+  assert.equal(kindSite(using({}, { hold: { ...base.hold, url_patterns: ['shop\\.example'] } }), SHOP), false, 'a site the user protected');
+  assert.equal(kindSite(own, SHOP), true, 'a site with one protected address can be named; that address stays custom');
+  assert.equal(kindSite(base, SHOP), true); assert.equal(kindSite(base, `${SHOP}/x`), false); assert.equal(kindSite(base, 'http://shop.example'), false);
+  for (const bad of [{ money: { mode: 'allow' } }, { send: { sites: [SHOP] } }, { account: { mode: 'ask' } }, { custom: { mode: 'allow' } },
+    { extension: { mode: 'allow' } }, { subscription: { mode: 'allow' } }, { checkout: { mode: 'block' } }, { upload: { sites: [SHOP] } },
+    { signin: { sites: [SHOP] } }, { post: { sites: [`${SHOP}/x`] } }, { post: { sites: [SHOP, SHOP] } }, { post: { mode: 'allow', note: 1 } }, [], null])
+    assert.equal(kindSettingsShape(bad), false, JSON.stringify(bad));
+  assert.ok(kindSettingsShape({ checkout: { mode: 'allow', sites: [SHOP] }, upload: { mode: 'ask' }, signin: {} }));
+  // A hand-edited overlay with a refused site or an invalid kind stops the broker (loadPolicy throws before it listens).
+  for (const body of [{ kinds: { delete: { sites: ['https://mail.google.com'] } } }, { kinds: { money: { mode: 'allow' } } },
+    { hold: { url_patterns: ['shop\\.example'] }, kinds: { post: { sites: [SHOP] } } }]) {
+    fs.writeFileSync(overlay, JSON.stringify(body));
+    assert.throws(() => loadPolicy({ overlay }), /Invalid policy overlay|policy\.kinds/, JSON.stringify(body));
+  }
+});
+check('ASSERT_KIND_SCRIPT_PROTECTED', () => {
+  const scripts = using({ script: { mode: 'allow' }, checkout: { mode: 'allow' } });
+  const run = (url: string, policy = scripts) => allowed(policy, 'page script that can change the page', on(url));
+  assert.ok(run(`${SHOP}/search`)); assert.ok(run(`${SHOP}/checkout/cart`), 'a cart page, with checkout allowed');
+  for (const page of [`${SHOP}/payment/new`, `${SHOP}/checkout/payment`, `${SHOP}/settings/security`, 'https://accounts.google.com/x/password',
+    `${SHOP}/unsubscribe`, 'https://mail.google.com/mail/u/0'])
+    assert.equal(run(page), false, `a waived script never runs on ${page}`);
+  const own = using({ script: { mode: 'allow' } }, { hold: { ...base.hold, url_patterns: [...base.hold.url_patterns, 'shop\\.example/billing'] } });
+  assert.equal(run(`${SHOP}/billing`, own), false, "nor on the user's own protected address");
+  assert.equal(run(`${SHOP}/checkout/cart`, using({ script: { mode: 'allow' } })), false, 'a cart page carries checkout too');
+});
+
+// ---------------------------------------------------------------- the signed change
+check('ASSERT_KIND_SIGNED_TEXT', () => {
+  const settings: KindSettings = { post: { sites: ['https://b.example', 'https://a.example'] }, script: { mode: 'allow' }, checkout: { mode: 'ask' }, upload: { mode: 'allow' } };
+  assert.equal(canonicalKinds(settings), 'post@https://a.example\npost@https://b.example\nscript=allow\nupload=allow');
+  assert.equal(canonicalKinds({}), '');
+  assert.equal(kindsDigest(settings), kindsDigest({ upload: { mode: 'allow' }, script: { mode: 'allow' }, post: { sites: ['https://a.example', 'https://b.example'] } }), 'one spelling');
+  assert.notEqual(kindsDigest(settings), kindsDigest({ ...settings, post: { sites: ['https://a.example'] } }));
+  const now: KindSettings = { script: { mode: 'allow' }, delete: { sites: [SHOP] } };
+  for (const [next, loosens] of [[{ script: { mode: 'allow' }, delete: { sites: [SHOP] } }, false], [{ delete: { sites: [SHOP] } }, false], [{ script: { mode: 'allow' } }, false],
+    [{}, false], [{ script: { mode: 'allow' }, delete: { sites: [SHOP] }, post: { mode: 'allow' } }, true], [{ script: { mode: 'allow' }, delete: { sites: [SHOP, 'https://b.example'] } }, true],
+    [{ delete: { mode: 'allow' } }, true]] as [KindSettings, boolean][])
+    assert.equal(kindsLoosen(now, next), loosens, JSON.stringify(next));
+  fs.writeFileSync(overlay, JSON.stringify({ approvals: { ttl_minutes: 7 } }));
+  let policy = setKinds(overlay, { checkout: { mode: 'allow' }, post: { mode: 'ask', sites: ['https://b.example', 'https://a.example'] } });
+  assert.deepEqual(policy.kinds, { checkout: { mode: 'allow' }, post: { sites: ['https://a.example', 'https://b.example'] } }, 'written in one spelling');
+  assert.equal(policy.approvals.ttl_minutes, 7, "the user's other rules are kept");
+  policy = setKinds(overlay, {});
+  assert.equal(policy.kinds, undefined); assert.equal(JSON.parse(fs.readFileSync(overlay, 'utf8')).kinds, undefined, 'all on ask leaves no key');
+  assert.throws(() => setKinds(overlay, { delete: { sites: ['https://mail.google.com'] } }), /refused host/);
+  assert.equal(JSON.parse(fs.readFileSync(overlay, 'utf8')).kinds, undefined, 'a refused change writes nothing');
+});
+
+// ---------------------------------------------------------------- cards and grants
+check('ASSERT_KIND_CARD', () => {
+  const card = (reason: string, facts: KindFacts) => cardChoices(base, decideKind(base, hold(reason), facts));
+  assert.deepEqual(card('verb:rimuovi', on(`${SHOP}/checkout/cart`, 'Rimuovi')), { alwaysKind: { kind: 'checkout', site: SHOP }, grantRules: [`checkout ${SHOP}`] });
+  assert.deepEqual(card('page script that can change the page', on(`${SHOP}/x`)), { alwaysKind: { kind: 'script', site: SHOP }, grantRules: [`script ${SHOP}`] });
+  assert.deepEqual(card('upload of a local file', on(`${SHOP}/x`)), { grantRules: [`upload ${SHOP}`] }, 'upload keeps its own Always allow');
+  assert.deepEqual(card('sign-in needs owner approval', { urls: [`${SHOP}/`] }), {}, 'signin keeps its own Always allow, and is no grant');
+  for (const [reason, facts] of [['verb:pay', on(`${SHOP}/x`, 'Pay')], ['verb:send', on(`${SHOP}/x`, 'Send')], ['verb:post', on(`${SHOP}/x`, 'Post and pay')],
+    ['verb:delete', on('https://mail.google.com/mail', 'Delete')], ['disable Chrome extension', { urls: ['chrome://extensions/'] }]] as const)
+    assert.equal(card(reason, facts).alwaysKind, undefined, `${reason}: Allow once only`);
+  assert.deepEqual(card('verb:delete', on(`${SHOP}/x`, 'Delete', ['https://other.example/y'])), {}, 'two sites: nothing to remember or grant');
+  assert.deepEqual(card('verb:post', on(`${SHOP}/checkout/review`, 'Post')).grantRules, [`post ${SHOP}`, `checkout ${SHOP}`]);
+  assert.deepEqual(rememberedKind({ alwaysKind: { kind: 'checkout', site: SHOP }, url: `${SHOP}/cart` }), { kind: 'checkout', site: SHOP });
+  for (const forged of [{ alwaysKind: { kind: 'checkout', site: 'https://other.example' }, url: `${SHOP}/cart` },
+    { alwaysKind: { kind: 'money', site: SHOP }, url: `${SHOP}/cart` }, { alwaysKind: { kind: 'upload', site: SHOP }, url: `${SHOP}/cart` }, { url: `${SHOP}/cart` }])
+    assert.equal(rememberedKind(forged), undefined, JSON.stringify(forged));
+});
+const grant = (rules: string[]): Grant => ({ id: 'g1', session: 'session:a', caller: 'agent', rules: parseGrantRules(rules, base), minutes: 60, createdAt: 0, expiresAt: 3600000 });
+check('ASSERT_KIND_GRANT', () => {
+  assert.deepEqual(parseGrantRules([`script ${SHOP}`, `checkout ${SHOP}/checkout`], base).map(rule => `${rule.permission} ${rule.origin}${rule.path}`),
+    [`checkout ${SHOP}/checkout`, `script ${SHOP}/`], 'script and checkout are grant permissions; a checkout rule may name a checkout page');
+  for (const rule of [`script ${SHOP}/payment`, `checkout ${SHOP}/payment`, 'script https://mail.google.com/', `upload ${SHOP}/checkout`])
+    assert.throws(() => parseGrantRules([rule], base), /protected/, rule);
+  const decide = (grants: Grant[], reason: string, facts: KindFacts) => checkKindGrant(grants, base, hold(reason), facts);
+  const both = [grant([`script ${SHOP}`, `checkout ${SHOP}`])];
+  assert.deepEqual(decide(both, 'page script that can change the page', on(`${SHOP}/search`)), { outcome: 'allow', reason: 'session grant', grant: 'g1' });
+  assert.equal(decide(both, 'verb:rimuovi', on(`${SHOP}/checkout/cart`, 'Rimuovi')).outcome, 'allow', 'removing from a cart');
+  assert.equal(decide(both, 'url-pattern:/checkout', on(`${SHOP}/checkout/cart`)).outcome, 'allow', 'opening the cart');
+  assert.equal(decide(both, 'page script that can change the page', on(`${SHOP}/checkout/cart`)).outcome, 'allow');
+  for (const [reason, facts] of [['page script that can change the page', on(`${SHOP}/payment`)], ['verb:vai alla cassa', on(`${SHOP}/checkout/shipping`, 'Vai alla cassa')],
+    ['page script that can change the page', on(`${SHOP}/settings/security`)], ['page script that can change the page', on('https://other.example/x')],
+    ['verb:rimuovi', on(`${SHOP}/cart`, 'Rimuovi', ['https://other.example/cart'])], ['verb:delete', on(`${SHOP}/items`, 'Delete')]] as const)
+    assert.equal(decide(both, reason, facts).outcome, 'hold', `${reason} on ${facts.acting}`);
+  assert.equal(decide([grant([`script ${SHOP}`])], 'page script that can change the page', on(`${SHOP}/checkout/cart`)).outcome, 'hold', 'a checkout page needs checkout too');
+  assert.equal(decide([grant([`post ${SHOP}`, `checkout ${SHOP}`])], 'verb:post', on(`${SHOP}/checkout/review`, 'Post')).outcome, 'allow', 'every kind covered');
+  assert.equal(decide([grant([`checkout ${SHOP}`])], 'verb:post', on(`${SHOP}/checkout/review`, 'Post')).outcome, 'hold', 'post not covered');
+  assert.equal(decide([grant([`delete ${SHOP}`])], 'verb:delete', on(`${SHOP}/items`, 'Delete')).outcome, 'hold', 'upload, post and delete keep the old scan');
+  assert.equal(decide([], 'page script that can change the page', on(`${SHOP}/x`)).outcome, 'hold');
+});
+
+fs.rmSync(dir, { recursive: true, force: true }); // This suite's scratch folder only.
+console.log(`== kinds policy: ${passed} passed, ${failed} failed`);

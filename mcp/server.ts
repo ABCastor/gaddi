@@ -129,7 +129,7 @@ const TOOLS: ToolDefinition[] = [
     name: 'browser_grant', description: 'Ask owner (Touch ID) ONCE per chat, all rules. Phone grants: max 120 minutes and 20 rules.',
     inputSchema: obj({
       rules: { type: 'array', items: { type: 'string', maxLength: 300 }, minItems: 1, maxItems: 100,
-        description: '<upload|post|delete> <https URL prefix>; standing: upload|signin <origin>' },
+        description: '<upload|post|delete|script|checkout> <https URL prefix>; standing: upload|signin <origin>' },
       minutes: { type: 'integer', minimum: 5, maximum: 720 },
       label: { ...S, maxLength: 60 }, standing: B,
     }, ['rules', 'minutes']),

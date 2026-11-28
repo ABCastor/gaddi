@@ -41,7 +41,8 @@ check('ASSERT_GRANT_RULES', () => {
 });
 
 check('ASSERT_GRANT_NEVER', () => {
-  for (const word of ['send', 'pay', 'signin', 'buy', 'purchase', 'checkout', 'transfer', 'unsubscribe', 'password', 'Send', '']) {
+  // 'checkout' left this list on 28 Nov 2026: KIND-GRANT made it a grant permission (tests/policy/kinds.ts covers it).
+  for (const word of ['send', 'pay', 'signin', 'buy', 'purchase', 'transfer', 'unsubscribe', 'password', 'Send', '']) {
     assert.throws(() => parseGrantRules([`${word} https://shop.example/`], policy), /can never be granted/, JSON.stringify(word));
   }
 });

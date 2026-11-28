@@ -68,6 +68,10 @@ try {
     { hold: { url_patterns: ['('] } }, { hold: { keys: [{ url: '[', keys: ['Enter'] }] } },
     { deny: { verbs_on_hosts: [{ host: '[', verbs: ['Send'] }] } }, { hold: { verbs: [null] } },
     { approvals: { ttl_minutes: '10' } }, { approvals: { ttl_minutes: 0 } }, { version: 999 },
+    // KIND-SETTINGS: only six kinds have a switch, two modes, sites only where a kind keeps its own list, exact origins.
+    { kinds: { money: { mode: 'allow' } } }, { kinds: { custom: { mode: 'allow' } } }, { kinds: { checkout: { mode: 'block' } } },
+    { kinds: { upload: { sites: ['https://a.example'] } } }, { kinds: { post: { sites: ['https://a.example/x'] } } },
+    { kinds: { delete: { sites: ['https://a.example', 'https://a.example'] } } }, { kinds: { script: { mode: 'allow', when: 'always' } } },
   ].map(value => JSON.stringify(value))];
   for (const body of invalid) {
     fs.writeFileSync(overlay, body);
@@ -84,6 +88,14 @@ try {
     assert.equal(fs.existsSync(socket), false);
   }
   pass(`${invalid.length}-invalid-overlays-stop-broker-startup-with-clear-errors`);
+  // KIND-SETTINGS invariant 3: a hand edit that allows a kind on a refused host stops the broker too.
+  write({ kinds: { delete: { sites: ['https://mail.google.com'] } } });
+  const refused = spawnSync(process.execPath, ['daemon/daemon.ts'], { encoding: 'utf8', timeout: 5000,
+    env: { ...process.env, GADDI_HOME: home, GADDI_SOCKET: socket } });
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /policy\.kinds: a site on a refused host/, 'ASSERT_KIND_OVERLAY_FLOOR');
+  assert.equal(fs.existsSync(socket), false);
+  pass('a-kind-site-on-a-refused-host-stops-broker-startup');
 
   fs.unlinkSync(overlay);
   fs.symlinkSync(path.join(home, 'missing-policy'), overlay);

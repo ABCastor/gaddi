@@ -11,6 +11,11 @@ assert.match(text(held), /Expires 2099-01-01/);
 assert.match(text(mapSocketError({ code: 'denied', message: 'password' })), /^DENIED: password\. There is no approval path/);
 assert.equal(mapSocketError({ message: 'unknown tab' }).isError, true);
 console.log('PASS map: held retry, expiry, denied and ordinary errors');
+// KIND-REPLY: a held reply names the kind and the browser_grant rules that would cover it, only when the broker sent them.
+const kinded = text(mapSocketError({ code: 'held', approval: { id: 'ap45', reason: 'verb:rimuovi', expires: '2099-01-01', holdKind: 'checkout', grantRules: ['checkout https://shop.example'] } }));
+assert.match(kinded, /^HELD \(approval ap45\): verb:rimuovi\. Kind: checkout\. To skip such holds for this chat, ask once with browser_grant rules "checkout https:\/\/shop\.example"\./);
+assert.doesNotMatch(text(held), /Kind:|browser_grant rules/);
+console.log('PASS map: a held reply names its kind and the grant rule an agent can ask for');
 // HELD-WAIT and SAME-ACTION: a held reply says the broker already waited, only when it did, and that the same call
 // repeated later spends the approval; an action run on an approval names it first, as trusted text.
 assert.match(text(held), /repeating the same call also spends it; never ask twice/);
