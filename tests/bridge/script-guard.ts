@@ -197,6 +197,7 @@ try {
     ["location.assign('/payment')", /navigation to .*\/payment/],
     ["location.replace('/settings/security')", /navigation to .*\/settings\/security/],
     ["window.open('/checkout/popup')", /navigation to .*\/checkout\/popup.*browser_open/],
+    ["const w = window.open(); w && w.close()", /navigation to about:blank \(denied: navigation requires http or https\)/],
     ["document.querySelector('#fr').contentWindow.location.href = '/checkout/framed'", /navigation to .*\/checkout\/framed/],
     ["fetch('/checkout/api', { method: 'POST', body: 'x' })", /request to .*\/checkout\/api/],
     ["(async () => { const r = await fetch('/payment/api'); return r.status })()", /request to .*\/payment\/api/],

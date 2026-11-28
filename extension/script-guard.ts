@@ -214,9 +214,11 @@ export function pageGuard(nonce: string) {
     }
     const request = (via: string, index: number) => (target: (...args: unknown[]) => unknown, self: unknown, args: unknown[]) => {
       if (active) {
-        // The address is read once, here, and that string is what the native call gets.
-        const url = absolute(args[index], win);
-        if (!(args[index] instanceof win.Request)) args = [...args.slice(0, index), url, ...args.slice(index + 1)];
+        // The address is read once, here, and that string is what the native call gets. No address (a blank popup the
+        // script could point anywhere afterwards, out of the guard's sight) is judged as about:blank, and left as given.
+        const given = args[index], blank = given === undefined || given === null || given === '';
+        const url = blank ? 'about:blank' : absolute(given, win);
+        if (!blank && !(given instanceof win.Request)) args = [...args.slice(0, index), url, ...args.slice(index + 1)];
         judge({ action: via === 'open' ? 'open' : 'request', via, url }, null);
       }
       return R.apply(target, self, args);
