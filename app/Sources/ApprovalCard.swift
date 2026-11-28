@@ -312,6 +312,14 @@ final class ApprovalCard: NSStackView {
         until.font = Typeface.figures(12); until.textColor = Palette.inkSoft
         until.setContentHuggingPriority(.required, for: .horizontal)
         let meta = NSStackView(views: [where_, until]); meta.distribution = .fill; meta.spacing = 16; meta.alignment = .top
+        // KIND-CARD: paying, sending and account security carry the broker's one line of what is at stake; others carry none.
+        let stake = approval.atStake.map { text -> NSTextField in
+            let line = NSTextField(wrappingLabelWithString: text)
+            line.font = Typeface.interface(13, 600); line.textColor = Palette.ink; line.isSelectable = true
+            line.lineBreakMode = .byWordWrapping; line.maximumNumberOfLines = 0
+            line.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return line
+        }
 
         // Labelled facts: the project, the agent's own purpose (its words, not checked), and what approving gives.
         func fact(_ label: String, _ value: String, quiet: Bool = false) -> NSTextField {
@@ -349,7 +357,9 @@ final class ApprovalCard: NSStackView {
         phone.font = Typeface.interface(13); phone.textColor = Palette.machine
 
         let deny = PanelButton("Deny", kind: .secondary) { decide("deny") }
-        let approve = PanelButton(approval.canRemember ? "Allow once" : "Approve with Touch ID", kind: .primary, symbol: "touchid") { decide("grant") }
+        // KIND-CARD: the broker says whether this card may offer "Always allow <kind> on <site>"; the app only shows it.
+        let always = approval.alwaysAllow
+        let approve = PanelButton(approval.canRemember || always != nil ? "Allow once" : "Approve with Touch ID", kind: .primary, symbol: "touchid") { decide("grant") }
         deny.isEnabled = enabled; approve.isEnabled = enabled
         let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let actions = NSStackView(views: [spacer, deny, approve]); actions.spacing = 10
@@ -357,6 +367,7 @@ final class ApprovalCard: NSStackView {
         addArrangedSubview(who); setCustomSpacing(4, after: who)
         addArrangedSubview(heading); setCustomSpacing(6, after: heading)
         addArrangedSubview(meta); setCustomSpacing(12, after: meta)
+        if let stake { addArrangedSubview(stake); setCustomSpacing(12, after: stake) }
         for field in facts { addArrangedSubview(field); setCustomSpacing(4, after: field) }
         if let last = facts.last { setCustomSpacing(18, after: last) }
         if let picture = ApprovalPictureView(approval) {
@@ -376,6 +387,16 @@ final class ApprovalCard: NSStackView {
             setCustomSpacing(10, after: actions); addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
         }
+        if let always {
+            // The image-bearing NSButton extends one point below its alignment rectangle.
+            edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 1, right: 0)
+            let button = PanelButton(KindWords.alwaysAllow(always), kind: .primary, symbol: "touchid") { decide("remember") }
+            button.toolTip = "Agents may do this on \(always.site) without asking from now on. You can remove it in What agents may do without asking."
+            button.isEnabled = enabled
+            let row = NSStackView(views: [NSView(), button]); row.spacing = 10
+            setCustomSpacing(10, after: actions); addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
+        }
         if let zone, !approval.zoneSites.isEmpty {
             // The exact site, never shortened: a zone on www.example.com is not one on example.com.
             let sites = approval.zoneSites.map(ApprovalWords.site)
@@ -387,7 +408,7 @@ final class ApprovalCard: NSStackView {
             setCustomSpacing(10, after: arrangedSubviews.last!); addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
         }
-        for view in [who, heading, meta, because, actions] + facts { view.widthAnchor.constraint(equalTo: widthAnchor).isActive = true }
+        for view in [who, heading, meta, because, actions] + facts + [stake].compactMap({ $0 }) { view.widthAnchor.constraint(equalTo: widthAnchor).isActive = true }
         if remote { phone.widthAnchor.constraint(equalTo: widthAnchor).isActive = true }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
@@ -648,6 +669,164 @@ final class ReviewList: NSStackView {
             }
             add(ApprovalList(group.value, enabled: enabled, remote: remote, zone: zone, decide: decide))
         }
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+}
+
+/// KIND-SETTINGS: plain words for the switches, for a reader who is not a programmer.
+enum KindWords {
+    /// The row's name.
+    static func name(_ kind: String) -> String {
+        switch kind {
+        case "script": return "Page scripts"
+        case "checkout": return "Cart and checkout"
+        case "upload": return "File uploads"
+        case "delete": return "Deleting"
+        case "post": return "Posting and sharing"
+        case "signin": return "Signing in"
+        default: return kind.prefix(1).uppercased() + kind.dropFirst()
+        }
+    }
+    /// What "Always allow … on <site>" and the menu name it as.
+    static func short(_ kind: String) -> String {
+        switch kind {
+        case "script": return "scripts"
+        case "checkout": return "cart and checkout"
+        case "upload": return "uploads"
+        case "delete": return "deleting"
+        case "post": return "posting"
+        case "signin": return "sign-in"
+        default: return kind
+        }
+    }
+    /// One line: what it covers, and what can go wrong. The scripts line carries the honest limit of the script guard.
+    static func line(_ kind: String) -> String {
+        switch kind {
+        case "script": return "Small programs an agent runs on a page to click or fill things in. An allowed script is stopped from pressing the buttons Gaddi would ask you about, but one written to hide what it does can get around that; payment and account pages still ask."
+        case "checkout": return "Opening a cart, changing or removing what is in it, and going to the checkout. Paying still asks; an agent could fill a cart you did not want."
+        case "upload": return "Sending a file from this Mac to a site. The wrong file could end up there; keys and other protected files are always refused."
+        case "delete": return "Deleting or removing things on a site. What is deleted may not come back."
+        case "post": return "Posting, publishing or sharing on a site. Other people may see it before you do."
+        case "signin": return "Signing in with a login saved in 1Password. The agent then acts as you on that site."
+        default: return "Asks you unless you allow it."
+        }
+    }
+    static func asked(_ count: Int) -> String {
+        count == 0 ? "Not asked in the last 7 days" : count == 1 ? "Asked once in the last 7 days" : "Asked \(count) times in the last 7 days"
+    }
+    private static func list(_ items: [String]) -> String {
+        items.count <= 1 ? items.joined() : items.dropLast().joined(separator: ", ") + " and " + items.last!
+    }
+    /// The fixed group, as one sentence built from the kinds the broker says always ask.
+    static func alwaysAsks(_ kinds: [String]) -> String {
+        let words: [String: String] = ["money": "Paying", "send": "sending messages", "account": "account and security changes",
+                                       "extension": "Chrome extensions", "custom": "anything you protected yourself"]
+        let named = ["money", "send", "account", "extension", "custom"].filter(kinds.contains).compactMap { words[$0] }
+        guard !named.isEmpty else { return "Everything below asks you until you allow it." }
+        let sentence = list(named)
+        return sentence.prefix(1).uppercased() + sentence.dropFirst() + " always ask you."
+    }
+    /// The card's lasting choice, with the exact site; a site too long for one button says "this site" (its tooltip names it).
+    static func alwaysAllow(_ always: AlwaysKind) -> String {
+        let site = ApprovalWords.site(always.site)
+        return site.count <= 32 ? "Always allow \(short(always.kind)) on \(site)" : "Always allow \(short(always.kind)) on this site"
+    }
+    /// The menu's summary when anything runs without asking everywhere.
+    static func menu(_ kinds: [String]) -> String { "Allowed without asking: " + kinds.map(short).joined(separator: ", ") }
+    /// What a Touch ID sheet names when Save lets agents do more.
+    static func loosened(_ draft: KindsDraft) -> String {
+        let before = Dictionary(uniqueKeysWithValues: draft.base.switches.map { ($0.kind, $0) })
+        let more = draft.switches.filter { $0.mode == "allow" && before[$0.kind]?.mode != "allow" }.map { short($0.kind) }
+        return more.isEmpty ? "Save what agents may do without asking" : "Let agents do these without asking: \(more.joined(separator: ", "))"
+    }
+}
+
+/// KIND-SETTINGS: "What agents may do without asking". Two groups: what always asks (one sentence, no controls) and
+/// the user's six switches, each Ask or Allow with its allowed sites. Edits wait for one Save; Save needs Touch ID only
+/// when the broker says the change lets agents do more (kinds.preview). Removing a remembered upload or sign-in site
+/// uses that list's own revoke at once, as the lists further down do.
+final class KindsPane: NSStackView {
+    static let title = "What agents may do without asking"
+    /// `loosens` is the broker's answer for the edits shown, nil while it is not known yet.
+    init(_ draft: KindsDraft, loosens: Bool?, expanded: Set<String>, error: String?, canSave: Bool, canSign: Bool, canRemove: Bool,
+         setMode: @escaping (String, String) -> Void, toggle: @escaping (String) -> Void,
+         remove: @escaping (KindSwitch, String) -> Void, reset: @escaping () -> Void, save: @escaping () -> Void) {
+        super.init(frame: .zero)
+        orientation = .vertical; alignment = .leading; spacing = 12
+        func full(_ view: NSView) { addArrangedSubview(view); view.widthAnchor.constraint(equalTo: widthAnchor).isActive = true }
+        func text(_ value: String, size: CGFloat = 13, weight: CGFloat = 400, color: NSColor = Palette.inkSoft) -> NSTextField {
+            let field = NSTextField(wrappingLabelWithString: value)
+            field.font = Typeface.interface(size, weight); field.textColor = color; field.isSelectable = true
+            field.lineBreakMode = .byWordWrapping; field.maximumNumberOfLines = 0
+            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return field
+        }
+        let heading = NSTextField(labelWithString: KindsPane.title)
+        heading.font = Typeface.heading(18); heading.textColor = Palette.ink
+        addArrangedSubview(heading)
+        full(text("Allowing more needs Touch ID when you save. Making agents ask again never does."))
+        setCustomSpacing(18, after: arrangedSubviews.last!)
+        full(text("Always asks you", weight: 600, color: Palette.ink)); setCustomSpacing(4, after: arrangedSubviews.last!)
+        full(text(KindWords.alwaysAsks(draft.base.alwaysAsks)))
+        setCustomSpacing(18, after: arrangedSubviews.last!)
+        full(text("Your choice", weight: 600, color: Palette.ink))
+        let before = Dictionary(uniqueKeysWithValues: draft.base.switches.map { ($0.kind, $0) })
+        for entry in draft.switches {
+            let row = NSStackView(); row.orientation = .vertical; row.alignment = .leading; row.spacing = 4
+            func line(_ view: NSView) { row.addArrangedSubview(view); view.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true }
+            let name = text(KindWords.name(entry.kind), weight: 600, color: Palette.ink)
+            var choices: [NSView] = [name, NSView()]
+            for (mode, title) in [("ask", "Ask"), ("allow", "Allow")] {
+                let chosen = entry.mode == mode
+                // The chosen mode carries a check mark; both stay ordinary panel buttons.
+                let button = PanelButton(title, kind: .secondary, symbol: chosen ? "checkmark" : nil) { setMode(entry.kind, mode) }
+                button.setAccessibilityLabel("\(KindWords.name(entry.kind)): \(title)\(chosen ? ", chosen" : "")")
+                button.isEnabled = canSave
+                choices.append(button)
+            }
+            let top = NSStackView(views: choices); top.spacing = 8; top.alignment = .centerY
+            line(top)
+            line(text(KindWords.line(entry.kind)))
+            let unsaved = before[entry.kind].map { $0.mode != entry.mode || $0.sites != entry.sites } ?? false
+            let count = text(KindWords.asked(entry.asked7d) + (unsaved ? " · changed, not saved yet" : ""))
+            count.font = Typeface.figures(12)
+            line(count)
+            if !entry.sites.isEmpty {
+                let open = expanded.contains(entry.kind)
+                let sites = entry.sites.count == 1 ? "1 site" : "\(entry.sites.count) sites"
+                let disclosure = PanelButton("Allowed on \(sites)", kind: .quiet, symbol: open ? "chevron.down" : "chevron.right") { toggle(entry.kind) }
+                disclosure.setAccessibilityLabel("\(KindWords.name(entry.kind)): allowed on \(sites), \(open ? "shown" : "hidden")")
+                row.addArrangedSubview(disclosure)
+                if open {
+                    if !entry.listed { line(text("These are your remembered \(entry.kind == "upload" ? "upload" : "sign-in") sites. Remove asks for Touch ID and applies at once.")) }
+                    for site in entry.sites {
+                        let label = text(site, color: Palette.ink)
+                        let button = PanelButton("Remove", kind: .secondary) { remove(entry, site) }
+                        button.isEnabled = canRemove
+                        let siteRow = NSStackView(views: [label, button]); siteRow.spacing = 12; siteRow.alignment = .centerY
+                        line(siteRow)
+                    }
+                }
+            }
+            full(row)
+            setCustomSpacing(18, after: row)
+        }
+        if let error {
+            let note = PanelNote("Not saved: \(error)")
+            full(note)
+        } else if draft.changed {
+            full(text(loosens == nil ? "Checking what saving needs…"
+                : loosens! ? "Saving lets agents do more without asking, so it needs Touch ID."
+                : "Saving only makes agents ask more, so it needs no Touch ID.", color: Palette.ink))
+        }
+        let resetButton = PanelButton("Reset to defaults", kind: .quiet) { reset() }
+        resetButton.toolTip = "Every switch back to Ask, and their sites removed. Remembered upload and sign-in sites stay until you remove them."
+        resetButton.isEnabled = canSave && !draft.isDefault
+        let signed = draft.changed && loosens == true
+        let saveButton = PanelButton(signed ? "Save with Touch ID" : "Save", kind: .primary, symbol: signed ? "touchid" : nil) { save() }
+        saveButton.isEnabled = canSave && draft.changed && loosens != nil && (!signed || canSign)
+        let actions = NSStackView(views: [resetButton, NSView(), saveButton]); actions.spacing = 10; actions.alignment = .centerY
+        full(actions)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 }
