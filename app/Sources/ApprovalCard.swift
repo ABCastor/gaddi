@@ -810,7 +810,8 @@ final class KindsPane: NSStackView {
                     for site in entry.sites {
                         let label = text(site, color: Palette.ink)
                         let button = PanelButton("Remove", kind: .secondary) { remove(entry, site) }
-                        button.isEnabled = canRemove
+                        // A remembered upload or sign-in site is removed with its list's signed revoke, so it needs the key.
+                        button.isEnabled = canRemove && (entry.listed || canSign)
                         let siteRow = NSStackView(views: [label, button]); siteRow.spacing = 12; siteRow.alignment = .centerY
                         line(siteRow)
                     }

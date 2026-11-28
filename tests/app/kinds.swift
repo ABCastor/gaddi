@@ -156,6 +156,10 @@ import CryptoKit
         check(saves == 1, "Save asks to save once")
         check(buttons(pane(draftLoose, loosens: true, canSign: false)).first { $0.title == "Save with Touch ID" }?.isEnabled == false,
               "without a signing key a loosening Save is disabled")
+        let keyless = KindsPane(KindsDraft(base: allowed, edits: KindsEdits()), loosens: nil, expanded: ["post", "upload"], error: nil,
+            canSave: true, canSign: false, canRemove: true, setMode: { _, _ in }, toggle: { _ in }, remove: { _, _ in }, reset: {}, save: {})
+        check(buttons(keyless).filter { $0.title == "Remove" }.map(\.isEnabled) == [false, true],
+              "without a signing key a remembered upload site cannot be removed here, a switch's own site can")
         check(buttons(pane(draftLoose, loosens: nil)).first { $0.title == "Save" }?.isEnabled == false
               && texts(pane(draftLoose, loosens: nil)).contains("Checking what saving needs…"), "until the broker answers, Save waits")
         var tighter = KindsEdits(); tighter.modes["script"] = "ask"
