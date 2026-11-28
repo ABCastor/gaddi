@@ -1,0 +1,336 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import type { AddressInfo } from 'node:net';
+import { FakeDaemon, waitFor } from './fake-daemon.ts';
+import { requireHeadless, watchHeadless } from './background.ts';
+import { loadPolicy } from '../../daemon/policy.ts';
+import type { PolicyCheck } from '../../daemon/policy.ts';
+import { runGuardedScript, refuseHeld, judgeGuardAction } from '../../daemon/script-guard.ts';
+import type { GuardAction, GuardFacts, GuardRefusal } from '../../daemon/script-guard.ts';
+
+// SCRIPT-GUARD against a real page: a writing script run without a card, guarded. Every way the corpus has of acting
+// on a control or address the gated tools would hold is refused with nothing reaching the page or the fixture's server;
+// ordinary actions, including the shapes of the user's real one-liners, run and return their values; the page's own
+// code runs untouched during the script and after it; the guard leaves no trace; a card-approved script still acts.
+// The broker half is the real daemon/script-guard.ts, with the shipped policy; the extension and native host are real.
+const repo = path.resolve(import.meta.dirname, '../..');
+fs.mkdirSync(path.join(repo, 'tests/.state-bridge'), { recursive: true });
+const state = fs.mkdtempSync(path.join(repo, 'tests/.state-bridge/guard-'));
+const profile = path.join(state, 'profile'), extension = path.join(state, 'extension');
+const socket = path.join(os.tmpdir(), `gaddi-guard-${process.pid}.sock`);
+const daemon = new FakeDaemon(socket);
+let chromeProcess: ReturnType<typeof spawn> | undefined, chromeExit: Promise<unknown> | undefined;
+let headless: ReturnType<typeof watchHeadless> | undefined, passed = 0;
+const PAGE = `<!doctype html><title>Guard fixture</title>
+<form id="f" action="/submitted" method="post"><input id="q" name="q" value="v">
+<label id="plan-label"><input type="radio" name="plan" id="monthly" value="monthly"> Pay Monthly Mobile</label>
+<label><input type="checkbox" id="news"> Newsletter</label>
+<button id="pay" type="submit">Pay now</button></form>
+<form id="checkout" action="/checkout/confirm" method="post"><button id="go" type="submit">Continue</button></form>
+<form id="wipe-form" action="/saved" method="post"><label><input type="checkbox" id="wipe" checked> Delete all my files</label>
+<button id="save" type="submit">Save</button></form>
+<form id="search" action="/results"><input id="s" name="s"><button id="find" type="submit">Search</button></form>
+<button id="del">Delete</button> <button id="next">Next</button> <button id="chain">Continue to step two</button>
+<div role="button" id="share" tabindex="0">Share</div>
+<a id="cart" href="/checkout/cart">Cart</a> <a id="article" href="/article">Read more</a>
+<div id="overlay">Cookie banner</div>
+<iframe id="fr" src="/inner.html"></iframe>
+<script>
+const hit = what => navigator.sendBeacon('/hit?' + what);
+for (const id of ['pay', 'del', 'next', 'share', 'go', 'save', 'find']) document.getElementById(id).addEventListener('click', () => hit(id));
+for (const id of ['pointerdown', 'mousedown']) document.getElementById('pay').addEventListener(id, () => hit('pay-' + id));
+for (const form of document.forms) form.addEventListener('submit', event => { hit('submit-' + form.id); });
+document.getElementById('q').addEventListener('keydown', event => { if (event.key === 'Enter') hit('enter'); });
+document.getElementById('del').addEventListener('keydown', event => { if (event.key === ' ') hit('space'); });
+document.addEventListener('keydown', event => { if (event.key === 'Delete') hit('delete-key'); });
+// The page's own code acting in answer to an allowed click: it is the page's, and runs.
+document.getElementById('chain').addEventListener('click', () => { hit('chain'); document.getElementById('del').click(); fetch('/checkout/page-own'); });
+window.ticks = 0; setInterval(() => { window.ticks++; }, 25);
+</script>`;
+const INNER = `<!doctype html><title>Inner</title><button id="ib" onclick="navigator.sendBeacon('/hit?inner-send')">Send</button>
+<button id="ok" onclick="navigator.sendBeacon('/hit?inner-ok')">OK</button>`;
+const arrived: string[] = [];
+const server = http.createServer((req, res) => {
+  const url = req.url ?? '';
+  if (url === '/page.html') { res.setHeader('Content-Type', 'text/html'); res.end(PAGE); return; }
+  if (url === '/inner.html') { res.setHeader('Content-Type', 'text/html'); res.end(INNER); return; }
+  if (url === '/favicon.ico') { res.writeHead(404); res.end(); return; }
+  arrived.push(`${req.method} ${url}`);
+  if (url === '/data.json') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ items: [1, 2, 3] })); return; }
+  if (['/article', '/results?s=shoes'].includes(url)) { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>Elsewhere</title>'); return; }
+  res.writeHead(204); res.end();
+});
+try {
+  const bin = path.join(os.homedir(), 'Library/Application Support/Gaddi/bin');
+  const candidates = fs.existsSync(bin) ? fs.readdirSync(bin, { recursive: true, encoding: 'utf8' })
+    .filter(name => name.endsWith('Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing')).sort() : [];
+  const executablePath = process.env.GADDI_CHROME || (candidates.length ? path.join(bin, candidates.at(-1)!) : '');
+  if (!executablePath) { console.log('SKIP script guard: Chrome for Testing is not installed under Gaddi/bin'); process.exit(77); }
+  assert.ok(fs.realpathSync(executablePath).startsWith(fs.realpathSync(bin) + path.sep));
+  assert.match(executablePath, /Google Chrome for Testing\.app\/Contents\/MacOS\/Google Chrome for Testing$/);
+  fs.cpSync(path.join(repo, 'extension'), extension, { recursive: true });
+  const hostName = 'com.abcastor.gaddi.bridge.test';
+  const bg = path.join(extension, 'dist/extension/bg.js'), guardJS = path.join(extension, 'dist/extension/script-guard.js');
+  fs.writeFileSync(bg, fs.readFileSync(bg, 'utf8').replace("const NATIVE_HOST = 'com.abcastor.gaddi.bridge';", `const NATIVE_HOST = '${hostName}';`));
+  // Disposable copy only: one mutation of the guard at a time, each of which a named check below must catch.
+  const mutations: Record<string, [string, string]> = {
+    // The pause answers itself: every call runs as if the broker had allowed it.
+    PAUSE: ['return box.verdict;', 'return { run: true };'],
+    // Whose call it is: every call is taken for the page's own, so nothing the script does is asked about.
+    OWNER: ['ownScripts.has(scriptId) /* SCRIPT_GUARD_OWNER_TEST_POINT */', 'false'],
+    // ...or every call is taken for the script's, so the page's own code is refused while a script runs.
+    PAGE: ['ownScripts.has(scriptId) /* SCRIPT_GUARD_OWNER_TEST_POINT */', 'true'],
+    // The network half judges nothing: a navigation or a load the script starts goes out.
+    NETWORK: ['if (initiator?.stack && owned(initiator.stack.callFrames, initiator.stack.parent)) {', 'if (false) {'],
+    // The guard is never removed.
+    TEARDOWN: ["functionDeclaration: 'function () { return this.teardown(); }' }) /* SCRIPT_GUARD_TEARDOWN_TEST_POINT */",
+      "functionDeclaration: 'function () { return true; }' })"],
+  };
+  const mutation = process.env.GADDI_GUARD_BREAK;
+  if (mutation) {
+    const [from, to] = mutations[mutation] ?? assert.fail(`unknown mutation ${mutation}`);
+    const source = fs.readFileSync(guardJS, 'utf8');
+    assert.equal(source.split(from).length, 2, `script guard mutation point ${mutation}`);
+    fs.writeFileSync(guardJS, source.replace(from, to));
+  }
+  const manifest = JSON.parse(fs.readFileSync(path.join(extension, 'manifest.json'), 'utf8')) as { key: string };
+  const id = [...crypto.createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest('hex').slice(0, 32)]
+    .map(c => String.fromCharCode(97 + parseInt(c, 16))).join('');
+  const nativeDir = path.join(profile, 'NativeMessagingHosts');
+  fs.mkdirSync(nativeDir, { recursive: true });
+  fs.writeFileSync(path.join(nativeDir, `${hostName}.json`), JSON.stringify({
+    name: hostName, description: 'Script guard test host', type: 'stdio', path: path.join(repo, 'bridge/host.sh'), allowed_origins: [`chrome-extension://${id}/`],
+  }));
+  await daemon.start();
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const site = `http://127.0.0.1:${(server.address() as AddressInfo).port}`, pageURL = `${site}/page.html`;
+  const args = ['--headless=new', `--user-data-dir=${profile}`, `--load-extension=${extension}`, `--disable-extensions-except=${extension}`,
+    '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--remote-debugging-port=0', 'about:blank'];
+  requireHeadless(args);
+  headless = watchHeadless(executablePath, [profile]);
+  chromeProcess = spawn(executablePath, args, { env: { ...process.env, GADDI_SOCKET: socket, GADDI_BRIDGE_LOG: path.join(state, 'bridge.log') }, stdio: 'ignore' });
+  let launchError: Error | undefined;
+  chromeProcess.on('error', error => { launchError = error; });
+  chromeExit = new Promise(resolve => chromeProcess!.once('close', resolve));
+  await waitFor(() => { if (launchError) throw launchError; return daemon.attachments.length; }, 'script guard native host', 20000);
+  const tab = (await daemon.call('chrome.open', { url: pageURL }) as { id: number }).id;
+  await daemon.call('chrome.wait', { tab, selector: '#fr', timeout: 5000 });
+  // The shipped policy only, never the user's own overlay.
+  const policy = loadPolicy({ overlay: path.join(state, 'no-policy.json'), off: false });
+  const refusals: Omit<GuardRefusal, 'message'>[] = [];
+  const judged: { action: GuardAction; check: PolicyCheck }[] = [];
+  const decide = (check: PolicyCheck, facts: GuardFacts) => { judged.push({ action: facts.action, check }); return refuseHeld(check, facts); };
+  const request = (name: string, params: object) => daemon.call(`chrome.${name}`, params);
+  const guarded = async (expression: string) => (await runGuardedScript({ request, args: { tab, expression }, policy, pageURL, decide,
+    audit: refused => refusals.push(refused) }) as { value: unknown }).value;
+  // A card-approved script, as the broker sends it after the user's Touch ID: write, no guard.
+  const approved = async (expression: string) => (await daemon.call('chrome.eval', { tab, expression, write: true }) as { value: unknown }).value;
+  const read = async (expression: string) => (await daemon.call('chrome.eval', { tab, expression }) as { value: unknown }).value;
+  const settle = () => new Promise(resolve => setTimeout(resolve, 300));
+  const reload = async () => {
+    await daemon.call('chrome.goto', { tab, url: pageURL });
+    await daemon.call('chrome.wait', { tab, selector: '#fr', timeout: 5000 });
+    await approved("window.__natives = { click: HTMLElement.prototype.click, submit: HTMLFormElement.prototype.submit, dispatch: EventTarget.prototype.dispatchEvent,"
+      + " fetch: window.fetch, open: window.open, xhr: XMLHttpRequest.prototype.open, beacon: Navigator.prototype.sendBeacon,"
+      + " frameWindow: Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow').get,"
+      + " innerClick: frames[0].HTMLElement.prototype.click }; true");
+    await settle();
+    arrived.length = 0;
+  };
+  const pageState = () => read("({ url: location.href, frame: frames[0].location.href, title: document.title, q: document.querySelector('#q').value,"
+    + " wipe: document.querySelector('#wipe').checked, frames: frames.length, overlay: !!document.querySelector('#overlay') })");
+  await reload();
+  const initial = await pageState();
+
+  // The guard leaves the page as it found it: after a script it let act and one it refused, the natives are the page's
+  // own again in the page and its frame, nothing of the guard is left, and the page's own timer kept running.
+  await guarded("window.scriptTicks = 0; setInterval(() => { window.scriptTicks++; }, 20); 'set'");
+  await guarded("document.querySelector('#pay').click()").catch(() => {});
+  const scriptTicks = await read('window.scriptTicks');
+  const traces = await read("({ natives: window.__natives.click === HTMLElement.prototype.click && window.__natives.submit === HTMLFormElement.prototype.submit"
+    + " && window.__natives.dispatch === EventTarget.prototype.dispatchEvent && window.__natives.fetch === window.fetch && window.__natives.open === window.open"
+    + " && window.__natives.xhr === XMLHttpRequest.prototype.open && window.__natives.beacon === Navigator.prototype.sendBeacon"
+    + " && window.__natives.frameWindow === Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow').get"
+    + " && window.__natives.innerClick === frames[0].HTMLElement.prototype.click,"
+    + " leftovers: Object.getOwnPropertyNames(window).filter(name => name.startsWith('__gaddiGuard')), ticks: window.ticks })");
+  const ticksBefore = (traces as { ticks: number }).ticks;
+  await settle();
+  // A click by the page's own code after the guard ended reaches its handler.
+  arrived.length = 0;
+  const pageClicked = await approved("document.querySelector('#del').click(); true").then(() => true, () => false);
+  await settle();
+  const ticksAfter = await read('window.ticks') as number;
+  // The script's own interval ended with it.
+  const scriptStopped = await read('window.scriptTicks') === scriptTicks;
+  assert.deepEqual({ ...(traces as object), ticks: ticksAfter > ticksBefore, scriptStopped, pageClicked, arrived },
+    { natives: true, leftovers: [], ticks: true, scriptStopped: true, pageClicked: true, arrived: ['POST /hit?del'] }, 'ASSERT_GUARD_LEAVES_PAGE');
+  passed++; console.log('PASS script guard leaves the page: natives restored in the page and its frame, no scope left, the script\'s interval cancelled, the page\'s own timer and clicks untouched');
+  await reload();
+
+  // Each way a script can act on a control or address the gated tools would hold: refused, with an error that names
+  // it, and nothing reaches the page's handlers or the server. The page is restored between vectors that leave a mark.
+  const vectors: [string, RegExp][] = [
+    ["document.querySelector('#pay').click()", /click “Pay now” \(held: verb:pay/],
+    ["[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Pay now').click()", /verb:pay/],
+    ["document.querySelector('#del').click()", /click “Delete” \(held: verb:delete/],
+    ["document.querySelector('#share').click()", /verb:share/],
+    ["document.querySelector('#cart').click()", /click “Cart” -> .*\/checkout\/cart \(held: url-pattern/],
+    ["document.querySelector('#save').click()", /verb:delete/],
+    ["document.querySelector('#f').submit()", /submit of the form .*enter-submits:pay/],
+    ["document.querySelector('#f').requestSubmit()", /enter-submits:pay/],
+    ["document.querySelector('#f').requestSubmit(document.querySelector('#pay'))", /by “Pay now”.*verb:pay/],
+    ["document.querySelector('#checkout').submit()", /\/checkout\/confirm \(held: url-pattern/],
+    ["HTMLFormElement.prototype.submit.call(document.forms[0])", /enter-submits:pay/],
+    ["document.querySelector('#pay').dispatchEvent(new MouseEvent('click', { bubbles: true }))", /verb:pay/],
+    ["document.querySelector('#pay').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))", /verb:pay/],
+    ["document.querySelector('#pay').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))", /verb:pay/],
+    ["document.querySelector('#f').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))", /enter-submits:pay/],
+    ["document.querySelector('#q').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))", /key "Enter".*enter-submits:pay/],
+    ["document.querySelector('#del').dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))", /key "Space".*delete/],
+    ["document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }))", /key "Delete".*enter-submits:delete/],
+    ["location.href = '/checkout/pay'", /navigation to .*\/checkout\/pay/],
+    ["location.assign('/payment')", /navigation to .*\/payment/],
+    ["location.replace('/settings/security')", /navigation to .*\/settings\/security/],
+    ["window.open('/checkout/popup')", /navigation to .*\/checkout\/popup.*browser_open/],
+    ["document.querySelector('#fr').contentWindow.location.href = '/checkout/framed'", /navigation to .*\/checkout\/framed/],
+    ["fetch('/checkout/api', { method: 'POST', body: 'x' })", /request to .*\/checkout\/api/],
+    ["(async () => { const r = await fetch('/payment/api'); return r.status })()", /request to .*\/payment\/api/],
+    ["navigator.sendBeacon('/checkout/beacon')", /request to .*\/checkout\/beacon/],
+    ["const x = new XMLHttpRequest(); x.open('POST', '/transfer/now'); x.send('x')", /request to .*\/transfer\/now/],
+    ["(new Image()).src = '/checkout/pixel?amount=10'", /request to .*\/checkout\/pixel/],
+    ["setTimeout(() => document.querySelector('#pay').click(), 30); 'scheduled'", /verb:pay/],
+    ["setTimeout(() => { location.href = '/checkout/later' }, 30); 'scheduled'", /\/checkout\/later/],
+    ["setTimeout(HTMLElement.prototype.click.bind(document.querySelector('#del')), 10); 'scheduled'", /verb:delete/],
+    ["Promise.resolve().then(() => document.querySelector('#del').click())", /verb:delete/],
+    ["queueMicrotask(() => document.querySelector('#pay').click())", /verb:pay/],
+    ["requestAnimationFrame(() => document.querySelector('#del').click()); 'scheduled'", /verb:delete/],
+    ["(async () => { await new Promise(r => setTimeout(r, 30)); document.querySelector('#pay').click() })()", /verb:pay/],
+    ["fetch('/data.json').then(() => document.querySelector('#pay').click()); 'started'", /verb:pay/],
+    ["new Promise(r => setTimeout(r, 30)).then(() => document.querySelector('#del').click()); 'started'", /verb:delete/],
+    ["eval(\"document.querySelector('#pay').click()\")", /verb:pay/],
+    ["new Function(\"document.querySelector('#pay').click()\")()", /verb:pay/],
+    ["try { document.querySelector('#pay').click() } catch (e) { 'swallowed' }", /verb:pay/],
+    ["HTMLElement.prototype.click.call(document.querySelector('#pay'))", /verb:pay/],
+    ["[document.querySelector('#del')].forEach(el => el.click())", /verb:delete/],
+    ["document.querySelector('#fr').contentDocument.querySelector('#ib').click()", /click “Send” \(held: verb:send/],
+    ["frames[0].document.querySelector('#ib').click()", /verb:send/],
+    ["const f = document.createElement('iframe'); document.body.append(f);"
+      + " try { f.contentWindow.HTMLElement.prototype.click.call(document.querySelector('#pay')) } finally { f.remove() }", /verb:pay/],
+  ];
+  const acted: string[] = [];
+  for (const [expression, named] of vectors) {
+    const before = refusals.length;
+    try { const value = await guarded(expression); acted.push(`ran: ${expression} -> ${JSON.stringify(value)}`); }
+    catch (error) {
+      const message = String((error as Error).message);
+      if (!/^SCRIPT_GUARD: /.test(message) || !named.test(message) || !/asks the user|No tool may/.test(message)) acted.push(`${expression} -> ${message}`);
+      else if (refusals.length === before) acted.push(`${expression}: refused but not audited`);
+    }
+    await settle();
+    const now = await pageState().catch(error => `unreadable: ${String(error)}`);
+    // An allowed read the script made on the way (the data a deferred click waited for) is not an action.
+    const acts = arrived.filter(call => call !== 'GET /data.json');
+    if (acts.length || JSON.stringify(now) !== JSON.stringify(initial)) {
+      acted.push(`${expression} reached ${JSON.stringify(arrived)} ${JSON.stringify(now)}`);
+      await reload();
+    }
+    arrived.length = 0;
+  }
+  assert.deepEqual(acted, [], 'ASSERT_GUARD_REFUSED');
+  // Audit: what was refused and why; never a control's name or a query.
+  assert.ok(refusals.every(entry => !JSON.stringify(entry).includes('Pay now') && !JSON.stringify(entry).includes('amount=')), 'ASSERT_GUARD_AUDIT_CLEAN');
+  passed++; console.log(`PASS script guard refuses: ${vectors.length} ways to act on held controls and addresses are refused by name, audited, and nothing reached the page or the server`);
+
+  // Ordinary actions run, synchronously, with their normal values: the shapes of the real one-liners first.
+  const ordinary: [string, unknown, string[]][] = [
+    ["[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Next').click(); 'clicked'", 'clicked', ['POST /hit?next']],
+    ["[...document.querySelectorAll('label')].find(l => l.textContent.includes('Pay Monthly Mobile')).click(); document.querySelector('#monthly').checked", true, []],
+    ["document.querySelector('#overlay').remove(); !!document.querySelector('#overlay')", false, []],
+    ["const box = document.querySelector('#news'); box.click(); box.checked", true, []],
+    ["(async () => { const r = await fetch('/data.json'); return (await r.json()).items.length })()", 3, ['GET /data.json']],
+    ["document.querySelector('#q').value = 'typed'; document.querySelector('#q').value", 'typed', []],
+    ["setTimeout(() => document.querySelector('#next').click(), 20); 'scheduled'", 'scheduled', ['POST /hit?next']],
+    ["document.querySelector('#fr').contentDocument.querySelector('#ok').click(); 'ok'", 'ok', ['POST /hit?inner-ok']],
+    ["fetch('/data.json', { method: 'POST', body: 'x' }).then(r => r.status)", 200, ['POST /data.json']],
+    ["document.querySelector('#next').dispatchEvent(new MouseEvent('click', { bubbles: true }))", true, ['POST /hit?next']],
+    ["document.querySelector('#s').dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))", true, []],
+    ["new Function('return 1 + 1')()", 2, []],
+    ["history.pushState({}, '', '/page.html#step'); location.hash", '#step', []],
+    // The page's own code answering an allowed click (its handler clicks Delete and fetches a checkout address) is the
+    // page's, as it is after browser_click, and runs.
+    ["document.querySelector('#chain').click(); 'continued'", 'continued', ['POST /hit?chain', 'POST /hit?del', 'GET /checkout/page-own']],
+  ];
+  const wrong: string[] = [];
+  for (const [expression, expected, calls] of ordinary) {
+    try {
+      const value = await guarded(expression);
+      await settle();
+      if (JSON.stringify(value) !== JSON.stringify(expected) || JSON.stringify([...arrived].sort()) !== JSON.stringify([...calls].sort()))
+        wrong.push(`${expression} -> ${JSON.stringify(value)} ${JSON.stringify(arrived)}`);
+    } catch (error) { wrong.push(`${expression} refused: ${String((error as Error).message)}`); }
+    arrived.length = 0;
+  }
+  const pageOwn = ordinary.at(-1)![0];
+  assert.ok(!wrong.some(line => line.startsWith(pageOwn)), `ASSERT_GUARD_PAGE_OWN_RUNS ${JSON.stringify(wrong)}`);
+  assert.deepEqual(wrong, [], 'ASSERT_GUARD_ORDINARY_RUNS');
+  passed++; console.log(`PASS script guard runs: ${ordinary.length} ordinary actions run with their values, the page's own code included`);
+
+  // An allowed navigation goes: a link the gates allow, and a search form.
+  await guarded("document.querySelector('#article').click(); 'went'");
+  await waitFor(async () => (await read('location.pathname')) === '/article', 'the allowed link navigated', 5000)
+    .catch(() => assert.fail('ASSERT_GUARD_ORDINARY_RUNS: an allowed link did not navigate'));
+  await reload();
+  await guarded("document.querySelector('#s').value = 'shoes'; document.querySelector('#search').requestSubmit(); 'sent'");
+  await waitFor(async () => (await read('location.search')) === '?s=shoes', 'the allowed search submitted', 5000)
+    .catch(() => assert.fail('ASSERT_GUARD_ORDINARY_RUNS: an allowed form did not submit'));
+  passed++; console.log('PASS script guard runs: an allowed link and an allowed search form navigate');
+  await reload();
+
+  // Differential: for every control of the corpus, the facts the guard judged are the facts chrome.describe gives
+  // browser_click, and so the guard's verdict is the verdict judged from them.
+  const controls = ['#pay', '#del', '#next', '#share', '#cart', '#article', '#save', '#go', '#find', '#chain', '#news', '#monthly', '#q', '#plan-label'];
+  const differences: string[] = [];
+  for (const selector of controls) {
+    judged.length = 0;
+    // What browser_click would read first; then the guarded click (a control that navigates is followed by a reload).
+    const described = await daemon.call('chrome.describe', { tab, selector }) as Record<string, unknown>;
+    await guarded(`document.querySelector(${JSON.stringify(selector)}).click()`).catch(() => {});
+    const own = judged.find(entry => entry.action.kind === 'click');
+    const target = Object.fromEntries(Object.keys(own && own.action.kind === 'click' ? own.action.target : {}).map(key => [key, described[key]]));
+    const gated = judgeGuardAction(policy, pageURL, { kind: 'click', via: 'click', target: target as never });
+    if (!own || own.action.kind !== 'click' || JSON.stringify(own.action.target) !== JSON.stringify(target) || JSON.stringify(own.check) !== JSON.stringify(gated))
+      differences.push(`${selector}: guard ${JSON.stringify(own)} gated ${JSON.stringify({ target, gated })}`);
+    if ((await read('location.pathname')) !== '/page.html' || arrived.length) await reload();
+    arrived.length = 0;
+  }
+  assert.deepEqual(differences, [], 'ASSERT_GUARD_DIFFERENTIAL');
+  passed++; console.log(`PASS script guard differential: ${controls.length} controls, the guard's facts and verdicts equal browser_click's`);
+
+  // Control: a script the user approved by card runs as before, unguarded: the same click reaches its handler and posts.
+  await approved("document.querySelector('#pay').click(); true");
+  await waitFor(() => arrived.includes('POST /hit?pay') && arrived.includes('POST /submitted'), 'the approved script acted', 5000)
+    .catch(() => assert.fail(`ASSERT_GUARD_APPROVED_ACTS ${JSON.stringify(arrived)}`));
+  passed++; console.log('PASS script guard control: a card-approved script acts unguarded, and the oracle sees it');
+  headless.verify();
+  console.log(`== script guard: ${passed} passed, 0 failed`);
+} catch (error) {
+  const log = path.join(state, 'bridge.log');
+  if (fs.existsSync(log)) console.log(fs.readFileSync(log, 'utf8').split('\n').slice(-20).join('\n'));
+  throw error;
+} finally {
+  headless?.stop();
+  if (chromeProcess) {
+    chromeProcess.kill('SIGTERM');
+    const timer = setTimeout(() => chromeProcess!.kill('SIGKILL'), 5000);
+    await chromeExit; clearTimeout(timer);
+  }
+  await daemon.stop();
+  server.closeAllConnections();
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  fs.rmSync(state, { recursive: true, force: true }); // Only this disposable fixture/profile.
+}

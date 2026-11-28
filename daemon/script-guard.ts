@@ -220,7 +220,8 @@ export async function runGuardedScript({ request, args, policy, pageURL, decide 
     audit(audited); /* SCRIPT_GUARD_AUDIT_TEST_POINT */
     answer = { seq: next.seq, run: false, message };
   }
-  const result = await run;
+  // A refusal is the answer even when the script then failed on the error it was given.
+  const result = await run.catch(error => { if (!refused.length) throw error; });
   if (refused.length) throw new GateError('denied', `SCRIPT_GUARD: ${refused.length} action${refused.length === 1 ? '' : 's'} refused`
     + ` and not done; everything else the script did ran. ${[...new Set(refused.map(r => r.message.replace(/^SCRIPT_GUARD: /, '')))].join(' ')}`);
   return result;

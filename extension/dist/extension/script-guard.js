@@ -410,18 +410,19 @@ export async function guardedEvaluate(tab, send, expression, id, check, end) {
     const initiators = new Map(), worlds = new Map();
     const pendingRequests = new Map();
     const verdicts = new Map();
-    let topFrame = '', paused;
+    let topFrame = '', paused, lastRequest = Date.now();
     // Whose call this is: the first frame that is not the guard's own, on the stack or, when the call was made by a
     // native the page scheduled, on the stack that scheduled it. The script's code (and code it created by eval or
     // new Function) is the script's; anything else is the page's own and runs untouched.
+    const ours = (scriptId) => ownScripts.has(scriptId) /* SCRIPT_GUARD_OWNER_TEST_POINT */;
     const owned = (frames, parents) => {
         for (const frame of frames)
             if (!guardScripts.has(frame.scriptId))
-                return ownScripts.has(frame.scriptId);
+                return ours(frame.scriptId);
         for (let trace = parents; trace; trace = trace.parent)
             for (const frame of trace.callFrames)
                 if (!guardScripts.has(frame.scriptId))
-                    return ownScripts.has(frame.scriptId) /* SCRIPT_GUARD_OWNER_TEST_POINT */;
+                    return ours(frame.scriptId);
         return false;
     };
     const verdictFor = (action) => {
@@ -509,6 +510,7 @@ export async function guardedEvaluate(tab, send, expression, id, check, end) {
     // guard never wrapped) is judged as a goto to that address would be. The page's own loads pass untouched.
     async function onRequest(event) {
         pendingRequests.set(event.requestId, false);
+        lastRequest = Date.now();
         let initiator = event.networkId ? initiators.get(event.networkId) : undefined;
         for (let waited = 0; !initiator && event.networkId && waited < 150; waited += 10) {
             await new Promise(resolve => setTimeout(resolve, 10));
@@ -522,6 +524,7 @@ export async function guardedEvaluate(tab, send, expression, id, check, end) {
         }
         if (!pendingRequests.delete(event.requestId))
             return;
+        lastRequest = Date.now();
         if (run)
             await send('Fetch.continueRequest', { requestId: event.requestId }).catch(() => { });
         // An aborted navigation leaves the page where it is; a blocked load fails as an ad blocker's would.
@@ -572,7 +575,13 @@ export async function guardedEvaluate(tab, send, expression, id, check, end) {
         if (evaluated === 'ceiling')
             throw new Error(`SCRIPT_GUARD: the script did not finish within ${Math.round(ceiling / 1000)} seconds; the guard was removed and what it still does is not judged`);
         await bounded(send('Runtime.callFunctionOn', { objectId: handle, functionDeclaration: 'function (ms) { return this.drain(ms); }',
-            arguments: [{ value: Math.max(0, until - Date.now()) }], awaitPromise: true }));
+            arguments: [{ value: Math.max(0, until - Date.now()) }], awaitPromise: true })
+            // An allowed navigation took the document, and the guard with it: nothing is left to wait for.
+            .catch(() => undefined));
+        // A navigation the script asked for reaches the network a moment after the script returns: the guard stays until
+        // the tab's requests have been quiet for 200 ms and none waits on a verdict, so it is judged, not lost.
+        while (Date.now() < until && (pendingRequests.size || Date.now() - lastRequest < 200))
+            await new Promise(resolve => setTimeout(resolve, 20));
         return evaluated;
     }
     finally {

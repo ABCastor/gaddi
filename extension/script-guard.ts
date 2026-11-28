@@ -318,14 +318,15 @@ export async function guardedEvaluate(tab: number, send: CDPSend, expression: st
   const initiators = new Map<string, Protocol.Network.Initiator>(), worlds = new Map<string, number>();
   const pendingRequests = new Map<string, boolean>();
   const verdicts = new Map<string, Promise<GuardVerdict>>();
-  let topFrame = '', paused: string | undefined;
+  let topFrame = '', paused: string | undefined, lastRequest = Date.now();
   // Whose call this is: the first frame that is not the guard's own, on the stack or, when the call was made by a
   // native the page scheduled, on the stack that scheduled it. The script's code (and code it created by eval or
   // new Function) is the script's; anything else is the page's own and runs untouched.
+  const ours = (scriptId: string) => ownScripts.has(scriptId) /* SCRIPT_GUARD_OWNER_TEST_POINT */;
   const owned = (frames: { scriptId: string }[], parents: Protocol.Runtime.StackTrace | undefined) => {
-    for (const frame of frames) if (!guardScripts.has(frame.scriptId)) return ownScripts.has(frame.scriptId);
+    for (const frame of frames) if (!guardScripts.has(frame.scriptId)) return ours(frame.scriptId);
     for (let trace = parents; trace; trace = trace.parent)
-      for (const frame of trace.callFrames) if (!guardScripts.has(frame.scriptId)) return ownScripts.has(frame.scriptId) /* SCRIPT_GUARD_OWNER_TEST_POINT */;
+      for (const frame of trace.callFrames) if (!guardScripts.has(frame.scriptId)) return ours(frame.scriptId);
     return false;
   };
   const verdictFor = (action: unknown) => {
@@ -393,6 +394,7 @@ export async function guardedEvaluate(tab: number, send: CDPSend, expression: st
   // guard never wrapped) is judged as a goto to that address would be. The page's own loads pass untouched.
   async function onRequest(event: Protocol.Fetch.requestPausedPayload) {
     pendingRequests.set(event.requestId, false);
+    lastRequest = Date.now();
     let initiator = event.networkId ? initiators.get(event.networkId) : undefined;
     for (let waited = 0; !initiator && event.networkId && waited < 150; waited += 10) {
       await new Promise(resolve => setTimeout(resolve, 10)); initiator = initiators.get(event.networkId);
@@ -404,6 +406,7 @@ export async function guardedEvaluate(tab: number, send: CDPSend, expression: st
       run = (await verdictFor({ kind: document ? 'navigate' : 'request', via: 'network', url: event.request.url })).run;
     }
     if (!pendingRequests.delete(event.requestId)) return;
+    lastRequest = Date.now();
     if (run) await send('Fetch.continueRequest', { requestId: event.requestId }).catch(() => {});
     // An aborted navigation leaves the page where it is; a blocked load fails as an ad blocker's would.
     else await send('Fetch.failRequest', { requestId: event.requestId, errorReason: event.resourceType === 'Document' ? 'Aborted' : 'BlockedByClient' }).catch(() => {});
@@ -442,7 +445,12 @@ export async function guardedEvaluate(tab: number, send: CDPSend, expression: st
       returnByValue: true, awaitPromise: true, timeout: ceiling }));
     if (evaluated === 'ceiling') throw new Error(`SCRIPT_GUARD: the script did not finish within ${Math.round(ceiling / 1000)} seconds; the guard was removed and what it still does is not judged`);
     await bounded(send('Runtime.callFunctionOn', { objectId: handle, functionDeclaration: 'function (ms) { return this.drain(ms); }',
-      arguments: [{ value: Math.max(0, until - Date.now()) }], awaitPromise: true }));
+      arguments: [{ value: Math.max(0, until - Date.now()) }], awaitPromise: true })
+      // An allowed navigation took the document, and the guard with it: nothing is left to wait for.
+      .catch(() => undefined));
+    // A navigation the script asked for reaches the network a moment after the script returns: the guard stays until
+    // the tab's requests have been quiet for 200 ms and none waits on a verdict, so it is judged, not lost.
+    while (Date.now() < until && (pendingRequests.size || Date.now() - lastRequest < 200)) await new Promise(resolve => setTimeout(resolve, 20));
     return evaluated;
   } finally {
     session.done = true;
