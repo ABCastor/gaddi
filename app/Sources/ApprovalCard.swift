@@ -381,7 +381,7 @@ final class ApprovalCard: NSStackView {
         if approval.canRemember {
             // The image-bearing NSButton extends one point below its alignment rectangle.
             edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 1, right: 0)
-            let remember = PanelButton(approval.kind == "upload" ? "Always allow uploads on this site" : "Always allow on this site", kind: .primary, symbol: "touchid") { decide("remember") }
+            let remember = PanelButton(approval.kind == "upload" ? "Always allow uploads on this site" : "Always allow on this site", kind: .secondary, symbol: "touchid") { decide("remember") }
             remember.isEnabled = enabled && approval.site != nil
             let row = NSStackView(views: [NSView(), remember]); row.spacing = 10
             setCustomSpacing(10, after: actions); addArrangedSubview(row)
@@ -390,7 +390,9 @@ final class ApprovalCard: NSStackView {
         if let always {
             // The image-bearing NSButton extends one point below its alignment rectangle.
             edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 1, right: 0)
-            let button = PanelButton(KindWords.alwaysAllow(always), kind: .primary, symbol: "touchid") { decide("remember") }
+            // The lasting choice is drawn quieter than "Allow once": the filled button is the one-off, so a habitual
+            // press never lands on the choice that stops Gaddi asking.
+            let button = PanelButton(KindWords.alwaysAllow(always), kind: .secondary, symbol: "touchid") { decide("remember") }
             button.toolTip = "Agents may do this on \(always.site) without asking from now on. You can remove it in What agents may do without asking."
             button.isEnabled = enabled
             let row = NSStackView(views: [NSView(), button]); row.spacing = 10
