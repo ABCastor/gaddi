@@ -46,6 +46,9 @@ export interface GuardRefusal { kind: GuardAction['kind'] | 'unknown'; via: stri
 
 const ALLOW: PolicyCheck = { outcome: 'allow' };
 const HOLD = (reason: string): PolicyCheck => ({ outcome: 'hold', reason });
+// The guard's own refusals beyond the gated tools' are denies: no setting, grant or decide waives them (they have no
+// kind, KIND-TABLE), and the user's way past one is another tool, which the refusal names.
+const REFUSE = (reason: string): PolicyCheck => ({ outcome: 'deny', reason });
 const rank = { allow: 0, hold: 1, deny: 2 } as const;
 // The same small rules daemon.ts applies around the policy functions (strictest, actingURL, navigationURL); the
 // differential test in tests/fixtures/broker-checks.ts (script-guard) proves the composition gives the same verdicts.
@@ -67,7 +70,7 @@ function navigation(policy: Policy, url: string): PolicyCheck {
   if (!['http:', 'https:'].includes(parsed.protocol)) return { outcome: 'deny', reason: 'navigation requires http or https' };
   const host = hostOf(parsed.href);
   if (policy.off !== true && protections(policy).hosts.some(rule => rx(rule)?.test(host))) /* SCRIPT_GUARD_DENY_HOST_TEST_POINT */
-    return HOLD(`deny-host:${host}`);
+    return REFUSE(`deny-host:${host}`);
   return checkNavigation(policy, parsed.href);
 }
 // SCRIPT-GUARD invariant 7: a guarded script only reads from the network. Any request whose method is not GET or HEAD
@@ -75,8 +78,7 @@ function navigation(policy: Policy, url: string): PolicyCheck {
 // message, place an order or delete something without any control being pressed, so it is refused, whatever its
 // address. Only the user lets one go: through the gated tool on the page's own control, or a script approved on its card.
 const READS = ['GET', 'HEAD'];
-// Refusals no setting may waive: they are what keeps a guarded script in the guard's sight (decide is not asked).
-const FLOOR = /^(?:request-method:|deny-host:|script-popup$)/;
+
 function judgeNames(policy: Policy, names: string[], control: { choice?: boolean; commit?: boolean }, scopeURL: string, pageURL: string) {
   const own = checkNames(policy, hostOf(scopeURL), names, control);
   if (scopeURL === pageURL) return own;
@@ -143,13 +145,13 @@ export function judgeGuardAction(policy: Policy, pageURL: string, action: GuardA
   // window is never wrapped and its tab never watched), so `window.open` is refused, whatever the address; the tab
   // stays as it was. `browser_open` opens one, judged as a goto.
   if (action.kind === 'navigate') return action.via === 'open'
-    ? strictest(navigation(policy, action.url), policy.off === true ? ALLOW : HOLD('script-popup')) : navigation(policy, action.url);
+    ? strictest(navigation(policy, action.url), policy.off === true ? ALLOW : REFUSE('script-popup')) : navigation(policy, action.url);
   // A request leaves the machine only over http, https or a WebSocket; a data: or blob: read stays in the page.
   if (!/^(?:https?|wss?):/i.test(action.url)) return ALLOW;
   const reached = navigation(policy, action.url.replace(/^ws/i, 'http'));
   if (reached.outcome !== 'allow' || policy.off === true) return reached;
   const method = action.method.toUpperCase();
-  return READS.includes(method) /* SCRIPT_GUARD_METHOD_TEST_POINT */ ? ALLOW : HOLD(`request-method:${method}`);
+  return READS.includes(method) /* SCRIPT_GUARD_METHOD_TEST_POINT */ ? ALLOW : REFUSE(`request-method:${method}`);
 }
 // The select branch of daemon.ts: the select's name and the option it now shows, as a choice, on its own document.
 function judgeSelect(policy: Policy, pageURL: string, target: GuardTarget): PolicyCheck {
@@ -219,12 +221,11 @@ function refusal(action: GuardAction | undefined, check: PolicyCheck, pageURL: s
     tool = 'the browser tools (a click or goto the user approves)';
   }
   const why = check.reason ?? '';
-  const advice = check.outcome === 'deny' ? 'No tool may do this.'
-    : why.startsWith('request-method:') ? 'A script run without the user\'s card may only read from the network (GET or HEAD), and none may send this'
+  const advice = why.startsWith('request-method:') ? 'A script run without the user\'s card may only read from the network (GET or HEAD), and none may send this'
       + ' without the user: use the browser tools on the page\'s own control (browser_click asks the user when it must), or a script the user approves on its card.'
     : why.startsWith('deny-host:') ? 'A script run without the user\'s card never reaches a site the user\'s rules protect: use browser_goto, and the browser tools there, which judge each action.'
     : why === 'script-popup' ? 'A script run without the user\'s card may not open a window, because it would act in it out of Gaddi\'s sight: use browser_open.'
-    : `Use ${tool}, which asks the user.`;
+    : check.outcome === 'deny' ? 'No tool may do this.' : `Use ${tool}, which asks the user.`;
   const message = `SCRIPT_GUARD: Gaddi refused ${what} (${outcome}: ${reason}); nothing was done. ${advice}`;
   return { kind: action?.kind ?? 'unknown', via: action?.via ?? 'unknown', reason: `${outcome}: ${reason}`, ...(to ? { to } : {}), message };
 }
@@ -255,7 +256,7 @@ export async function runGuardedScript({ request, args, policy, pageURL, decide 
     try { action = guardAction(next.action); check = judgeGuardAction(policy, pageURL, action); }
     catch (error) { check = { outcome: 'deny', reason: error instanceof Error ? error.message : 'guarded action out of shape' }; }
     const scopeURL = action && 'target' in action ? actingURL(action.target.frameUrl, pageURL) : pageURL;
-    const decision = check.outcome === 'deny' || !action || FLOOR.test(check.reason ?? '') ? 'refuse' : decide(check, { action, pageURL, scopeURL });
+    const decision = check.outcome === 'deny' || !action ? 'refuse' : decide(check, { action, pageURL, scopeURL });
     if (decision === 'run') { answer = { seq: next.seq, run: true }; continue; }
     const refusedAction = refusal(action, check, pageURL);
     refused.push(refusedAction);

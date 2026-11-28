@@ -40,7 +40,7 @@ mutate deny-pattern daemon/daemon.ts "  if (check.outcome === 'deny') throw new 
 # Invariant 5: every refusal is audited.
 mutate audit daemon/script-guard.ts "audit(audited); /* SCRIPT_GUARD_AUDIT_TEST_POINT */" "void audited;" ASSERT_GUARD_AUDITED ASSERT_GUARD_REFUSES
 # No setting lowers a deny.
-mutate deny-floor daemon/script-guard.ts "const decision = check.outcome === 'deny' || !action || FLOOR" "const decision = !action || FLOOR" \
+mutate deny-floor daemon/script-guard.ts "const decision = check.outcome === 'deny' || !action ? 'refuse'" "const decision = !action ? 'refuse'" \
   ASSERT_GUARD_DENY_FLOOR ASSERT_GUARD_APPROVED_UNGUARDED
 # The composition the guard shares with the click and press branches: a choice committed by a button, a key's verb.
 mutate commit-choices daemon/script-guard.ts "  check = strictest(check, judgeNames(policy, target.committed ?? [], { commit: true }, scopeURL, pageURL).check);" "" \
@@ -54,9 +54,8 @@ mutate method daemon/script-guard.ts "READS.includes(method) /* SCRIPT_GUARD_MET
 mutate deny-host daemon/script-guard.ts "if (policy.off !== true && protections(policy).hosts.some(rule => rx(rule)?.test(host))) /* SCRIPT_GUARD_DENY_HOST_TEST_POINT */" \
   "if (false)" ASSERT_GUARD_DENY_HOST ASSERT_GUARD_READS_ONLY
 # Invariant 8: window.open is refused whatever the address.
-mutate popup daemon/script-guard.ts "policy.off === true ? ALLOW : HOLD('script-popup')" "ALLOW" ASSERT_GUARD_POPUP ASSERT_GUARD_DENY_HOST
+mutate popup daemon/script-guard.ts "policy.off === true ? ALLOW : REFUSE('script-popup')" "ALLOW" ASSERT_GUARD_POPUP ASSERT_GUARD_DENY_HOST
 # A change at a select is judged as browser_select judges it.
 mutate select daemon/script-guard.ts "  if (action.kind === 'select') return judgeSelect(policy, pageURL, action.target);" "  if (action.kind === 'select') return ALLOW;" \
   ASSERT_GUARD_SELECT ASSERT_GUARD_POPUP
-# Those refusals are a floor no decide waives.
-mutate floor daemon/script-guard.ts "|| FLOOR.test(check.reason ?? '')" "" ASSERT_GUARD_FLOOR ASSERT_GUARD_SELECT
+# ASSERT_GUARD_FLOOR rests on the deny floor above: those refusals are denies, which the deny-floor mutation lets through.

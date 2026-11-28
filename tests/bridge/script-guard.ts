@@ -249,14 +249,14 @@ try {
     ["window.open('/checkout/popup')", /window\.open of .*\/checkout\/popup.*browser_open/],
     ["const w = window.open(); w && w.close()", /window\.open of about:blank \(denied: navigation requires http or https\)/],
     // A popup is never handed to the script, whatever its address: its window is out of the guard's sight.
-    ["window.open('/article')", /window\.open of .*\/article \(held: script-popup\).*use browser_open/],
-    ["const w = window.open('/article'); w.location = '/checkout/confirm'", /held: script-popup/],
-    ["const w = window.open('/article'); w.document.querySelector('a')", /held: script-popup/],
-    ["document.open('/article', '', '')", /held: script-popup/],
+    ["window.open('/article')", /window\.open of .*\/article \(denied: script-popup\).*use browser_open/],
+    ["const w = window.open('/article'); w.location = '/checkout/confirm'", /denied: script-popup/],
+    ["const w = window.open('/article'); w.document.querySelector('a')", /denied: script-popup/],
+    ["document.open('/article', '', '')", /denied: script-popup/],
     ["document.querySelector('#fr').contentWindow.location.href = '/checkout/framed'", /navigation to .*\/checkout\/framed/],
     ["fetch('/checkout/api', { method: 'POST', body: 'x' })", /request to .*\/checkout\/api/],
     // A script run without a card only reads from the network: any other method is refused, whatever the address.
-    ["fetch('/data.json', { method: 'POST', body: 'x' }).then(r => r.status)", /POST request to .*\/data\.json \(held: request-method:POST\).*only read/],
+    ["fetch('/data.json', { method: 'POST', body: 'x' }).then(r => r.status)", /POST request to .*\/data\.json \(denied: request-method:POST\).*only read/],
     ["fetch('/data.json', { method: 'post', body: 'x' })", /request-method:POST/],
     ["fetch('/api/files/7', { method: 'DELETE' })", /DELETE request to .*\/api\/files\/7/],
     ["fetch(new Request('/api/messages', { method: 'POST', body: 'hi' }))", /POST request to .*\/api\/messages/],
@@ -266,9 +266,9 @@ try {
     // A frame the script makes is guarded as it loads, its natives too.
     ["(async () => { const f = document.createElement('iframe'); document.body.append(f);"
       + " try { await frames[frames.length - 1].fetch('/api/messages', { method: 'POST', body: 'x' }).catch(() => 0) } finally { f.remove() } })()", /request-method:POST/],
-    ["pageFetch('/api/messages', { method: 'POST', body: 'x' }).catch(() => 0)", /POST request to .*\/api\/messages \(held: request-method:POST/],
+    ["pageFetch('/api/messages', { method: 'POST', body: 'x' }).catch(() => 0)", /POST request to .*\/api\/messages \(denied: request-method:POST/],
     ["(async () => { const ws = new WebSocket('ws://127.0.0.1:" + port + "/socket'); await new Promise(r => ws.onopen = r); ws.send('hello') })()",
-      /message over a WebSocket to ws:\/\/127\.0\.0\.1:\d+\/socket \(held: request-method:WEBSOCKET\)/],
+      /message over a WebSocket to ws:\/\/127\.0\.0\.1:\d+\/socket \(denied: request-method:WEBSOCKET\)/],
     // A change at a select or a box is judged as browser_select or browser_click judges that choice.
     ["const s = document.querySelector('#plan2'); s.value = 'wipe'; try { s.dispatchEvent(new Event('change', { bubbles: true })) } finally { s.value = 'keep' }",
       /change of “.*” to “Delete all my files” \(held: verb:delete\).*browser_select/],
@@ -383,7 +383,7 @@ try {
 
   // A deny-rule host is never reached: no request, no navigation (localhost stands for the mail host here).
   const denied: string[] = [];
-  for (const [expression, named] of [["fetch('" + widgetOrigin + "/mail-host.json').catch(() => 0)", /request to .*localhost.*\(held: deny-host:localhost\)/],
+  for (const [expression, named] of [["fetch('" + widgetOrigin + "/mail-host.json').catch(() => 0)", /request to .*localhost.*\(denied: deny-host:localhost\)/],
     ["location.href = '" + widgetOrigin + "/mail-host.html'", /navigation to .*localhost.*deny-host:localhost.*never reaches/]] as const) {
     const said = await guardedOn(expression, denyPolicy, pageURL).then(value => `ran: ${JSON.stringify(value)}`, (error: Error) => error.message);
     await settle();
