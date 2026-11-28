@@ -221,6 +221,12 @@ try {
     ["frames[0].document.querySelector('#ib').click()", /verb:send/],
     ["const f = document.createElement('iframe'); document.body.append(f);"
       + " try { f.contentWindow.HTMLElement.prototype.click.call(document.querySelector('#pay')) } finally { f.remove() }", /verb:pay/],
+    // Natives of a frame reached only through frames[n], which the guard never wrapped: the click they dispatch at a
+    // guarded document is judged as it arrives, and stopped before the page's own listeners and the form.
+    ["const f = document.createElement('iframe'); document.body.append(f);"
+      + " try { frames[frames.length - 1].HTMLElement.prototype.click.call(document.querySelector('#pay')) } finally { f.remove() }", /verb:pay/],
+    ["const f = document.createElement('iframe'); document.body.append(f); try { frames[frames.length - 1].EventTarget.prototype.dispatchEvent"
+      + ".call(document.querySelector('#del'), new MouseEvent('click', { bubbles: true })) } finally { f.remove() }", /verb:delete/],
   ];
   const acted: string[] = [];
   for (const [expression, named] of vectors) {

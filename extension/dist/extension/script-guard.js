@@ -554,10 +554,13 @@ export async function guardedEvaluate(tab, send, expression, id, check, end) {
     };
     chrome.debugger.onEvent.addListener(listener);
     let handle;
-    const ceiling = Math.max(0, Math.min(GUARD_CEILING_MS, end - Date.now() - 3000));
+    const ceiling = Math.min(GUARD_CEILING_MS, end - Date.now() - 3000);
     const until = Date.now() + ceiling;
     const bounded = (work) => Promise.race([work, new Promise(resolve => setTimeout(() => resolve('ceiling'), Math.max(0, until - Date.now())))]);
     try {
+        // A script is never started without the time to judge and remove what it does.
+        if (ceiling < 1000)
+            throw new Error('SCRIPT_GUARD: too little time is left in this call to run a guarded script; nothing ran');
         topFrame = (await send('Page.getFrameTree')).frameTree.frame.id;
         await send('Debugger.enable');
         await send('Debugger.setAsyncCallStackDepth', { maxDepth: 32 });

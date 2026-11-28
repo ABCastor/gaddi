@@ -203,7 +203,9 @@ export async function runGuardedScript({ request, args, policy, pageURL, decide 
   const refused: GuardRefusal[] = [];
   let answer: GuardParams['guard']['answer'];
   for (;;) {
-    const next = await request('guardNext', { tab: args.tab, guard: { id, ...(answer ? { answer } : {}) } } as GuardParams);
+    // A script that never started (a refused password expression, a closed tab) says so through its own call.
+    const next = await request('guardNext', { tab: args.tab, guard: { id, ...(answer ? { answer } : {}) } } as GuardParams)
+      .catch(async error => { await run; throw error; });
     if (!isRecord(next) || next.done === true) break;
     if (typeof next.seq !== 'number') throw new Error('the extension asked about a guarded action out of shape');
     let action: GuardAction | undefined, check: PolicyCheck;
