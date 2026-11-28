@@ -3,7 +3,7 @@ function actionErrorMessage(error) {
 }
 import { waitParams, wheelParams, versionParam, hasErrorCode, isRecord } from '../shared/protocol.js';
 import { pageTask } from './content.js';
-import { guardOf, guardNext, guardedEvaluate } from './script-guard.js';
+import { guardOf, guardNext, guardPageOf, guardedEvaluate } from './script-guard.js';
 import { manageExtensions } from './extensions.js';
 import { createRecovery, RECOVERY_KEY } from './recovery.js';
 import { createAgentWindow } from './windows.js';
@@ -1512,10 +1512,11 @@ async function dispatchAction({ method, params = {} }, scope) {
             const guard = guardOf(params);
             if (guard && !write)
                 throw new Error('guard applies only to a writing script');
+            const guardPage = guard ? guardPageOf(params) : '';
             return rendered(async (send) => {
                 // Invariant: what password fields hold, before and after the evaluation, never leaves in its result.
                 const before = await onPage(tab, 'evalCheck', {}, check);
-                const evaluated = guard ? await guardedEvaluate(tab, send, params.expression, guard, check, scope.end)
+                const evaluated = guard ? await guardedEvaluate(tab, send, params.expression, guard, guardPage, check, scope.end)
                     : await send('Runtime.evaluate', write
                         ? { expression: params.expression, returnByValue: true, awaitPromise: true, timeout: 10000 }
                         : { expression: `{\n${params.expression}\n}`, returnByValue: true, awaitPromise: true, timeout: 10000,
