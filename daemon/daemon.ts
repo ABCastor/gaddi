@@ -37,6 +37,7 @@ import crypto from 'node:crypto';
 import { coverView, coverLabel } from './grant-origin.ts';
 import type { CoverView } from './grant-origin.ts';
 import { loadPolicy, setKinds, isContainer, setSigninRemember, setSendRemember, setUploadRemember, setZone, setSandbox, zoneSite, sendRule, uploadSite, checkRememberedSend, checkRememberedUpload, checkNavigation, checkClick, checkNames, checkPress, siteKeyVerb, checkType, checkEval, checkUpload, checkSignin, hostOf, UPLOAD_HOLD } from './policy.ts';
+import { runGuardedScript } from './script-guard.ts';
 import { signinSite, listLogins, chooseLogin, runSignin, createLogin, getPassword, opDiagnostic, PASSWORD_UNAVAILABLE } from './signin.ts';
 import { createSigninSecrets } from './signin-secrets.ts';
 import { createOwnerNotices } from './owner-needed.ts';
@@ -52,8 +53,6 @@ import type { GrantScope } from './grants.ts';
 import { checkKindGrant } from './grants.ts';
 import { AT_STAKE, KINDS, SWITCHABLE, canonicalKinds, cardChoices, decideKind, kindSettingsShape, kindSite, kindsDigest, kindsLoosen, kindsSetMessage, normalKinds, reasonKind } from './kinds.ts';
 import type { Kind, KindFacts, KindSettings } from './kinds.ts';
-import { guardWaivedScript } from './script-seam.ts';
-import type { WaivedScript } from './script-seam.ts';
 import { createRemote } from './remote.ts';
 import { createBridge } from './bridge.ts';
 import { extensionCall } from './extensions.ts';
@@ -285,8 +284,8 @@ async function gate({ kind, meta, detail, action, check, approval, capture, targ
   // KIND-TABLE: what the action's kinds are judged from (its names and every address it touches). Without it the kind
   // comes from the reason alone and no switch or kind grant applies (extension operations).
   kindFacts?: KindFacts;
-  // KIND-SCRIPT-SEAM: asked before a switch or a grant waives the hold; false keeps it held (an unguarded script).
-  onWaive?: (by: WaivedScript['by']) => boolean }) {
+  // KIND-SCRIPT-SEAM: told when a switch or a grant waives a writing script's hold, so that script runs guarded.
+  onWaive?: () => void }) {
   // Invariant: a held action belongs to the chat that asked. Another chat's identical request gets its own card
   // (with its own who and why) and cannot spend this one's approval. A CLI call has no chat and binds as before.
   if (meta.chat) action = { ...action, chat: meta.chat };
@@ -304,13 +303,15 @@ async function gate({ kind, meta, detail, action, check, approval, capture, targ
   const decision = kindFacts ? decideKind(policy, check, kindFacts) : undefined;
   meta.holdKind = decision?.kind ?? reasonKind(policy, check.reason);
   if (AT_STAKE[meta.holdKind]) meta.atStake = AT_STAKE[meta.holdKind];
-  if (decision?.allow && (onWaive?.({ setting: 'script', ...(decision.site ? { site: decision.site } : {}) }) ?? true)) {
+  if (decision?.allow) {
+    onWaive?.();
     meta.setting = decision.kind;
     if (decision.site) meta.settingSite = decision.site;
     return;
   }
   const kindGrant = kindFacts ? checkKindGrant(grants.active(meta.chat), policy, check, kindFacts) : check;
-  if (kindGrant.outcome === 'allow' && 'grant' in kindGrant && typeof kindGrant.grant === 'string' && (onWaive?.({ grant: kindGrant.grant }) ?? true)) {
+  if (kindGrant.outcome === 'allow' && 'grant' in kindGrant && typeof kindGrant.grant === 'string') {
+    onWaive?.();
     meta.grantId = kindGrant.grant;
     return;
   }
@@ -638,10 +639,10 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     return result;
   }
   let targetSelector: string | undefined;
-  let check: PolicyCheck = { outcome: 'allow' }, detail = method, gateKind = method;
+  let check: PolicyCheck = { outcome: 'allow' }, detail = method, gateKind = method, guarded = false;
   // KIND-TABLE: what this action's kinds are judged from, set by each branch that can hold; and, for a writing script, how
   // a waiver reaches the script guard (KIND-SCRIPT-SEAM).
-  let kindFacts: KindFacts | undefined, onWaive: ((by: WaivedScript['by']) => boolean) | undefined;
+  let kindFacts: KindFacts | undefined, onWaive: (() => void) | undefined;
   // Names judged together on the document that acts and on the tab around it; neither's rules can be escaped.
   const judgeNames = (names: string[], control: { choice?: boolean; commit?: boolean }, scopeURL: string) => {
     const own = checkNames(policy, hostOf(scopeURL), names, control);
@@ -851,14 +852,12 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
         throw new Error(`a script to approve must be at most ${EVAL_WRITE_LIMIT} characters, so the card can show all of it`);
       args.write = true; detail = args.expression;
       kindFacts = { acting: pageURL, urls: [pageURL] };
-      // KIND-SCRIPT-SEAM: a script a switch or a grant waived runs only under the script guard; without one it stays held.
-      const expression = args.expression;
-      onWaive = by => {
-        const guard = guardWaivedScript({ tab: resolvedTab, pageURL, expression, by, policy });
-        if (!guard) return false;
-        Object.assign(args, guard, { write: true });
-        return true;
-      };
+      // KIND-SCRIPT-SEAM. Invariant: a writing script runs without a card only under the script guard (SCRIPT-GUARD).
+      // The gate calls this at the one place a switch, a site entry or a grant waives the hold. It is never called for
+      // a deny (the gate refuses first), for a call that carries the user's approval (the card's script runs as
+      // approved, unguarded), or on a money or account address, a deny-rule host or an address the user protected
+      // (those kinds never allow).
+      onWaive = () => { guarded = true; meta.reason = 'script-guard'; };
     }
   } else if (method === 'select') {
     if (typeof params.value !== 'string') throw new Error('value must be a string'); args.value = params.value;
@@ -998,7 +997,9 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
         sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
     } finally { await request('downloadEnd',captureArgs).catch(()=>{}); }
   }
-  const rawResult = await request(method === 'look' ? 'read' : method, args);
+  const rawResult = guarded ? await runGuardedScript({ request, args, policy, pageURL,
+    audit: refused => audit({ ts: new Date().toISOString(), caller: meta.caller, method: 'eval.guard', tab: meta.tab, url: cleanURL(pageURL), outcome: 'deny', refused }) })
+    : await request(method === 'look' ? 'read' : method, args);
   const result = isRecord(rawResult) ? rawResult : undefined;
   if (typeof result?.url === 'string') { pageURL = result.url; meta.url = pageURL; }
   if (method === 'look') {

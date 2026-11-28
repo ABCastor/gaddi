@@ -3,6 +3,7 @@ function actionErrorMessage(error) {
 }
 import { waitParams, wheelParams, versionParam, hasErrorCode, isRecord } from '../shared/protocol.js';
 import { pageTask } from './content.js';
+import { guardOf, guardNext, guardedEvaluate } from './script-guard.js';
 import { manageExtensions } from './extensions.js';
 import { createRecovery, RECOVERY_KEY } from './recovery.js';
 import { createAgentWindow } from './windows.js';
@@ -152,7 +153,7 @@ const PAGE_TASK_TIMEOUT_MS = 25000;
 // What an agent reads when its script would have changed something (EVAL-READONLY). The engine does not say which call.
 const EVAL_READ_ONLY = 'EVAL_READ_ONLY: eval only reads; this script would change the page or reach the network'
     + ' (a click, submit, event, navigation, request, storage, timer, or an assignment outside the script). Nothing ran.'
-    + ' Act with click/type/press/select/scroll, which the gates check, or ask the owner to approve this exact script with write:true.'
+    + ' To click, type or select, use the browser tools: ordinary controls need no approval. write:true asks the user to approve this exact script.'
     + ' Some reads count too: use querySelector for getElementById, and avoid matches, closest, matchMedia, Object.assign,'
     + ' object spread, Object.fromEntries, new URL, var and function declarations (const and arrow functions are fine).';
 const AGENT_GROUP_PREFIX = '● ';
@@ -1185,6 +1186,10 @@ async function dispatchAction({ method, params = {} }, scope) {
         await Promise.all(tabs.map(tab => tab.id === undefined ? undefined : markSandbox(tab.id, tab.url)));
         return { sandbox: sandboxSites.length };
     }
+    // SCRIPT-GUARD: the broker's half of a guarded script's dialogue. It must not wait in the tab's queue, which the
+    // guarded script itself holds until it ends.
+    if (method === 'chrome.guardNext')
+        return guardNext(params, check);
     if (method === 'chrome.extensions')
         return manageExtensions(params, check, () => recovery.requestSelfReload('broker-requested', check));
     if (method === 'chrome.tabs') {
@@ -1502,13 +1507,19 @@ async function dispatchAction({ method, params = {} }, scope) {
             // click, submit, dispatched event, navigation, request, storage, timer, promise callback, getter, eval, another
             // frame, or the serialisation of the result). The block lets top-level let/const/class stay local to the script.
             const write = params.write === true;
+            // SCRIPT-GUARD: a writing script the broker runs without the user's card runs inside the guard; it is never run
+            // plainly in its place. A card-approved script carries no guard and runs as before.
+            const guard = guardOf(params);
+            if (guard && !write)
+                throw new Error('guard applies only to a writing script');
             return rendered(async (send) => {
                 // Invariant: what password fields hold, before and after the evaluation, never leaves in its result.
                 const before = await onPage(tab, 'evalCheck', {}, check);
-                const evaluated = await send('Runtime.evaluate', write
-                    ? { expression: params.expression, returnByValue: true, awaitPromise: true, timeout: 10000 }
-                    : { expression: `{\n${params.expression}\n}`, returnByValue: true, awaitPromise: true, timeout: 10000,
-                        throwOnSideEffect: true /* EVAL_READONLY_TEST_POINT */ });
+                const evaluated = guard ? await guardedEvaluate(tab, send, params.expression, guard, check, scope.end)
+                    : await send('Runtime.evaluate', write
+                        ? { expression: params.expression, returnByValue: true, awaitPromise: true, timeout: 10000 }
+                        : { expression: `{\n${params.expression}\n}`, returnByValue: true, awaitPromise: true, timeout: 10000,
+                            throwOnSideEffect: true /* EVAL_READONLY_TEST_POINT */ });
                 if (!write && evaluated.exceptionDetails && /side-effect/i.test(`${evaluated.exceptionDetails.exception?.description ?? ''} ${evaluated.exceptionDetails.text ?? ''}`))
                     throw new Error(EVAL_READ_ONLY);
                 if (evaluated.exceptionDetails)

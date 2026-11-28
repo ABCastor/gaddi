@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Broker wiring of KIND-SETTINGS, KIND-SIGNED, KIND-CARD, KIND-GRANT and KIND-SCRIPT-SEAM, in a disposable copy of the broker.
-# First the pristine copy must pass; then a copy whose script guard is connected (the seam returns guard arguments) must
-# pass in mode `seam`, which proves a waived script reaches the guard and only off protected pages; then each mutation
+# First the pristine copy must pass; then each mutation
 # breaks ONE rule and the check that guards it must turn red BY NAME. The pure rules are falsified in tests/policy/kinds.test.sh.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -17,12 +16,10 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 const root = process.argv[2];
-const SEAM = ['daemon/script-seam.ts', '  return undefined;\n}', "  return { expression: _script.expression + ' /* guarded */' };\n}"];
 // name: [mode, the check that must go red (or '' for a run that must pass), ...[file, text that occurs once, replacement]]
 const table = {
   PRISTINE: ['gated', ''],
-  SEAM_CONNECTED: ['seam', '', SEAM],
-  SETTING: ['gated', 'ASSERT_KIND_SIGNED', ['daemon/daemon.ts', "  if (decision?.allow && (onWaive?.({ setting: 'script', ...(decision.site ? { site: decision.site } : {}) }) ?? true)) {", '  if (false) {']],
+  SETTING: ['gated', 'ASSERT_KIND_SIGNED', ['daemon/daemon.ts', "  if (decision?.allow) {", '  if (false) {']],
   CLICK_FACTS: ['gated', 'ASSERT_KIND_SIGNED', ['daemon/daemon.ts', "      kindFacts = { name: [info.name, ...commit.held, ...(drop ? [drop.name] : [])].join(' ; '), acting: scopeURL, urls: [scopeURL, pageURL, destination || undefined] };\n", '']],
   UNSIGNED: ['gated', 'ASSERT_KIND_SIGNED', ['daemon/daemon.ts', "if (proof !== undefined || kindsLoosen(policy.kinds ?? {}, next)) proofs.verify(", 'if (proof !== undefined) proofs.verify(']],
   SIGNED_TIGHTEN: ['gated', 'ASSERT_KIND_TIGHTEN', ['daemon/daemon.ts', "if (proof !== undefined || kindsLoosen(policy.kinds ?? {}, next)) proofs.verify(", 'proofs.verify(']],
@@ -35,13 +32,13 @@ const table = {
   REPLY: ['gated', 'ASSERT_KIND_FRESH', ['daemon/approvals.ts', "  return { id: a.id, reason: a.reason, expires: a.expiresAt, ...(a.holdKind ? { holdKind: a.holdKind } : {}),", '  return { id: a.id, reason: a.reason, expires: a.expiresAt,']],
   KIND_GRANT: ['gated', 'ASSERT_KIND_GRANT', ['daemon/daemon.ts', "  const kindGrant = kindFacts ? checkKindGrant(grants.active(meta.chat), policy, check, kindFacts) : check;", '  const kindGrant = check;']],
   STANDING: ['gated', 'ASSERT_KIND_READ', ['daemon/daemon.ts', "    kinds: Object.fromEntries(SWITCHABLE.map(kind => [kind, { mode: policy.kinds?.[kind]?.mode ?? 'ask', sites: kindSites(kind) }])) };", '  };']],
-  // With the guard connected, a waived script that skips it, or one on a protected page, must be caught.
-  SEAM_BYPASS: ['seam', 'ASSERT_KIND_SCRIPT', SEAM, ['daemon/daemon.ts', "        Object.assign(args, guard, { write: true });", '        Object.assign(args, { write: true });']],
-  SEAM_PROTECTED: ['seam', 'ASSERT_KIND_SCRIPT', SEAM, ['daemon/kinds.ts', 'for (const url of facts.urls) for (const kind of patternKinds(policy, url)) kinds.add(kind);', '']],
+  // A waived script that skips the script guard, or one on a protected page, must be caught.
+  SEAM_BYPASS: ['gated', 'ASSERT_KIND_SCRIPT', ['daemon/daemon.ts', "onWaive = () => { guarded = true; meta.reason = 'script-guard'; };", "onWaive = () => { meta.reason = 'script-guard'; };"]],
+  SEAM_PROTECTED: ['gated', 'ASSERT_KIND_SCRIPT', ['daemon/kinds.ts', 'for (const url of facts.urls) for (const kind of patternKinds(policy, url)) kinds.add(kind);', '']],
 };
 let falsified = 0;
 for (const [name, [mode, expected, ...edits]] of Object.entries(table)) {
-  for (const file of ['daemon/daemon.ts', 'daemon/kinds.ts', 'daemon/proof.ts', 'daemon/approvals.ts', 'daemon/script-seam.ts']) fs.copyFileSync(file, `${root}/${file}`);
+  for (const file of ['daemon/daemon.ts', 'daemon/kinds.ts', 'daemon/proof.ts', 'daemon/approvals.ts']) fs.copyFileSync(file, `${root}/${file}`);
   for (const [file, before, after] of edits) {
     const target = `${root}/${file}`, source = fs.readFileSync(target, 'utf8');
     assert.equal(source.split(before).length, 2, `${name}: ${file} must contain the mutation target exactly once`);

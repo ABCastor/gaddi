@@ -18,6 +18,10 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { createProofVerifier } from '../../daemon/proof.ts';
 import { createApprovals } from '../../daemon/approvals.ts';
+import { loadPolicy } from '../../daemon/policy.ts';
+import type { PolicyCheck } from '../../daemon/policy.ts';
+import { judgeGuardAction, runGuardedScript } from '../../daemon/script-guard.ts';
+import type { GuardAction, GuardTarget } from '../../daemon/script-guard.ts';
 import { Client as MCPClient } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 const repo = fileURLToPath(new URL('../../', import.meta.url));
@@ -39,7 +43,8 @@ if (scenario === 'remote-approver') {
 }
 const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
 fs.writeFileSync(publicPath, publicKey.export({ type: 'spki', format: 'pem' }));
-fs.writeFileSync(path.join(home, 'policy.json'), JSON.stringify({ ...(scenario === 'sessions' && mode !== 'own' ? { browser: { window: 'shared', show: 'attention' } } : {}), approvals: { ...(scenario === 'approval-wait' ? { wait_minutes: 1, grant_rules_max: 100 } : {}),
+// SCRIPT-GUARD: its scenario starts with the user's Scripts switch on Allow, the one way a script runs without a card.
+fs.writeFileSync(path.join(home, 'policy.json'), JSON.stringify({ ...(scenario === 'script-guard' ? { kinds: { script: { mode: 'allow' } } } : {}), ...(scenario === 'sessions' && mode !== 'own' ? { browser: { window: 'shared', show: 'attention' } } : {}), approvals: { ...(scenario === 'approval-wait' ? { wait_minutes: 1, grant_rules_max: 100 } : {}),
   // HELD-WAIT: only its own scenario waits (two seconds); every other one gets the held reply at once, as before.
   held_wait_seconds: scenario === 'held-wait' ? 2 : 0, ttl_minutes: scenario === 'held-wait' ? 0.1 : scenario === 'approval-wait' ? 0.1 : scenario === 'approval' ? 0.03 : scenario === 'approval-picture' ? 0.1 : 10 }, deny: { type_into: ['input[type=password]', 'input[autocomplete=current-password]', '.sensitive'] },
   // KEY-EFFECT: a Send button the user remembered on one site, so Cmd+Enter in its composer can be read as that click.
@@ -173,6 +178,10 @@ async function fakeBridge() {
     chosen: undefined as string[] | undefined, committed: undefined as string[] | undefined,
     enterCommits: undefined as string[] | undefined, keyChoices: [] as string[], spaceName: '',
     omitGateFacts: false,
+    // SCRIPT-GUARD: facts that replace the fake page's description wholesale (the differential corpus), and what the
+    // extension asks about a guarded script, in order, with the broker's answers as they come back.
+    describeFacts: undefined as Record<string, unknown> | undefined,
+    guardActions: [] as unknown[], guardAnswers: [] as unknown[],
     // TX-BIND: the digest the page gives of the details around the control (amounts, recipients, message), as the
     // extension computes it. FRAME-BIND: which document a point lands in, when a check moves it somewhere else.
     transaction: '' as string, pointFrame: undefined as { frameId: number; frameUrl: string; origin: string; documentId: string } | undefined,
@@ -247,6 +256,7 @@ async function fakeBridge() {
           if (control.omitSubmit) delete description.submitName;
           if (control.omitMatched) delete description.matched;
           if (control.describeSelector) description.selector = control.describeSelector;
+          if (control.describeFacts) Object.assign(description, control.describeFacts);
           result = description;
           break;
         }
@@ -292,6 +302,14 @@ async function fakeBridge() {
           result = { tabs: grouped, group: msg.params.group, groupId: 1 }; break;
         }
         case 'chrome.eval': result = { tab: tab.id, value: 'fixture-result' }; break;
+        case 'chrome.guardNext': {
+          const guard = (msg.params as { guard?: { id?: unknown; answer?: unknown } }).guard;
+          assert.ok(typeof guard?.id === 'string', 'a guarded script names its broker id');
+          if (guard.answer !== undefined) control.guardAnswers.push(guard.answer);
+          const action = control.guardActions.shift();
+          result = action === undefined ? { done: true } : { seq: control.guardAnswers.length + 1, action };
+          break;
+        }
         case 'chrome.uploadChunk': assert.ok(msg.params.upload && typeof msg.params.upload.data === 'string'); result = { stored: msg.params.upload.index }; break;
         case 'chrome.upload': result = { tab: tab.id, url: tab.url, uploaded: true, via: 'input', changed: true }; break;
         case 'chrome.extensions': result = control.extension ?? { tab: tab.id, ok: true, url: tab.url }; break;
@@ -3096,10 +3114,9 @@ async function remoteApprover(c: Client, b: Bridge) {
 }
 // KIND-SETTINGS, KIND-SIGNED, KIND-CARD, KIND-GRANT and KIND-SCRIPT-SEAM through the real broker, fixture Chrome only. A fresh
 // overlay asks as before, with the kind named; switches and sites are written only by a valid signature when they allow
-// more; floors refuse even a valid signature; deny rules win. Mode `seam` runs on a copy whose script guard is connected
-// (tests/gates/kinds-mutations.test.sh): a waived script then runs under it, and never on a protected page.
+// more; floors refuse even a valid signature; deny rules win. A waived script runs under the script guard, and never on
+// a protected page.
 async function kindChecks(c: Client, b: Bridge) {
-  const seam = mode === 'seam';
   const failures: string[] = [];
   async function check(name: string, fn: () => Promise<void>) {
     try { await fn(); pass(name); } catch (error) {
@@ -3240,18 +3257,16 @@ async function kindChecks(c: Client, b: Bridge) {
     const before = evals().length;
     await at(`${SITE}/search`, undefined, async () => {
       const reply = await script();
-      if (seam) {
-        assert.equal(reply.error, undefined, `a waived script runs under the connected guard: ${JSON.stringify(reply.error)}`);
-        assert.match(String(evals().at(-1)?.params.expression), /\/\* guarded \*\/$/, 'it went through the guard');
-        assert.equal(evals().at(-1)?.params.write, true);
-        assert.equal(auditLines().at(-1)?.setting, 'script');
-      } else assert.equal(reply.error?.code, 'held', 'with no guard connected, a waived script stays held');
+      assert.equal(reply.error, undefined, `a waived script runs: ${JSON.stringify(reply.error)}`);
+      const sent = evals().at(-1)?.params as { write?: boolean; guard?: { id?: unknown } } | undefined;
+      assert.ok(sent?.write === true && typeof sent.guard?.id === 'string', `it went through the script guard: ${JSON.stringify(sent)}`);
+      assert.equal(auditLines().at(-1)?.setting, 'script');
     });
     for (const page of [`${SITE}/payment/new`, `${SITE}/settings/security`, `${SITE}/unsubscribe`]) {
       await at(page, undefined, async () => assert.equal((await script()).error?.code, 'held', `a waived script never runs on ${page}`));
     }
     assert.equal((await script(8)).error?.code, 'held', 'nor on a deny-rule host');
-    assert.equal(evals().length, before + (seam ? 1 : 0), 'only the guarded one reached the page');
+    assert.equal(evals().length, before + 1, 'only the guarded one reached the page');
     await reset(); await cancelAll();
   });
 
@@ -3271,8 +3286,8 @@ async function kindChecks(c: Client, b: Bridge) {
     await at(`${SITE}/checkout/shipping`, 'Vai alla cassa', async () => { await rejected(c, 'click', { tab: 7, selector: '#plain', session, caller: 'kind-agent' }, 'held'); });
     await at(`${SITE}/search`, undefined, async () => {
       const reply = await script(7, { session, caller: 'kind-agent' });
-      if (seam) assert.equal(reply.error, undefined, 'a granted script runs under the guard');
-      else assert.equal(reply.error?.code, 'held', 'a granted script stays held with no guard');
+      assert.equal(reply.error, undefined, `a granted script runs: ${JSON.stringify(reply.error)}`);
+      assert.equal(typeof (evals().at(-1)?.params as { guard?: { id?: unknown } } | undefined)?.guard?.id, 'string', 'under the script guard');
     });
     await at(`${SITE}/payment`, undefined, async () => assert.equal((await script(7, { session, caller: 'kind-agent' })).error?.code, 'held'));
     lifetime.conn.destroy();
@@ -3300,6 +3315,176 @@ async function kindChecks(c: Client, b: Bridge) {
   });
   if (failures.length) throw new assert.AssertionError({ message: failures.join(', ') });
 }
+// SCRIPT-GUARD, the broker half: a writing script that runs without a card (the Scripts switch on Allow) is
+// sent guarded, every call the extension asks about is judged with the gated tools' own decision functions and refused
+// or allowed, refusals are audited and named, and the switch, a supplied approval and the deny patterns keep their
+// floors. The differential: for a corpus of controls, keys and addresses, the guard's verdict equals the verdict the
+// broker's own click, press and goto reach on the same facts.
+async function scriptGuard(c: Client, b: Bridge) {
+  const evals = () => b.calls.filter(m => m.method === 'chrome.eval');
+  const target = (fields: Partial<GuardTarget>): GuardTarget => ({ name: '', tag: 'button', role: 'button', href: '', choice: false,
+    committed: null, submitName: '', keyChoices: [], spaceName: '', composer: [], ...fields });
+  const policy = loadPolicy({ overlay: path.join(home, 'policy.json') });
+  // With the user's Scripts switch on Allow, a writing script runs without a card, guarded: write and a broker id, and nothing pending.
+  b.control.guardActions = [{ kind: 'click', via: 'click', target: target({ name: 'Next' }) }];
+  const ran = await c.call('eval', { tab: 7, expression: "document.querySelector('#next').click()", write: true });
+  assert.equal(ran.error, undefined, `ASSERT_GUARD_RUNS_WITHOUT_CARD ${JSON.stringify(ran.error)}`);
+  const sent = evals().at(-1)?.params as { write?: boolean; guard?: { id?: unknown } } | undefined;
+  assert.ok(sent?.write === true && typeof sent.guard?.id === 'string', `ASSERT_GUARD_RUNS_WITHOUT_CARD: sent ${JSON.stringify(sent)}`);
+  assert.equal((await result(c, 'approvals.list')).pending.length, 0, 'ASSERT_GUARD_RUNS_WITHOUT_CARD: no card');
+  assert.deepEqual(b.control.guardAnswers, [{ seq: 1, run: true }], 'ASSERT_GUARD_RUNS_WITHOUT_CARD: an ordinary click runs');
+  pass('ASSERT_GUARD_RUNS_WITHOUT_CARD');
+  // What the gated tools would hold is refused, by name, with the tool that asks; the call fails with every refusal.
+  b.control.guardAnswers = [];
+  b.control.guardActions = [{ kind: 'click', via: 'click', target: target({ name: 'Pay now' }) },
+    { kind: 'navigate', via: 'network', url: 'https://unseen.example/checkout/cart?token=PRIVATE_GUARD_QUERY' },
+    { kind: 'click', via: 'click', target: target({ name: 'Next' }) }, { kind: 'click', via: 'click', target: { name: 7 } }];
+  const refused = await c.call('eval', { tab: 7, expression: "document.querySelector('#pay').click(); location.href = '/checkout/cart'", write: true });
+  assert.equal(refused.error?.code, 'denied', `ASSERT_GUARD_REFUSES ${JSON.stringify(refused)}`);
+  assert.match(refused.error!.message, /^SCRIPT_GUARD: 3 actions refused/, 'ASSERT_GUARD_REFUSES');
+  assert.match(refused.error!.message, /click “Pay now” \(held: verb:pay now\); nothing was done\. Use browser_click, which asks the user\./, 'ASSERT_GUARD_REFUSES');
+  assert.match(refused.error!.message, /navigation to https:\/\/unseen\.example\/checkout\/cart \(held: url-pattern:\/checkout\).*browser_goto/, 'ASSERT_GUARD_REFUSES');
+  assert.match(refused.error!.message, /could not read.*No tool may do this/, 'ASSERT_GUARD_SHAPE: an action out of shape is refused');
+  assert.ok(!refused.error!.message.includes('PRIVATE_GUARD_QUERY'), 'ASSERT_GUARD_REFUSES: no query in what the agent reads');
+  const answers = b.control.guardAnswers as { run: boolean; message?: string }[];
+  assert.deepEqual(answers.map(a => a.run), [false, false, true, false], 'ASSERT_GUARD_REFUSES: the script is told per call');
+  assert.match(answers[0].message ?? '', /^SCRIPT_GUARD: Gaddi refused click “Pay now”/, 'ASSERT_GUARD_REFUSES: the script reads the refusal');
+  pass('ASSERT_GUARD_REFUSES');
+  // Invariant 5: each refusal is audited, what and why, never the control's name, a value or a query.
+  const lines = fs.readFileSync(path.join(home, 'audit.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>);
+  const guardLines = lines.filter(line => line.method === 'eval.guard');
+  assert.deepEqual(guardLines.map(line => line.refused), [
+    { kind: 'click', via: 'click', reason: 'held: verb:pay now' },
+    { kind: 'navigate', via: 'network', reason: 'held: url-pattern:/checkout', to: 'https://unseen.example/checkout/cart' },
+    { kind: 'unknown', via: 'unknown', reason: 'denied: the extension described a guarded control out of shape' }], 'ASSERT_GUARD_AUDITED');
+  assert.ok(guardLines.every(line => line.outcome === 'deny' && line.tab === 7), 'ASSERT_GUARD_AUDITED');
+  const text = JSON.stringify(guardLines);
+  assert.ok(!text.includes('Pay now') && !text.includes('PRIVATE_') && !text.includes('querySelector'), 'ASSERT_GUARD_AUDITED: nothing of the page or the script');
+  assert.equal(lines.filter(line => line.method === 'eval').at(-1)?.reason, 'script-guard', 'ASSERT_GUARD_AUDITED: the call says it ran guarded');
+  pass('ASSERT_GUARD_AUDITED');
+  // Invariant 4: the eval deny patterns win in every mode: a matching script is refused and never sent.
+  const before = evals().length;
+  const patterned = await c.call('eval', { tab: 7, expression: "document.querySelector('[type=password]').value = 'x'", write: true });
+  assert.equal(patterned.error?.code, mode === 'ungated' ? undefined : 'denied', `ASSERT_GUARD_DENY_PATTERNS ${JSON.stringify(patterned)}`);
+  if (mode !== 'ungated') assert.equal(evals().length, before, 'ASSERT_GUARD_DENY_PATTERNS: never reaches the page');
+  pass('ASSERT_GUARD_DENY_PATTERNS');
+  // Invariant 2: a call that carries an approval never takes the guarded path; it is the card's, judged as today.
+  const unknown = await c.call('eval', { tab: 7, expression: 'document.title = 1', write: true, approval: 'no-such-approval' });
+  assert.equal(unknown.error?.code, 'approval-unknown', `ASSERT_GUARD_APPROVED_UNGUARDED ${JSON.stringify(unknown)}`);
+  assert.equal(evals().length, before, 'ASSERT_GUARD_APPROVED_UNGUARDED: nothing was sent');
+  pass('ASSERT_GUARD_APPROVED_UNGUARDED');
+  // The seam the user's settings connect to: decide gets the check and the facts; a deny is refused whatever it says.
+  const fake = (actions: unknown[]) => {
+    const given: unknown[] = [];
+    return { given, request: async (name: string, args: { guard?: { answer?: unknown } }) => {
+      if (name === 'eval') return { value: 1 };
+      if (args.guard?.answer) given.push(args.guard.answer);
+      return actions.length ? { seq: given.length + 1, action: actions.shift() } : { done: true };
+    } };
+  };
+  const seen: unknown[] = [];
+  const lenient = fake([{ kind: 'click', via: 'click', target: target({ name: 'Delete', frameUrl: 'https://unseen.example/inner' }) }]);
+  await runGuardedScript({ request: lenient.request as never, args: { tab: 7, expression: '1' }, policy, pageURL: 'https://unseen.example/shop',
+    decide: (check, facts) => { seen.push({ check, scopeURL: facts.scopeURL, pageURL: facts.pageURL, kind: facts.action.kind }); return 'run'; }, audit: () => {} });
+  assert.deepEqual({ seen, given: lenient.given }, mode === 'ungated' ? { seen, given: lenient.given } : {
+    seen: [{ check: { outcome: 'hold', reason: 'verb:delete' }, scopeURL: 'https://unseen.example/inner', pageURL: 'https://unseen.example/shop', kind: 'click' }],
+    given: [{ seq: 1, run: true }] }, 'ASSERT_GUARD_DECIDE_SEAM');
+  const strict = fake([{ kind: 'click', via: 'click', target: target({ name: 'Send', frameUrl: 'https://mail.google.com/mail/u/0' }) }]);
+  const floor = await runGuardedScript({ request: strict.request as never, args: { tab: 7, expression: '1' }, policy, pageURL: 'https://unseen.example/shop',
+    decide: () => 'run', audit: () => {} }).then(() => 'ran', (error: Error) => error.message);
+  if (mode !== 'ungated') assert.match(floor, /denied: verb:send on mail\.google\.com.*No tool may do this/, 'ASSERT_GUARD_DENY_FLOOR');
+  pass('ASSERT_GUARD_DECIDE_SEAM_AND_DENY_FLOOR');
+
+  // The differential. Each entry is the facts the extension reports; the broker's own branch judges them through the
+  // fake page, the guard judges them directly, and the outcomes and reasons must be the same.
+  const verdict = (reply: Reply): PolicyCheck => {
+    if (!reply.error) return { outcome: 'allow' };
+    const found = /^(held|denied): (.*?)(?:; approve | \(no approval path\)|$)/.exec(reply.error.message);
+    return found ? { outcome: found[1] === 'held' ? 'hold' : 'deny', reason: found[2] } : { outcome: 'deny', reason: reply.error.message };
+  };
+  const same = (a: PolicyCheck, b: PolicyCheck) => a.outcome === b.outcome && (a.outcome === 'allow' || a.reason === b.reason);
+  const panel = 'logo Hide left panel Add Home Home Ghostreader Library Feed Shortlist Archive Tags Highlights Remove from library Search Preferences';
+  const clicks: [number, Partial<GuardTarget>][] = [
+    [7, { name: 'Read more' }], [7, { name: 'Pay now' }], [7, { name: 'Procedi al pagamento' }], [7, { name: 'Delete' }],
+    [7, { name: 'Save', committed: ['Delete files older than a month'] }], [7, { name: 'Save', committed: ['Pay Monthly Mobile'] }],
+    [7, { name: 'Pay Monthly Mobile', role: 'radio', tag: 'input', choice: true }], [7, { name: 'Delete all my files', role: 'checkbox', tag: 'input', choice: true }],
+    [7, { name: 'Cart', role: 'link', tag: 'a', href: '/checkout/cart' }], [7, { name: 'Article', role: 'link', tag: 'a', href: '/article' }],
+    [7, { name: 'Run', role: 'link', tag: 'a', href: 'javascript:void(0)' }], [7, { name: 'Continue', frameUrl: 'https://pay.example/checkout' }],
+    [7, { name: 'Send', frameUrl: 'https://mail.google.com/mail/u/0' }], [7, { name: panel, role: '', tag: 'div', controls: 14 }],
+    [7, { name: panel, role: '', tag: 'div' }], [7, { name: 'Permanently remove this document and every highlight and note from your library for good', controls: 0 }],
+    [7, { name: 'Share' }], [7, { name: 'Unsubscribe' }], [7, { name: 'Post and pay' }], [7, { name: 'OK', frameUrl: 'https://unseen.example/embed' }],
+    [8, { name: 'Send' }], [8, { name: 'Archive' }],
+  ];
+  const keys: [number, string, Partial<GuardTarget>][] = [
+    [7, 'Enter', { name: 'q', tag: 'input', role: 'textbox', submitName: 'Pay now' }], [7, 'Enter', { name: 'q', tag: 'input', role: 'textbox', submitName: 'Search' }],
+    [7, 'Meta+Enter', { name: 'Body', tag: 'textarea', role: 'textbox', composer: ['Send', 'Cancel'] }],
+    [7, 'Delete', { name: '', tag: 'body', role: '' }], [7, 'Backspace', { name: 'q', tag: 'input', role: 'textbox' }],
+    [7, 'Space', { name: 'Delete', spaceName: 'Delete' }], [7, ' ', { name: 'Next', spaceName: 'Next' }],
+    [7, 'ArrowDown', { name: 'Plan', tag: 'select', role: 'combobox', keyChoices: ['Delete all', 'Keep'] }],
+    [7, 'Tab', { name: 'Plan', tag: 'select', role: 'combobox', keyChoices: ['Delete all'] }],
+    [7, 'Enter', { name: 'Save', submitName: 'Save', enterCommits: ['Delete files older than a month'] }], [7, 'a', { name: 'q', tag: 'input', role: 'textbox' }],
+    [8, '#', { name: '', tag: 'body', role: '' }], [8, 'Meta+Enter', { name: 'Body', tag: 'div', role: 'textbox' }], [8, 'Enter', { name: 'x', tag: 'input', role: 'textbox', submitName: 'Send' }],
+  ];
+  const gotos = ['https://unseen.example/checkout/cart', 'https://unseen.example/article', 'https://unseen.example/settings/security', 'javascript:alert(1)'];
+  const differences: string[] = [], outcomes = { allow: 0, hold: 0, deny: 0 };
+  const pageOf = (tab: number) => b.tabs.find(t => t.id === tab)!.url;
+  for (const [tab, fields] of clicks) {
+    const facts = target(fields);
+    b.control.describeFacts = { ...facts, frameUrl: facts.frameUrl };
+    const gated = verdict(await c.call('click', { tab, selector: '#corpus' }));
+    const guard = judgeGuardAction(policy, pageOf(tab), { kind: 'click', via: 'click', target: facts });
+    outcomes[gated.outcome]++;
+    if (!same(gated, guard)) differences.push(`click ${JSON.stringify(fields)} on ${tab}: gated ${JSON.stringify(gated)} guard ${JSON.stringify(guard)}`);
+  }
+  for (const [tab, key, fields] of keys) {
+    const facts = target(fields);
+    b.control.describeFacts = { ...facts, frameUrl: facts.frameUrl };
+    const gated = verdict(await c.call('press', { tab, key }));
+    const guard = judgeGuardAction(policy, pageOf(tab), { kind: 'key', via: 'event:keydown', key, target: facts });
+    outcomes[gated.outcome]++;
+    if (!same(gated, guard)) differences.push(`key ${key} ${JSON.stringify(fields)} on ${tab}: gated ${JSON.stringify(gated)} guard ${JSON.stringify(guard)}`);
+  }
+  b.control.describeFacts = undefined;
+  for (const url of gotos) {
+    const gated = verdict(await c.call('goto', { tab: 7, url }));
+    const guard = judgeGuardAction(policy, pageOf(7), { kind: 'navigate', via: 'location', url } satisfies GuardAction);
+    outcomes[gated.outcome]++;
+    if (!same(gated, guard)) differences.push(`goto ${url}: gated ${JSON.stringify(gated)} guard ${JSON.stringify(guard)}`);
+    b.tabs.find(t => t.id === 7)!.url = 'https://unseen.example/shop?token=PRIVATE_QUERY';
+  }
+  assert.deepEqual(differences, [], 'ASSERT_GUARD_DIFFERENTIAL');
+  // The corpus is not one-sided: with the gates on, the broker allows, holds and denies some of it.
+  if (mode !== 'ungated') assert.ok(outcomes.allow >= 8 && outcomes.hold >= 15 && outcomes.deny >= 4, `ASSERT_GUARD_DIFFERENTIAL corpus ${JSON.stringify(outcomes)}`);
+  pass(`ASSERT_GUARD_DIFFERENTIAL (${clicks.length} clicks, ${keys.length} keys, ${gotos.length} addresses)`);
+
+  // Invariant 1: without the user's setting the same script gets its card. Invariant 2, end to end: a script the user
+  // approved by card runs as today, unguarded, also with the switch on Allow. The card is made by a broker whose
+  // Scripts switch asks, then approved and spent on one where it allows.
+  const restart = async (guard: boolean) => {
+    for (const conn of [...clients, ...bridges]) conn.destroy();
+    const stopped = once(daemon, 'exit'); daemon.kill('SIGTERM'); await stopped;
+    const overlay = path.join(home, 'policy.json'), local = JSON.parse(fs.readFileSync(overlay, 'utf8')) as Record<string, unknown>;
+    if (guard) local.kinds = { script: { mode: 'allow' } }; else delete local.kinds;
+    fs.writeFileSync(overlay, JSON.stringify(local));
+    await startDaemon();
+    const next = client(); await result(next, 'status');
+    return { client: next, bridge: await fakeBridge() };
+  };
+  const script = "document.querySelector('#pay').click()";
+  let at = await restart(false);
+  const held = mode === 'ungated' ? undefined : await rejected(at.client, 'eval', { tab: 7, expression: script, write: true }, 'held')
+    .catch((error: Error) => { throw new assert.AssertionError({ message: `ASSERT_GUARD_NEEDS_SETTING: ${error.message}` }); });
+  pass('ASSERT_GUARD_NEEDS_SETTING');
+  at = await restart(true);
+  if (held) {
+    const card = await pending(at.client, held);
+    await result(at.client, 'approval.grant', { id: card.id, proof: proof(card) });
+    await result(at.client, 'eval', { tab: 7, expression: script, write: true, approval: card.id });
+    const spent = at.bridge.calls.filter(m => m.method === 'chrome.eval').at(-1)?.params as { write?: boolean; guard?: unknown } | undefined;
+    assert.ok(spent?.write === true && spent.guard === undefined, `ASSERT_GUARD_APPROVED_UNGUARDED: the approved script went ${JSON.stringify(spent)}`);
+  }
+  pass('ASSERT_GUARD_APPROVED_SCRIPT_RUNS_UNGUARDED');
+}
 try {
   await startDaemon();
   const c = client(); await result(c, 'status'); const b = await fakeBridge();
@@ -3323,6 +3508,7 @@ try {
   else if (scenario === 'approval-binding') await approvalBinding(c, b);
   else if (scenario === 'held-wait') await heldWait(c, b);
   else if (scenario === 'kinds') await kindChecks(c, b);
+  else if (scenario === 'script-guard') await scriptGuard(c, b);
   else throw new Error('unknown scenario');
   if (mode === 'delayed-bind') {
     assert.match(stderr, /PROBE socket bound; listen delayed/, 'ASSERT_BROKER_READY_ON_RESTART: the bind-before-listen fault ran');

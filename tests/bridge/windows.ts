@@ -182,7 +182,7 @@ function worker() {
   // A restarted service worker loses its listeners; the fake must do the same.
   for(const event of lifecycleEvents)event.listeners.clear();
   const world=vm.createContext({chrome,createRecovery,RECOVERY_KEY,waitParams,wheelParams,versionParam,hasErrorCode,isRecord,URL,
-    pageTask() {},manageExtensions() {},setTimeout(fn:()=>void,ms:number){const timer=setTimeout(fn,ms);timers.add(timer);return timer;},clearTimeout});
+    pageTask() {},manageExtensions() {},guardOf() {},guardNext() {},guardedEvaluate() {},setTimeout(fn:()=>void,ms:number){const timer=setTimeout(fn,ms);timers.add(timer);return timer;},clearTimeout});
   vm.runInContext(windowSource+'\n'+bg,world);worlds.push(world);return world;
 }
 async function rawCall(method:string,params:object={}) {
