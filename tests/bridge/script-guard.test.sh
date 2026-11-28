@@ -22,10 +22,10 @@ falsify NETWORK ASSERT_GUARD_REFUSED - 'judging nothing at the network'
 falsify TEARDOWN ASSERT_GUARD_LEAVES_PAGE - 'leaving the guard in the page'
 falsify PAGE ASSERT_GUARD_PAGE_OWN_RUNS refuses "taking the page's own calls for the script's"
 falsify METHOD ASSERT_GUARD_REFUSED - 'reporting every request as a GET' "fetch('/api/files/7', { method: 'DELETE' }) reached"
-falsify NETWORK_METHOD ASSERT_GUARD_REFUSED - 'a network half that reads no method' "frames[frames.length - 1].fetch('/api/messages'"
+falsify NETWORK_METHOD ASSERT_GUARD_REFUSED - 'a network half that reads no method' "pageFetch('/api/messages'"
 falsify WEBSOCKET ASSERT_GUARD_REFUSED - "not judging a WebSocket's messages" 'WS hello'
 falsify CHANGES ASSERT_GUARD_REFUSED - 'not judging a change at a select' 'select-wipe'
-falsify REALM ASSERT_GUARD_REFUSED - "marking a frame's window instead of its natives" 'f.contentDocument.querySelector('"'"'#ib'"'"').click() })() reached'
-falsify RELOADED ASSERT_GUARD_REFUSED - 'not guarding a frame as it loads' 'frames[0].document.querySelector('"'"'#ib'"'"').click() })() reached'
+falsify REALM ASSERT_GUARD_REFUSED - "marking a frame's window instead of its natives" 'f.contentWindow.location.reload(); await'
+falsify RELOADED ASSERT_GUARD_REFUSED - 'not guarding a frame as it loads' 'frames[0].location.reload(); await'
 falsify SAME_PAGE ASSERT_GUARD_SAME_PAGE runs 'running the script on whatever page the tab is on'
 falsify PAGE_OWN_PASS ASSERT_GUARD_ORDINARY_RUNS refuses "taking the page's own beacon for the script's" "setTimeout(() => document.querySelector('#next').click(), 20)"

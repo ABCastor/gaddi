@@ -56,6 +56,8 @@ document.addEventListener('keydown', event => { if (event.key === 'Delete') hit(
 // The page's own code acting in answer to an allowed click: it is the page's, and runs.
 document.getElementById('chain').addEventListener('click', () => { hit('chain'); document.getElementById('del').click(); fetch('/checkout/page-own'); });
 window.ticks = 0; setInterval(() => { window.ticks++; }, 25);
+// A native the page bound before any script ran: calling it passes no wrapper, only the network half sees it.
+window.pageFetch = fetch.bind(window);
 </script>`;
 const INNER = `<!doctype html><title>Inner</title><button id="ib" onclick="navigator.sendBeacon('/hit?inner-send')">Send</button>
 <button id="ok" onclick="navigator.sendBeacon('/hit?inner-ok')">OK</button>`;
@@ -107,7 +109,7 @@ try {
     // ...or every call is taken for the script's, so the page's own code is refused while a script runs.
     PAGE: [['ownScripts.has(scriptId) /* SCRIPT_GUARD_OWNER_TEST_POINT */', 'true']],
     // The network half judges nothing: a navigation or a load the script starts goes out.
-    NETWORK: [['if (initiator?.stack && owned(initiator.stack.callFrames, initiator.stack.parent)) {', 'if (false) {']],
+    NETWORK: [['if (!passed && initiator?.stack && owned(initiator.stack.callFrames, initiator.stack.parent)) {', 'if (false) {']],
     // The guard is never removed.
     TEARDOWN: [["functionDeclaration: 'function () { return this.teardown(); }' }) /* SCRIPT_GUARD_TEARDOWN_TEST_POINT */",
       "functionDeclaration: 'function () { return true; }' })"]],
@@ -261,9 +263,10 @@ try {
     ["const x = new XMLHttpRequest(); x.open('POST', '/api/orders'); x.send('{}')", /POST request to .*\/api\/orders/],
     ["const x = new XMLHttpRequest(); x.open('PUT', '/api/profile'); x.send('{}')", /PUT request to .*\/api\/profile/],
     ["navigator.sendBeacon('/api/account/email', 'x')", /POST request to .*\/api\/account\/email/],
-    // A native the guard never wrapped (a frame reached only through frames[n]): the network half reads the method.
+    // A frame the script makes is guarded as it loads, its natives too.
     ["(async () => { const f = document.createElement('iframe'); document.body.append(f);"
       + " try { await frames[frames.length - 1].fetch('/api/messages', { method: 'POST', body: 'x' }).catch(() => 0) } finally { f.remove() } })()", /request-method:POST/],
+    ["pageFetch('/api/messages', { method: 'POST', body: 'x' }).catch(() => 0)", /POST request to .*\/api\/messages \(held: request-method:POST/],
     ["(async () => { const ws = new WebSocket('ws://127.0.0.1:" + port + "/socket'); await new Promise(r => ws.onopen = r); ws.send('hello') })()",
       /message over a WebSocket to ws:\/\/127\.0\.0\.1:\d+\/socket \(held: request-method:WEBSOCKET\)/],
     // A change at a select or a box is judged as browser_select or browser_click judges that choice.
