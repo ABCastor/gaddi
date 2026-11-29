@@ -1,0 +1,317 @@
+// The parts every tab is built from, after Crossfeed's Tiles.swift, SettingsPane.swift and MenuViews.swift: the tile,
+// the text, the buttons, the switch, the flags, the section titles and the footer rows. Each carries its probe.
+import AppKit
+import SwiftUI
+
+/// The card: opaque tile colour (so a lifted tile covers what it passes over), a hairline edge, 8 pt corners.
+struct TileChrome<Content: View>: View {
+    var vertical: CGFloat = 10
+    var tint: Color? = nil
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        content
+            .padding(.horizontal, 12).padding(.vertical, vertical)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .background(RoundedRectangle(cornerRadius: Metrics.radius).fill(CF.tile))
+            .overlay(RoundedRectangle(cornerRadius: Metrics.radius).strokeBorder(tint ?? CF.tileEdge, lineWidth: tint == nil ? 0.5 : 1))
+    }
+}
+
+/// Words, wrapping to as many lines as they need. The probe measures them in the same face.
+struct Words: View {
+    let text: String
+    var size: CGFloat = 12
+    var weight: CF.Weight = .regular
+    var color: Color = CF.ink
+    var help: String? = nil
+    var lines: Int? = nil
+    var code = false
+    var figures = false
+
+    init(_ text: String, size: CGFloat = 12, weight: CF.Weight = .regular, color: Color = CF.ink, help: String? = nil,
+         lines: Int? = nil, code: Bool = false, figures: Bool = false) {
+        self.text = text; self.size = size; self.weight = weight; self.color = color; self.help = help
+        self.lines = lines; self.code = code; self.figures = figures
+    }
+
+    var body: some View {
+        let shown = Text(text).font(code ? CF.code(size) : CF.face(size, weight)).foregroundStyle(color)
+        Group {
+            if figures { shown.monospacedDigit() } else { shown }
+        }
+        .lineLimit(lines)
+        .fixedSize(horizontal: lines == 1, vertical: true)
+        .textSelection(.enabled)
+        .accessibilityHint(help.map { Text($0) } ?? Text(""))
+        .probe(ProbeTag(role: .text, label: text, help: help, font: code ? CF.nsCode(size) : CF.nsFace(size, weight), lineLimit: lines))
+    }
+}
+
+/// A label and a value on one line of a card: "Why  “…” (the agent's words)".
+struct Fact: View {
+    let label: String
+    let value: String
+    var quiet = false
+    var code = false
+
+    var body: some View {
+        let name = Text(label + "  ").font(CF.face(12, .semibold)).foregroundStyle(CF.quiet)
+        let shown = Text(value).font(code ? CF.code(11.5) : CF.face(12)).foregroundStyle(quiet ? CF.quiet : CF.ink)
+        return Text("\(name)\(shown)")
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+            .probe(ProbeTag(role: .text, label: label + "  " + value, font: code ? CF.nsCode(11.5) : CF.nsFace(12)))
+    }
+}
+
+/// Buttons. Filled terracotta is the user's own hand: a decision he signs. Plain is Crossfeed's grey button; quiet is
+/// a teal link for the choice that should not be pressed by habit.
+struct GButton: View {
+    enum Style: String { case filled, plain, quiet }
+    let title: String
+    var style: Style = .plain
+    var symbol: String? = nil
+    var enabled = true
+    var help: String? = nil
+    let action: () -> Void
+    @State private var hovering = false
+
+    init(_ title: String, style: Style = .plain, symbol: String? = nil, enabled: Bool = true, help: String? = nil,
+         action: @escaping () -> Void) {
+        self.title = title; self.style = style; self.symbol = symbol; self.enabled = enabled; self.help = help; self.action = action
+    }
+
+    private var fill: Color {
+        switch style {
+        case .filled: return hovering ? CF.humanPressed : CF.human
+        case .plain: return hovering ? CF.buttonHover : CF.button
+        case .quiet: return hovering ? CF.hover : .clear
+        }
+    }
+    private var ink: Color {
+        switch style {
+        case .filled: return CF.onWarm
+        case .plain: return CF.ink
+        case .quiet: return CF.machineText
+        }
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let symbol { Image(systemName: symbol).font(.system(size: 11, weight: .medium)) }
+                Text(title).font(CF.face(12, style == .filled ? .semibold : .medium)).lineLimit(1)
+            }
+            .foregroundStyle(ink)
+            .padding(.horizontal, style == .quiet ? 6 : 10).frame(height: 26)
+            .background(RoundedRectangle(cornerRadius: 6).fill(fill))
+            .contentShape(Rectangle())
+            .opacity(enabled ? 1 : 0.45)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .onHover { hovering = enabled && $0 }
+        .help(help ?? "")
+        .accessibilityLabel(title)
+        .probe(ProbeTag(role: .button, label: title, help: help, enabled: enabled,
+                        font: CF.nsFace(12, style == .filled ? .semibold : .medium), lineLimit: 1, style: style.rawValue, action: action))
+    }
+}
+
+/// Crossfeed's switch: teal when on (it runs without asking). A switch turned on and not saved yet keeps its teal
+/// under a hatch, the way Crossfeed draws allowance that is not yet spent.
+struct SwitchView: View {
+    let on: Bool
+    var pending = false
+
+    var body: some View {
+        ZStack(alignment: on ? .trailing : .leading) {
+            Capsule().fill(on ? CF.machine : CF.ink.opacity(0.18)).frame(width: 30, height: 18)
+            if pending && on {
+                Hatch().fill(CF.hatch).clipShape(Capsule()).frame(width: 30, height: 18)
+            }
+            Circle().fill(Color.white).frame(width: 14, height: 14).padding(2)
+                .shadow(color: .black.opacity(0.12), radius: 0.5, y: 0.5)
+        }
+        .frame(width: 30, height: 18)
+        .animation(CF.animation, value: on)
+    }
+}
+
+/// Diagonal stripes, 3 pt apart.
+struct Hatch: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        var x = -rect.height
+        while x < rect.width {
+            path.move(to: CGPoint(x: x, y: rect.maxY)); path.addLine(to: CGPoint(x: x + rect.height, y: rect.minY))
+            path.addLine(to: CGPoint(x: x + rect.height + 1.4, y: rect.minY)); path.addLine(to: CGPoint(x: x + 1.4, y: rect.maxY))
+            path.closeSubpath()
+            x += 4
+        }
+        return path
+    }
+}
+
+/// A switch with its name for the screen reader; the tile it sits in names it for the eye.
+struct GSwitch: View {
+    let name: String
+    let on: Bool
+    var pending = false
+    var enabled = true
+    let set: (Bool) -> Void
+
+    var body: some View {
+        let flip = { set(!on) }
+        Button(action: flip) {
+            SwitchView(on: on, pending: pending).frame(width: 44, height: 30).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+        .accessibilityLabel(name)
+        .accessibilityValue(on ? (pending ? "on, not saved" : "on") : "off")
+        .accessibilityAddTraits(.isButton)
+        .probe(ProbeTag(role: .toggle, label: name, enabled: enabled, on: on, action: flip))
+    }
+}
+
+/// A small counted mark beside a name (Crossfeed's flags): how often something asked, how many sites, a sandbox.
+struct Flag: View {
+    enum Tone { case hand, machine, spare, quiet }
+    let text: String
+    var tone: Tone = .quiet
+
+    private var ink: Color {
+        switch tone { case .hand: return CF.humanText; case .machine: return CF.machineText; case .spare: return CF.betweenText; case .quiet: return CF.quiet }
+    }
+    private var wash: Color {
+        switch tone { case .hand: return CF.humanWash; case .machine: return CF.machine.opacity(0.11); case .spare: return CF.betweenWash; case .quiet: return CF.hover }
+    }
+
+    var body: some View {
+        Text(text).font(CF.face(10.5, .semibold)).monospacedDigit().foregroundStyle(ink).lineLimit(1).fixedSize()
+            .padding(.horizontal, 5).frame(height: 17)
+            .background(RoundedRectangle(cornerRadius: 4).fill(wash))
+            .probe(ProbeTag(role: .text, label: text, font: CF.nsFace(10.5, .semibold), lineLimit: 1))
+    }
+}
+
+/// A group's name over its tiles, as Crossfeed titles a tile's rows.
+struct SectionTitle: View {
+    let text: String
+    var trailing: String? = nil
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Words(text, size: 12, weight: .semibold, color: CF.quiet, lines: 1)
+            Spacer(minLength: 4)
+            if let trailing { Words(trailing, size: 11, color: CF.faint, lines: 1) }
+        }
+        .padding(.horizontal, 4).padding(.top, 10).padding(.bottom, 4)
+    }
+}
+
+/// A quiet icon button (header and site rows).
+struct IconButton: View {
+    let symbol: String
+    let label: String
+    var enabled = true
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 11, weight: .medium))
+                .foregroundStyle(hovering ? CF.ink : CF.quiet)
+                .frame(width: 24, height: 22)
+                .background(RoundedRectangle(cornerRadius: 5).fill(hovering ? CF.hover : Color.clear))
+                .contentShape(Rectangle())
+                .opacity(enabled ? 1 : 0.4)
+        }
+        .buttonStyle(.plain).disabled(!enabled)
+        .onHover { hovering = enabled && $0 }
+        .help(label)
+        .accessibilityLabel(label)
+        .probe(ProbeTag(role: .button, label: label, enabled: enabled, action: action))
+    }
+}
+
+/// Footer rows inside the panel's own surface (Crossfeed's ActionRow): the row turns teal under the pointer.
+struct ActionRow: View {
+    let symbol: String?
+    let title: String
+    var shortcut: String? = nil
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if let symbol { Image(systemName: symbol).font(.system(size: 12)).frame(width: 16) }
+                Text(title).font(CF.face(13)).lineLimit(1)
+                Spacer(minLength: 0)
+                if let shortcut { Text(shortcut).font(CF.face(12)).foregroundStyle(hovering ? Color.white.opacity(0.8) : CF.quiet) }
+            }
+            .foregroundStyle(hovering ? Color.white : CF.ink)
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 5).fill(hovering ? CF.machine : Color.clear))
+            .padding(.horizontal, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel(title)
+        .probe(ProbeTag(role: .button, label: title, action: action))
+    }
+}
+
+/// An address typed in by the user, with its button. Return submits too.
+struct SiteField: View {
+    let placeholder: String
+    let button: String
+    var symbol: String? = nil
+    var enabled = true
+    let submit: (String) -> Void
+    @State private var text = ""
+
+    var body: some View {
+        let send = { let value = text; text = ""; submit(value) }
+        HStack(spacing: 6) {
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain).font(CF.face(12))
+                .padding(.horizontal, 8).frame(height: 26)
+                .background(RoundedRectangle(cornerRadius: 6).fill(CF.surface))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(CF.rule, lineWidth: 1))
+                .onSubmit(send)
+                .disabled(!enabled)
+                .accessibilityLabel(placeholder)
+                .probe(ProbeTag(role: .field, label: placeholder, enabled: enabled, submit: submit))
+            GButton(button, style: .plain, symbol: symbol, enabled: enabled && !text.trimmingCharacters(in: .whitespaces).isEmpty, action: send)
+        }
+    }
+}
+
+/// Words for a calm state line at the top of a tab: disconnected, the key missing, an error.
+struct StateLine: View {
+    let text: String
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Triangle().fill(CF.human).frame(width: 8, height: 7).accessibilityHidden(true)
+            Words(text, size: 12, weight: .medium, color: CF.humanText)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Metrics.radius).fill(CF.humanWash))
+    }
+}
+
+struct Triangle: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.midX, y: rect.minY)); p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY)); p.closeSubpath()
+        return p
+    }
+}
