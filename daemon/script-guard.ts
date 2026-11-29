@@ -166,6 +166,9 @@ export function judgeGuardAction(policy: Policy, pageURL: string, action: GuardA
   if (!READS.includes(method) /* SCRIPT_GUARD_METHOD_TEST_POINT */) return REFUSE(`request-method:${method}`);
   // A read leaves the machine only over http, https or a WebSocket; a data:, blob: or about: read stays in the page.
   if (!/^(?:https?|wss?):/i.test(action.url)) return ALLOW;
+  // C6: a read Chrome recorded with no stack (a stylesheet's image, a preload) is not tied to the script: it is only kept
+  // from a deny-rule host, never judged as a goto.
+  if (action.via === 'stackless') { const judged = navigation(policy, action.url.replace(/^ws/i, 'http')); return judged.outcome === 'deny' ? judged : ALLOW; }
   return navigation(policy, action.url.replace(/^ws/i, 'http'));
 }
 // The select branch of daemon.ts: the select's name and the option it now shows, as a choice, on its own document.
@@ -216,8 +219,20 @@ function parseAction(value: Record<string, unknown>, via: string): GuardAction {
 }
 
 // What the script and the agent read: the control or address, the gate's reason, and the tool that asks the user.
-function refusal(action: GuardReport | undefined, check: PolicyCheck, pageURL: string): GuardRefusal {
-  const moved = action?.at ? cleanURL(action.at) : '';
+// Which part of the address changed under the script: another origin, or on the same origin its path, query or hash.
+type MovedPart = 'origin' | 'path' | 'query' | 'hash';
+function movedPart(judged: string, now: string): MovedPart {
+  let from: URL, to: URL;
+  try { from = new URL(judged); to = new URL(now); } catch { return 'origin'; }
+  if (from.origin !== to.origin || from.username !== to.username || from.password !== to.password) return 'origin';
+  if (from.pathname !== to.pathname) return 'path';
+  return from.search !== to.search ? 'query' : 'hash';
+}
+const MOVED_WORDS: Record<MovedPart, string> = { origin: 'it is now on another site', path: 'its path changed', query: 'its query changed', hash: 'its hash changed' };
+function refusal(action: GuardReport | undefined, check: PolicyCheck, pageURL: string, movedTo?: MovedPart): GuardRefusal {
+  // The address without its query or hash (cleanURL), so a query string is never printed; the words say what changed.
+  const moved = action?.at && movedTo ? `${MOVED_WORDS[movedTo]}: it is now at ${cleanURL(action.at)}${movedTo === 'query' ? ' with another query'
+    : movedTo === 'hash' ? ' with another hash' : ''}` : action?.at ? `it is now at ${cleanURL(action.at)}` : '';
   const reason = cleanDetail(check.reason ?? 'not judged');
   const outcome = check.outcome === 'deny' ? 'denied' : 'held';
   const destination = (href: string, scope: string) => { try { return cleanURL(new URL(href, scope).href); } catch { return ''; } };
@@ -255,8 +270,8 @@ function refusal(action: GuardReport | undefined, check: PolicyCheck, pageURL: s
     : why === 'script-worker' ? 'A script run without the user\'s card may not start a worker, which would act out of Gaddi\'s sight: use the browser tools, or a script the user approves on its card.'
     : why === 'script-markup' ? 'A script run without the user\'s card may not write an event-handler attribute or a script element, which the page would run as its own code out of Gaddi\'s sight:'
       + ' insert plain markup (or set textContent), or use the browser tools.'
-    : why.startsWith('script-moved') ? `The page changed under the script${moved ? ` (it is now at ${moved})` : ''}, so Gaddi no longer knows what this script may do there:`
-      + ' look at the page again and continue with the browser tools.'
+    : why.startsWith('script-moved') ? `The page changed under the script${moved ? ` (${moved})` : ''}, and this script would not be let run there without`
+      + ' the user\'s card: look at the page again and continue with the browser tools.'
     : check.outcome === 'deny' ? 'No tool may do this.' : `Use ${tool}, which asks the user.`;
   const message = `SCRIPT_GUARD: Gaddi refused ${what} (${outcome}: ${reason}); nothing was done. ${advice}`;
   return { kind: action?.kind ?? 'unknown', via: action?.via ?? 'unknown', reason: `${outcome}: ${reason}`, ...(to ? { to } : {}), message };
@@ -267,10 +282,15 @@ function refusal(action: GuardReport | undefined, check: PolicyCheck, pageURL: s
 // (its awaited promise and what it scheduled included, within its ceiling). The caller has already applied the eval
 // deny patterns (invariant 4: checkEval runs first and a deny never reaches here) and decided that this script may
 // run without a card. A deny is refused whatever decide says: no setting lowers a deny.
-export async function runGuardedScript({ request, args, policy, pageURL, decide = refuseHeld, audit }: {
+export async function runGuardedScript({ request, args, policy, pageURL, decide = refuseHeld, audit, waivedAt }: {
   request: (name: string, args: ChromeParams) => Promise<unknown>;
   args: ChromeParams; policy: Policy; pageURL: string; decide?: GuardDecide;
   audit: (refused: Omit<GuardRefusal, 'message'>) => void;
+  // SCRIPT-GUARD invariant 10 (C4): whether a fresh guarded call of this same script, by the same caller and chat, would
+  // also have been waived on this address of the same origin (the same switch, site entry or grant, judged by the
+  // gate's own decideKind and checkKindGrant; never a money, account, deny-rule or protected address, never a checkout
+  // page other than the cart). Without it, any move is refused.
+  waivedAt?: (url: string) => boolean;
 }): Promise<unknown> {
   const id = crypto.randomUUID();
   // The address judged here goes with the script: the extension runs it only on that page (invariant 9).
@@ -278,26 +298,45 @@ export async function runGuardedScript({ request, args, policy, pageURL, decide 
   run.catch(() => {});
   const refused: GuardRefusal[] = [];
   let answer: GuardParams['guard']['answer'];
+  const waivers = new Map<string, boolean>();
+  const waived = (url: string) => {
+    if (!waivers.has(url)) { let yes = false; try { yes = waivedAt?.(url) === true; } catch { yes = false; } waivers.set(url, yes); }
+    return waivers.get(url)!;
+  };
   for (;;) {
     // A script that never started (a refused password expression, a closed tab) says so through its own call.
     const next = await request('guardNext', { tab: args.tab, guard: { id, ...(answer ? { answer } : {}) } } as GuardParams)
       .catch(async error => { await run; throw error; });
     if (!isRecord(next) || next.done === true) break;
     if (typeof next.seq !== 'number') throw new Error('the extension asked about a guarded action out of shape');
-    let action: GuardReport | undefined, check: PolicyCheck;
+    let action: GuardReport | undefined, check: PolicyCheck, judgedOn = pageURL, movedTo: MovedPart | undefined;
     try {
       action = guardAction(next.action);
-      // SCRIPT-GUARD invariant 10: every action is judged on the page the broker judged the script for. The extension
-      // reports the top document's address at the moment of each action (read with a native, hash included); an
-      // action after the page changed under the script (an in-app link, `pushState`, a new hash) is refused, because
-      // the new address may be a money, account or protected page the script would never have been let run on.
+      // SCRIPT-GUARD invariant 10: every action is judged on the page it happens on. The extension reports the top
+      // document's address at the moment of each action (Chrome's frame tree, hash included). When the page changed
+      // under the script (an in-app link, `pushState`, `replaceState`, a new hash) the action runs only if this script
+      // would have been let run guarded on the new address of the same origin too (`waivedAt`: the same switch, site
+      // entry or grant), and is then judged there; otherwise it is refused, because the new address may be a money,
+      // account or protected page the script would never have been let run on.
       if (typeof action.at !== 'string') throw new Error('the extension did not say which page the action is on');
-      check = action.at === pageURL || policy.off === true /* SCRIPT_GUARD_MOVED_TEST_POINT */ ? judgeGuardAction(policy, pageURL, action) : REFUSE('script-moved');
+      judgedOn = pageURL;
+      if (action.at !== pageURL && policy.off !== true) {
+        const part = movedPart(pageURL, action.at);
+        // A request is judged by its own address (a read as a goto to it, a send refused by its method), wherever the
+        // page now is on the same origin.
+        const own = action.kind === 'request';
+        // Same origin only (SCRIPT_GUARD_SAME_ORIGIN_TEST_POINT): on a new address the script goes on exactly when it
+        // would have been let run there too, and each action is then judged on that address.
+        const sameOrigin = part !== 'origin' /* SCRIPT_GUARD_SAME_ORIGIN_TEST_POINT */;
+        if (sameOrigin && !own && waived(action.at) /* SCRIPT_GUARD_MOVED_TEST_POINT */) judgedOn = action.at;
+        else if (!sameOrigin || !own) movedTo = part;
+      }
+      check = movedTo ? REFUSE('script-moved') : judgeGuardAction(policy, judgedOn, action);
     } catch (error) { check = { outcome: 'deny', reason: error instanceof Error ? error.message : 'guarded action out of shape' }; }
-    const scopeURL = action && 'target' in action ? actingURL(action.target.frameUrl, pageURL) : pageURL;
-    const decision = check.outcome === 'deny' || !action ? 'refuse' : decide(check, { action, pageURL, scopeURL });
+    const scopeURL = action && 'target' in action ? actingURL(action.target.frameUrl, judgedOn) : judgedOn;
+    const decision = check.outcome === 'deny' || !action ? 'refuse' : decide(check, { action, pageURL: judgedOn, scopeURL });
     if (decision === 'run') { answer = { seq: next.seq, run: true }; continue; }
-    const refusedAction = refusal(action, check, pageURL);
+    const refusedAction = refusal(action, check, judgedOn, movedTo);
     refused.push(refusedAction);
     // SCRIPT-GUARD invariant 5: every refusal is audited: what kind of action, how it was attempted, the gate's
     // reason and, for an address, that address without its query. Never a control's name, a value or the script.
