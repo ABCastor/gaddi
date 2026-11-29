@@ -16,7 +16,7 @@ enum KeyCommand {
 
 /// The window: a real, resizable window that remembers its size. It stays a non-activating panel so a request that
 /// arrives can show it without taking the user's focus (PendingApprovalVisibility, ReviewWindowFloat).
-final class GaddiWindow: NSPanel {
+class GaddiWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -28,7 +28,7 @@ final class GaddiWindow: NSPanel {
 /// The menu bar panel: Crossfeed's menu, as a borderless panel under the status item so SwiftUI's own buttons, fields
 /// and drags work in it. It takes the keyboard without activating Gaddi, and closes on Escape, Command-W, or a click
 /// anywhere else.
-final class MenuPanel: NSPanel {
+class MenuPanel: NSPanel {
     var onClose: () -> Void = {}
     /// True while a Touch ID sheet or an alert the panel asked for is up: losing the keyboard to it is not a click elsewhere.
     var keepOpen: () -> Bool = { false }
