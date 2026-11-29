@@ -49,7 +49,9 @@ assert.equal((controller.match(/statusItem.button\?\.action = /g) || []).length,
 assert.match(controller, /statusItem.button\?\.action = #selector\(togglePanel\)/);
 assert.doesNotMatch(body('private func render()', '@objc private func quit()'), /MenuPanel\(|NSMenu\(|togglePanel|makeKeyAndOrderFront/, 'polls update the existing panel');
 assert.doesNotMatch(body('@objc private func togglePanel()', '\n}\n'), /NSApp\.activate|openApprovals/, 'opening the panel does not activate Gaddi');
-const menuPanel = windows.slice(windows.indexOf('final class MenuPanel'), windows.indexOf('\n}\n', windows.indexOf('final class MenuPanel')));
+const panelStart = windows.search(/class MenuPanel\b/);
+assert.ok(panelStart >= 0, 'the menu bar panel class exists');
+const menuPanel = windows.slice(panelStart, windows.indexOf('\n}\n', panelStart));
 assert.match(menuPanel, /styleMask: \[\.borderless, \.nonactivatingPanel\]/, 'the menu bar panel never activates Gaddi');
 assert.match(menuPanel, /hidesOnDeactivate = false/);
 assert.match(pending, /visibility.shouldDismiss\(snapshot.approvals, connected: connected, busy: busy, hasError: errorText != nil\)/);

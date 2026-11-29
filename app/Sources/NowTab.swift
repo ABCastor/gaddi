@@ -215,7 +215,8 @@ struct NowTab: View {
     var body: some View {
         if wide {
             HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: Metrics.gap) { waiting }.frame(maxWidth: .infinity, alignment: .topLeading)
+                // Cards keep a reading measure (about 90 characters) however wide the window grows.
+                VStack(alignment: .leading, spacing: Metrics.gap) { waiting }.frame(maxWidth: 620, alignment: .topLeading)
                 VStack(alignment: .leading, spacing: Metrics.gap) {
                     standing
                     if state.snapshot.ownerNotices.isEmpty && state.snapshot.grants.isEmpty {
@@ -223,8 +224,9 @@ struct NowTab: View {
                         Words("No session grants. An agent can ask for one at the start of a chat.", size: 12, color: CF.quiet).padding(.horizontal, 4)
                     }
                 }
-                .frame(width: 300, alignment: .topLeading)
+                .frame(minWidth: 280, maxWidth: 420, alignment: .topLeading)
             }
+            .frame(maxWidth: .infinity, alignment: .top)
         } else {
             VStack(alignment: .leading, spacing: Metrics.gap) { waiting; standing }
         }

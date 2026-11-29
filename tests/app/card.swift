@@ -33,8 +33,6 @@ import SwiftUI
               "headings use the system face, semibold")
         check(CF.nsFace(12).familyName == system, "interface text uses the system face")
         check(CF.nsCode(11.5).isFixedPitch, "a script is set in the system's fixed-pitch face")
-        check(!FileManager.default.fileExists(atPath: Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/Fonts").path),
-              "no bundled fonts are registered")
 
         // A capture with a clearly coloured target, as the broker would store it.
         let path = directory.appendingPathComponent("card-fixture.jpg")

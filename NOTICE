@@ -11,9 +11,38 @@ Third-party material retains its own terms:
   Mozilla Public License 2.0. Its source, version and notices are retained in
   the file. A license copy is in docs/licenses/MPL-2.0.txt.
   Source: https://publicsuffix.org/list/public_suffix_list.dat
+- The approval app's design (app/Sources: its theme, tiles, tab strip, footer
+  rows and the tile reordering motion) is adapted from Crossfeed's menu bar
+  app, by the same author under the Apache License, Version 2.0.
+- Crossfeed's menu, and so the app's tab strip and tile layout, are adapted
+  from CodexBar v0.67.0 (https://github.com/steipete/CodexBar), MIT License:
+
+    Copyright (c) 2026 Peter Steinberger
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the
+    "Software"), to deal in the Software without restriction, including
+    without limitation the rights to use, copy, modify, merge, publish,
+    distribute, sublicense, and/or sell copies of the Software, and to permit
+    persons to whom the Software is furnished to do so, subject to the
+    following conditions:
+
+    The above copyright notice and this permission notice shall be included
+    in all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+    OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+    MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
+    NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+    DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+    OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+    USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 - The Commissioner, Literata and Martian Mono fonts in app/Fonts, and
   Literata in docs/fonts, are distributed under SIL Open Font License 1.1.
-  Copyright notices and license copies remain in those directories.
+  Copyright notices and license copies remain in those directories. The
+  approval app no longer bundles the fonts in app/Fonts; it uses the system
+  face.
 - npm dependencies installed from package-lock.json retain their package
   licenses and notices. They are not relicensed by Gaddi's root LICENSE.
   The Model Context Protocol SDK is MIT licensed.

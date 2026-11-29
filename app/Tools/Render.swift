@@ -14,20 +14,6 @@ import SwiftUI
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let fixtures = try Fixtures(scratch: out.appendingPathComponent(".fixtures", isDirectory: true))
         var written: [String] = []
-        if ProcessInfo.processInfo.environment["GADDI_RENDER_DEBUG"] != nil {
-            MainActor.assumeIsolated {
-                let state = fixtures.unsaved(tab: .sites)
-                func width<V: View>(_ name: String, _ view: V) { print(name, NSHostingView(rootView: view).fittingSize) }
-                width("sites", SitesTab(state: state))
-                width("zone", ZoneTile(site: "https://qa.example.test", saved: false, state: state))
-                width("site", SiteTile(allowance: SiteAllowance.all(state)[0], state: state))
-                width("field", SiteField(placeholder: "Add a test zone, such as staging.example.com", button: "Add") { _ in })
-                width("savebar", SaveBar(state: state))
-                width("flow", FlowLayout(spacing: 4, rowSpacing: 4) { Text("a"); Text("b") })
-                width("title", SectionTitle(text: "Sites", trailing: "13 sites"))
-            }
-            return
-        }
         func shot(_ name: String, _ state: GaddiState, surface: Surface, width: CGFloat? = nil, dark: Bool,
                   prepare: ((GaddiState) -> Void)? = nil) throws {
             let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
