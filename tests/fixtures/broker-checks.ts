@@ -3362,6 +3362,23 @@ async function scriptGuard(c: Client, b: Bridge) {
   assert.ok(!text.includes('Pay now') && !text.includes('PRIVATE_') && !text.includes('querySelector'), 'ASSERT_GUARD_AUDITED: nothing of the page or the script');
   assert.equal(lines.filter(line => line.method === 'eval').at(-1)?.reason, 'script-guard', 'ASSERT_GUARD_AUDITED: the call says it ran guarded');
   pass('ASSERT_GUARD_AUDITED');
+  // SCRIPT-GUARD-ASK: the refusal says how to ask the user, and the same script asked again is held for its card
+  // instead of run guarded; another script still runs guarded.
+  if (mode !== 'ungated') {
+    assert.match(refused.error!.message, /call browser_eval again with the same script and write:true/, 'ASSERT_GUARD_ASKS_AGAIN: the refusal names the way to the card');
+    const sentBefore = evals().length;
+    b.control.guardActions = [];
+    const again = await c.call('eval', { tab: 7, expression: "document.querySelector('#pay').click(); location.href = '/checkout/cart'", write: true });
+    assert.equal(again.error?.code, 'held', `ASSERT_GUARD_ASKS_AGAIN ${JSON.stringify(again)}`);
+    assert.equal(evals().length, sentBefore, 'ASSERT_GUARD_ASKS_AGAIN: nothing reached the page');
+    const card = (await result(c, 'approvals.list')).pending as { detail?: string; choices?: unknown }[];
+    assert.equal(card.length, 1, 'ASSERT_GUARD_ASKS_AGAIN: one card');
+    b.control.guardActions = [{ kind: 'click', via: 'click', target: target({ name: 'Next' }) }];
+    const other = await c.call('eval', { tab: 7, expression: "document.querySelector('#next').click() // other", write: true });
+    assert.equal(other.error, undefined, `ASSERT_GUARD_ASKS_AGAIN: another script still runs guarded ${JSON.stringify(other.error)}`);
+    assert.equal(typeof (evals().at(-1)?.params as { guard?: { id?: unknown } } | undefined)?.guard?.id, 'string', 'ASSERT_GUARD_ASKS_AGAIN: guarded');
+  }
+  pass('ASSERT_GUARD_ASKS_AGAIN');
   // Invariant 4: the eval deny patterns win in every mode: a matching script is refused and never sent.
   const before = evals().length;
   const patterned = await c.call('eval', { tab: 7, expression: "document.querySelector('[type=password]').value = 'x'", write: true });

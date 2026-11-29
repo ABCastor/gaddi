@@ -10,3 +10,4 @@ app/build/
 tests/.state-bridge/
 tests/.state-mcp/
 bench/results/
+tests/.state*/

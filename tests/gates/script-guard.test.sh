@@ -29,7 +29,7 @@ mutate() { # <name> <file> <exact text> <replacement> <check that must go red> <
 mutate unguarded daemon/daemon.ts "onWaive = () => { guarded = true; meta.reason = 'script-guard'; };" "onWaive = () => { meta.reason = 'script-guard'; };" \
   ASSERT_GUARD_RUNS_WITHOUT_CARD -
 # Invariant 1: without the user's setting a writing script keeps its card.
-mutate needs-setting daemon/daemon.ts "  if (decision?.allow) {" "  if (decision?.allow || meta.holdKind === 'script') {" \
+mutate needs-setting daemon/daemon.ts "  if (decision?.allow) {" "  if (decision?.allow || decision && meta.holdKind === 'script') {" \
   ASSERT_GUARD_NEEDS_SETTING ASSERT_GUARD_DIFFERENTIAL
 # Invariant 2: a call that carries the user's approval is never guarded.
 mutate approval daemon/daemon.ts "      args.write = true; detail = args.expression;" "      args.write = true; detail = args.expression; guarded = params.approval !== undefined;" \
@@ -37,6 +37,8 @@ mutate approval daemon/daemon.ts "      args.write = true; detail = args.express
 # Invariant 4: the eval deny patterns win: a denied script is refused before any setting is asked.
 mutate deny-pattern daemon/daemon.ts "  if (check.outcome === 'deny') throw new GateError('denied', \`denied: \${check.reason} (no approval path)\`);" \
   "" ASSERT_GUARD_DENY_PATTERNS ASSERT_GUARD_AUDITED
+# SCRIPT-GUARD-ASK: a script the guard refused part of is held for its card when asked again.
+mutate ask-again daemon/daemon.ts "(guardRefusedScripts.get(guardAskKey) ?? 0) > Date.now() /* SCRIPT_GUARD_ASK_TEST_POINT */" "false" ASSERT_GUARD_ASKS_AGAIN ASSERT_GUARD_AUDITED
 # Invariant 5: every refusal is audited.
 mutate audit daemon/script-guard.ts "audit(audited); /* SCRIPT_GUARD_AUDIT_TEST_POINT */" "void audited;" ASSERT_GUARD_AUDITED ASSERT_GUARD_REFUSES
 # No setting lowers a deny.

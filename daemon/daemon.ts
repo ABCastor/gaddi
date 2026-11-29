@@ -277,6 +277,13 @@ function transactionFact(value: unknown, required: boolean) {
 }
 // Invariant: grants exist only in this process. Nothing is loaded at startup, so a restart ends every one.
 const grants = createGrants({ minuteMs: GRANT_MINUTE_MS, emit, audit, log });
+// SCRIPT-GUARD-ASK. Invariant: a script the guard refused part of is never run guarded again while this holds; the same
+// caller asking for the same script on the same tab gets the user's card for that exact script, as with scripts on Ask.
+// It only adds asks. Kept in this process (a restart forgets it, and the script runs guarded and is refused again).
+const GUARD_ASK_MS = 10 * 60_000;
+const guardRefusedScripts = new Map<string, number>();
+const guardScriptKey = (meta: CallMeta, tab: number, expression: string) =>
+  crypto.createHash('sha256').update(JSON.stringify([meta.caller, meta.chat ?? null, tab, expression])).digest('hex');
 
 async function gate({ kind, meta, detail, action, check, approval, capture, targetSelector, remoteScope, kindFacts, onWaive }: { kind: string; meta: CallMeta; detail: string; action: ApprovalAction; check: PolicyCheck; approval: unknown; capture?: () => Promise<unknown>; targetSelector?: string;
   // The page and the raw name and destination the grant scan reads, kept beside the hold for remote approval.
@@ -643,6 +650,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
   // KIND-TABLE: what this action's kinds are judged from, set by each branch that can hold; and, for a writing script, how
   // a waiver reaches the script guard (KIND-SCRIPT-SEAM).
   let kindFacts: KindFacts | undefined, onWaive: (() => void) | undefined;
+  let guardAskKey: string | undefined;
   // Names judged together on the document that acts and on the tab around it; neither's rules can be escaped.
   const judgeNames = (names: string[], control: { choice?: boolean; commit?: boolean }, scopeURL: string) => {
     const own = checkNames(policy, hostOf(scopeURL), names, control);
@@ -851,7 +859,10 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
       if (check.outcome === 'hold' && args.expression.length > EVAL_WRITE_LIMIT)
         throw new Error(`a script to approve must be at most ${EVAL_WRITE_LIMIT} characters, so the card can show all of it`);
       args.write = true; detail = args.expression;
-      kindFacts = { acting: pageURL, urls: [pageURL] };
+      guardAskKey = guardScriptKey(meta, resolvedTab, args.expression);
+      // SCRIPT-GUARD-ASK: with no facts no switch, site entry or grant applies (KIND-TABLE), so this call is held for its card.
+      const askUser = (guardRefusedScripts.get(guardAskKey) ?? 0) > Date.now() /* SCRIPT_GUARD_ASK_TEST_POINT */;
+      if (!askUser) kindFacts = { acting: pageURL, urls: [pageURL] };
       // KIND-SCRIPT-SEAM. Invariant: a writing script runs without a card only under the script guard (SCRIPT-GUARD).
       // The gate calls this at the one place a switch, a site entry or a grant waives the hold. It is never called for
       // a deny (the gate refuses first), for a call that carries the user's approval (the card's script runs as
@@ -997,8 +1008,17 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
         sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
     } finally { await request('downloadEnd',captureArgs).catch(()=>{}); }
   }
+  // SCRIPT-GUARD-ASK: a script that reaches the page unguarded is the card's (or the gates are off): nothing left to ask.
+  if (guardAskKey && !guarded) guardRefusedScripts.delete(guardAskKey);
   const rawResult = guarded ? await runGuardedScript({ request, args, policy, pageURL,
     audit: refused => audit({ ts: new Date().toISOString(), caller: meta.caller, method: 'eval.guard', tab: meta.tab, url: cleanURL(pageURL), outcome: 'deny', refused }) })
+    .catch((error: unknown) => {
+      if (!(error instanceof GateError) || !error.message.startsWith('SCRIPT_GUARD: ') || !guardAskKey) throw error;
+      const now = Date.now();
+      for (const [key, until] of guardRefusedScripts) if (until <= now) guardRefusedScripts.delete(key);
+      guardRefusedScripts.set(guardAskKey, now + GUARD_ASK_MS);
+      throw new GateError('denied', `${error.message} To ask the user for this exact script instead, call browser_eval again with the same script and write:true: it is then held for the user's card.`);
+    })
     : await request(method === 'look' ? 'read' : method, args);
   const result = isRecord(rawResult) ? rawResult : undefined;
   if (typeof result?.url === 'string') { pageURL = result.url; meta.url = pageURL; }
