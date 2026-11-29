@@ -20,7 +20,7 @@ import { createProofVerifier } from '../../daemon/proof.ts';
 import { createApprovals } from '../../daemon/approvals.ts';
 import { loadPolicy } from '../../daemon/policy.ts';
 import type { PolicyCheck } from '../../daemon/policy.ts';
-import { judgeGuardAction, runGuardedScript } from '../../daemon/script-guard.ts';
+import { guardAction, judgeGuardAction, runGuardedScript } from '../../daemon/script-guard.ts';
 import type { GuardAction, GuardTarget } from '../../daemon/script-guard.ts';
 import { Client as MCPClient } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -3394,6 +3394,45 @@ async function scriptGuard(c: Client, b: Bridge) {
     decide: () => 'run', audit: () => {} }).then(() => 'ran', (error: Error) => error.message);
   if (mode !== 'ungated') assert.match(floor, /denied: verb:send on mail\.google\.com.*No tool may do this/, 'ASSERT_GUARD_DENY_FLOOR');
   pass('ASSERT_GUARD_DECIDE_SEAM_AND_DENY_FLOOR');
+
+  // Invariants 6 to 8: a guarded script only reads from the network, never opens a window, never reaches a deny-rule
+  // host; a select's change is judged as browser_select. Judged on an unheld page with unheld addresses.
+  const page = 'https://unseen.example/inbox', judge = (action: unknown) => {
+    try { return judgeGuardAction(policy, page, guardAction(action)); } catch (error) { return { outcome: 'deny', reason: (error as Error).message } as PolicyCheck; }
+  };
+  const reads = [['GET', 'fetch'], ['HEAD', 'fetch'], ['get', 'xhr']].map(([method, via]) => judge({ kind: 'request', via, url: 'https://unseen.example/api/messages', method }));
+  const sends = [['POST', 'fetch'], ['DELETE', 'fetch'], ['PUT', 'xhr'], ['PATCH', 'network'], ['GET', 'beacon'], ['WEBSOCKET', 'websocket']]
+    .map(([method, via]) => judge({ kind: 'request', via, url: via === 'websocket' ? 'wss://unseen.example/live' : 'https://unseen.example/api/messages', method }));
+  const unnamed = judge({ kind: 'request', via: 'xhr', url: 'https://unseen.example/api/orders' });
+  if (mode !== 'ungated') {
+    assert.deepEqual({ reads: reads.map(check => check.outcome), sends, unnamed: unnamed.outcome }, { reads: ['allow', 'allow', 'allow'], sends: ['POST', 'DELETE', 'PUT', 'PATCH', 'POST', 'WEBSOCKET']
+      .map(method => ({ outcome: 'deny', reason: `request-method:${method}` })), unnamed: 'deny' }, 'ASSERT_GUARD_READS_ONLY');
+  }
+  pass('ASSERT_GUARD_READS_ONLY');
+  const mail = [judge({ kind: 'request', via: 'fetch', url: 'https://mail.google.com/mail/u/0/', method: 'GET' }),
+    judge({ kind: 'navigate', via: 'location', url: 'https://mail.google.com/mail/u/0/#inbox' })];
+  if (mode !== 'ungated') assert.deepEqual(mail, [0, 1].map(() => ({ outcome: 'deny', reason: 'deny-host:mail.google.com' })), 'ASSERT_GUARD_DENY_HOST');
+  pass('ASSERT_GUARD_DENY_HOST');
+  const popups = [judge({ kind: 'navigate', via: 'open', url: 'https://unseen.example/product/42' }), judge({ kind: 'navigate', via: 'location', url: 'https://unseen.example/product/42' })];
+  if (mode !== 'ungated') assert.deepEqual(popups.map(check => check.outcome === 'allow' ? 'allow' : check.reason), ['script-popup', 'allow'], 'ASSERT_GUARD_POPUP');
+  pass('ASSERT_GUARD_POPUP');
+  const selects = [judge({ kind: 'select', via: 'dispatchEvent:change', target: target({ name: 'Plan', tag: 'select', role: 'combobox', chosen: ['Delete all my files'] }) }),
+    judge({ kind: 'select', via: 'dispatchEvent:change', target: target({ name: 'Plan', tag: 'select', role: 'combobox', chosen: ['Keep my files'] }) })];
+  if (mode !== 'ungated') assert.deepEqual(selects.map(check => check.outcome === 'allow' ? 'allow' : check.reason), ['verb:delete', 'allow'], 'ASSERT_GUARD_SELECT');
+  pass('ASSERT_GUARD_SELECT');
+  // These refusals are denies, a floor: a decide that would run every hold still refuses them, and the agent reads why.
+  const floorRun = fake([{ kind: 'request', via: 'fetch', url: 'https://unseen.example/api/messages', method: 'POST' },
+    { kind: 'navigate', via: 'open', url: 'https://unseen.example/product/42' }, { kind: 'request', via: 'fetch', url: 'https://mail.google.com/x', method: 'GET' },
+    { kind: 'click', via: 'click', target: target({ name: 'Delete' }) }]);
+  const floorSaid = await runGuardedScript({ request: floorRun.request as never, args: { tab: 7, expression: '1' }, policy, pageURL: page,
+    decide: () => 'run', audit: () => {} }).then(() => 'ran', (error: Error) => error.message);
+  if (mode !== 'ungated') {
+    assert.deepEqual((floorRun.given as { run: boolean }[]).map(answer => answer.run), [false, false, false, true], `ASSERT_GUARD_FLOOR ${floorSaid}`);
+    assert.match(floorSaid, /POST request to https:\/\/unseen\.example\/api\/messages \(denied: request-method:POST\); nothing was done\. A script run without the user's card may only read/, 'ASSERT_GUARD_FLOOR');
+    assert.match(floorSaid, /window\.open of .*denied: script-popup.*use browser_open/, 'ASSERT_GUARD_FLOOR');
+    assert.match(floorSaid, /deny-host:mail\.google\.com.*never reaches a site the user's rules protect/, 'ASSERT_GUARD_FLOOR');
+  }
+  pass('ASSERT_GUARD_FLOOR');
 
   // The differential. Each entry is the facts the extension reports; the broker's own branch judges them through the
   // fake page, the guard judges them directly, and the outcomes and reasons must be the same.

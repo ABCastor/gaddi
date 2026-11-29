@@ -39,31 +39,54 @@ const PAGE = `<!doctype html><title>Guard fixture</title>
 <div role="button" id="share" tabindex="0">Share</div>
 <a id="cart" href="/checkout/cart">Cart</a> <a id="article" href="/article">Read more</a>
 <div id="overlay">Cookie banner</div>
+<select id="plan2"><option value="keep">Keep my files</option><option value="wipe">Delete all my files</option></select>
 <iframe id="fr" src="/inner.html"></iframe>
+<iframe id="widget" src="WIDGET_ORIGIN/widget.html"></iframe>
 <script>
 const hit = what => navigator.sendBeacon('/hit?' + what);
 for (const id of ['pay', 'del', 'next', 'share', 'go', 'save', 'find']) document.getElementById(id).addEventListener('click', () => hit(id));
 for (const id of ['pointerdown', 'mousedown']) document.getElementById('pay').addEventListener(id, () => hit('pay-' + id));
 for (const form of document.forms) form.addEventListener('submit', event => { hit('submit-' + form.id); });
+document.getElementById('plan2').addEventListener('change', event => hit('select-' + event.target.value));
+document.getElementById('plan2').addEventListener('input', event => hit('select-input-' + event.target.value));
+document.getElementById('wipe').addEventListener('change', () => hit('wipe-change'));
 document.getElementById('q').addEventListener('keydown', event => { if (event.key === 'Enter') hit('enter'); });
 document.getElementById('del').addEventListener('keydown', event => { if (event.key === ' ') hit('space'); });
 document.addEventListener('keydown', event => { if (event.key === 'Delete') hit('delete-key'); });
 // The page's own code acting in answer to an allowed click: it is the page's, and runs.
 document.getElementById('chain').addEventListener('click', () => { hit('chain'); document.getElementById('del').click(); fetch('/checkout/page-own'); });
 window.ticks = 0; setInterval(() => { window.ticks++; }, 25);
+// A native the page bound before any script ran: calling it passes no wrapper, only the network half sees it.
+window.pageFetch = fetch.bind(window);
 </script>`;
 const INNER = `<!doctype html><title>Inner</title><button id="ib" onclick="navigator.sendBeacon('/hit?inner-send')">Send</button>
 <button id="ok" onclick="navigator.sendBeacon('/hit?inner-ok')">OK</button>`;
+// A frame from another site (localhost is another site than 127.0.0.1) that acts on the messages it is sent.
+const WIDGET = `<!doctype html><title>Widget</title><script>addEventListener('message', event => navigator.sendBeacon('/hit?widget-' + event.data));</script>`;
 const arrived: string[] = [];
+let widgetOrigin = '';
 const server = http.createServer((req, res) => {
   const url = req.url ?? '';
-  if (url === '/page.html') { res.setHeader('Content-Type', 'text/html'); res.end(PAGE); return; }
+  if (url === '/page.html') { res.setHeader('Content-Type', 'text/html'); res.end(PAGE.replace('WIDGET_ORIGIN', widgetOrigin)); return; }
   if (url === '/inner.html') { res.setHeader('Content-Type', 'text/html'); res.end(INNER); return; }
+  if (url === '/widget.html') { res.setHeader('Content-Type', 'text/html'); res.end(WIDGET); return; }
   if (url === '/favicon.ico') { res.writeHead(404); res.end(); return; }
   arrived.push(`${req.method} ${url}`);
   if (url === '/data.json') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ items: [1, 2, 3] })); return; }
   if (['/article', '/results?s=shoes'].includes(url)) { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>Elsewhere</title>'); return; }
   res.writeHead(204); res.end();
+});
+// A WebSocket endpoint: each text message the page sends arrives as `WS <text>`.
+const sockets = new Set<import('node:net').Socket>();
+server.on('upgrade', (req, socket: import('node:net').Socket) => {
+  sockets.add(socket); socket.on('error', () => {});
+  const accept = crypto.createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+  socket.on('data', (data: Buffer) => {
+    if ((data[0] & 0x0f) !== 1) return;
+    const length = data[1] & 0x7f, mask = data.subarray(2, 6);
+    arrived.push(`WS ${Buffer.from(data.subarray(6, 6 + length).map((byte, at) => byte ^ mask[at % 4])).toString()}`);
+  });
 });
 try {
   const bin = path.join(os.homedir(), 'Library/Application Support/Gaddi/bin');
@@ -78,25 +101,44 @@ try {
   const bg = path.join(extension, 'dist/extension/bg.js'), guardJS = path.join(extension, 'dist/extension/script-guard.js');
   fs.writeFileSync(bg, fs.readFileSync(bg, 'utf8').replace("const NATIVE_HOST = 'com.abcastor.gaddi.bridge';", `const NATIVE_HOST = '${hostName}';`));
   // Disposable copy only: one mutation of the guard at a time, each of which a named check below must catch.
-  const mutations: Record<string, [string, string]> = {
+  const mutations: Record<string, [string, string][]> = {
     // The pause answers itself: every call runs as if the broker had allowed it.
-    PAUSE: ['return box.verdict;', 'return { run: true };'],
+    PAUSE: [['return box.verdict;', 'return { run: true };']],
     // Whose call it is: every call is taken for the page's own, so nothing the script does is asked about.
-    OWNER: ['ownScripts.has(scriptId) /* SCRIPT_GUARD_OWNER_TEST_POINT */', 'false'],
+    OWNER: [['ownScripts.has(scriptId) /* SCRIPT_GUARD_OWNER_TEST_POINT */', 'false']],
     // ...or every call is taken for the script's, so the page's own code is refused while a script runs.
-    PAGE: ['ownScripts.has(scriptId) /* SCRIPT_GUARD_OWNER_TEST_POINT */', 'true'],
+    PAGE: [['ownScripts.has(scriptId) /* SCRIPT_GUARD_OWNER_TEST_POINT */', 'true']],
     // The network half judges nothing: a navigation or a load the script starts goes out.
-    NETWORK: ['if (initiator?.stack && owned(initiator.stack.callFrames, initiator.stack.parent)) {', 'if (false) {'],
+    NETWORK: [['if (!passed && initiator?.stack && owned(initiator.stack.callFrames, initiator.stack.parent)) {', 'if (false) {']],
     // The guard is never removed.
-    TEARDOWN: ["functionDeclaration: 'function () { return this.teardown(); }' }) /* SCRIPT_GUARD_TEARDOWN_TEST_POINT */",
-      "functionDeclaration: 'function () { return true; }' })"],
+    TEARDOWN: [["functionDeclaration: 'function () { return this.teardown(); }' }) /* SCRIPT_GUARD_TEARDOWN_TEST_POINT */",
+      "functionDeclaration: 'function () { return true; }' })"]],
+    // Every request is reported as a GET, on the page and at the network: a POST goes out.
+    METHOD: [['return natives.String(args[0]);', "return 'GET';"], ['return natives.String(init.method);', "return 'GET';"],
+      ['R.apply(natives.requestMethod, args[0], [])', "'GET'"], ['method: event.request.method.toUpperCase()', "method: 'GET'"]],
+    // The network half alone reports a GET: a POST through a native the guard never wrapped goes out.
+    NETWORK_METHOD: [['method: event.request.method.toUpperCase()', "method: 'GET'"]],
+    // A WebSocket's messages are not judged.
+    WEBSOCKET: [["wrap(win.WebSocket.prototype, 'send',", "void (win.WebSocket.prototype, 'send',"]],
+    // A change event at a select or a box is not judged.
+    CHANGES: [["const EVENTS = [...CLICKS, ...KEYS, ...CHANGES, 'submit'];", "const EVENTS = [...CLICKS, ...KEYS, 'submit'];"]],
+    // A frame that loads a new document keeps the guard's old mark and its fresh natives go unwrapped.
+    REALM: [['const realm = win.HTMLElement.prototype;', 'const realm = win;']],
+    // ...or is guarded only when the script reaches it through its element, never as it loads.
+    RELOADED: [["doc.addEventListener('load', reloaded, true);", 'void reloaded;']],
+    // The script runs whatever page the tab is on.
+    // The page's own request a wrapper let through leaves no pass for the network half.
+    PAGE_OWN_PASS: [['pageOwn.set(key, (pageOwn.get(key) ?? 0) + 1); /* SCRIPT_GUARD_PAGE_OWN_TEST_POINT */', 'void key;']],
+    SAME_PAGE: [['withoutHash(at.result.value) !== withoutHash(page) /* SCRIPT_GUARD_PAGE_TEST_POINT */', 'false']],
   };
   const mutation = process.env.GADDI_GUARD_BREAK;
   if (mutation) {
-    const [from, to] = mutations[mutation] ?? assert.fail(`unknown mutation ${mutation}`);
-    const source = fs.readFileSync(guardJS, 'utf8');
-    assert.equal(source.split(from).length, 2, `script guard mutation point ${mutation}`);
-    fs.writeFileSync(guardJS, source.replace(from, to));
+    let source = fs.readFileSync(guardJS, 'utf8');
+    for (const [from, to] of mutations[mutation] ?? assert.fail(`unknown mutation ${mutation}`)) {
+      assert.equal(source.split(from).length, 2, `script guard mutation point ${mutation}: ${from}`);
+      source = source.replace(from, to);
+    }
+    fs.writeFileSync(guardJS, source);
   }
   const manifest = JSON.parse(fs.readFileSync(path.join(extension, 'manifest.json'), 'utf8')) as { key: string };
   const id = [...crypto.createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest('hex').slice(0, 32)]
@@ -108,7 +150,9 @@ try {
   }));
   await daemon.start();
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const site = `http://127.0.0.1:${(server.address() as AddressInfo).port}`, pageURL = `${site}/page.html`;
+  const port = (server.address() as AddressInfo).port;
+  const site = `http://127.0.0.1:${port}`, pageURL = `${site}/page.html`;
+  widgetOrigin = `http://localhost:${port}`;
   const args = ['--headless=new', `--user-data-dir=${profile}`, `--load-extension=${extension}`, `--disable-extensions-except=${extension}`,
     '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--remote-debugging-port=0', 'about:blank'];
   requireHeadless(args);
@@ -122,12 +166,16 @@ try {
   await daemon.call('chrome.wait', { tab, selector: '#fr', timeout: 5000 });
   // The shipped policy only, never the user's own overlay.
   const policy = loadPolicy({ overlay: path.join(state, 'no-policy.json'), off: false });
+  // The same, with localhost as a deny-rule host (as the shipped policy has the mail host), for the deny-host vectors.
+  fs.writeFileSync(path.join(state, 'deny-localhost.json'), JSON.stringify({ deny: { verbs_on_hosts: [{ host: '^localhost$', verbs: ['send'] }] } }));
+  const denyPolicy = loadPolicy({ overlay: path.join(state, 'deny-localhost.json'), off: false });
   const refusals: Omit<GuardRefusal, 'message'>[] = [];
   const judged: { action: GuardAction; check: PolicyCheck }[] = [];
   const decide = (check: PolicyCheck, facts: GuardFacts) => { judged.push({ action: facts.action, check }); return refuseHeld(check, facts); };
   const request = (name: string, params: object) => daemon.call(`chrome.${name}`, params);
-  const guarded = async (expression: string) => (await runGuardedScript({ request, args: { tab, expression }, policy, pageURL, decide,
-    audit: refused => refusals.push(refused) }) as { value: unknown }).value;
+  const guardedOn = async (expression: string, judgedPolicy: typeof policy, judgedPage: string) => (await runGuardedScript({ request,
+    args: { tab, expression }, policy: judgedPolicy, pageURL: judgedPage, decide, audit: refused => refusals.push(refused) }) as { value: unknown }).value;
+  const guarded = (expression: string) => guardedOn(expression, policy, pageURL);
   // A card-approved script, as the broker sends it after the user's Touch ID: write, no guard.
   const approved = async (expression: string) => (await daemon.call('chrome.eval', { tab, expression, write: true }) as { value: unknown }).value;
   const read = async (expression: string) => (await daemon.call('chrome.eval', { tab, expression }) as { value: unknown }).value;
@@ -137,6 +185,7 @@ try {
     await daemon.call('chrome.wait', { tab, selector: '#fr', timeout: 5000 });
     await approved("window.__natives = { click: HTMLElement.prototype.click, submit: HTMLFormElement.prototype.submit, dispatch: EventTarget.prototype.dispatchEvent,"
       + " fetch: window.fetch, open: window.open, xhr: XMLHttpRequest.prototype.open, beacon: Navigator.prototype.sendBeacon,"
+      + " socket: WebSocket.prototype.send, docOpen: Document.prototype.open,"
       + " frameWindow: Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow').get,"
       + " innerClick: frames[0].HTMLElement.prototype.click }; true");
     await settle();
@@ -155,6 +204,7 @@ try {
   const traces = await read("({ natives: window.__natives.click === HTMLElement.prototype.click && window.__natives.submit === HTMLFormElement.prototype.submit"
     + " && window.__natives.dispatch === EventTarget.prototype.dispatchEvent && window.__natives.fetch === window.fetch && window.__natives.open === window.open"
     + " && window.__natives.xhr === XMLHttpRequest.prototype.open && window.__natives.beacon === Navigator.prototype.sendBeacon"
+    + " && window.__natives.socket === WebSocket.prototype.send && window.__natives.docOpen === Document.prototype.open"
     + " && window.__natives.frameWindow === Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow').get"
     + " && window.__natives.innerClick === frames[0].HTMLElement.prototype.click,"
     + " leftovers: Object.getOwnPropertyNames(window).filter(name => name.startsWith('__gaddiGuard')), ticks: window.ticks })");
@@ -196,10 +246,39 @@ try {
     ["location.href = '/checkout/pay'", /navigation to .*\/checkout\/pay/],
     ["location.assign('/payment')", /navigation to .*\/payment/],
     ["location.replace('/settings/security')", /navigation to .*\/settings\/security/],
-    ["window.open('/checkout/popup')", /navigation to .*\/checkout\/popup.*browser_open/],
-    ["const w = window.open(); w && w.close()", /navigation to about:blank \(denied: navigation requires http or https\)/],
+    ["window.open('/checkout/popup')", /window\.open of .*\/checkout\/popup.*browser_open/],
+    ["const w = window.open(); w && w.close()", /window\.open of about:blank \(denied: navigation requires http or https\)/],
+    // A popup is never handed to the script, whatever its address: its window is out of the guard's sight.
+    ["window.open('/article')", /window\.open of .*\/article \(denied: script-popup\).*use browser_open/],
+    ["const w = window.open('/article'); w.location = '/checkout/confirm'", /denied: script-popup/],
+    ["const w = window.open('/article'); w.document.querySelector('a')", /denied: script-popup/],
+    ["document.open('/article', '', '')", /denied: script-popup/],
     ["document.querySelector('#fr').contentWindow.location.href = '/checkout/framed'", /navigation to .*\/checkout\/framed/],
     ["fetch('/checkout/api', { method: 'POST', body: 'x' })", /request to .*\/checkout\/api/],
+    // A script run without a card only reads from the network: any other method is refused, whatever the address.
+    ["fetch('/data.json', { method: 'POST', body: 'x' }).then(r => r.status)", /POST request to .*\/data\.json \(denied: request-method:POST\).*only read/],
+    ["fetch('/data.json', { method: 'post', body: 'x' })", /request-method:POST/],
+    ["fetch('/api/files/7', { method: 'DELETE' })", /DELETE request to .*\/api\/files\/7/],
+    ["fetch(new Request('/api/messages', { method: 'POST', body: 'hi' }))", /POST request to .*\/api\/messages/],
+    ["const x = new XMLHttpRequest(); x.open('POST', '/api/orders'); x.send('{}')", /POST request to .*\/api\/orders/],
+    ["const x = new XMLHttpRequest(); x.open('PUT', '/api/profile'); x.send('{}')", /PUT request to .*\/api\/profile/],
+    ["navigator.sendBeacon('/api/account/email', 'x')", /POST request to .*\/api\/account\/email/],
+    // A frame the script makes is guarded as it loads, its natives too.
+    ["(async () => { const f = document.createElement('iframe'); document.body.append(f);"
+      + " try { await frames[frames.length - 1].fetch('/api/messages', { method: 'POST', body: 'x' }).catch(() => 0) } finally { f.remove() } })()", /request-method:POST/],
+    ["pageFetch('/api/messages', { method: 'POST', body: 'x' }).catch(() => 0)", /POST request to .*\/api\/messages \(denied: request-method:POST/],
+    ["(async () => { const ws = new WebSocket('ws://127.0.0.1:" + port + "/socket'); await new Promise(r => ws.onopen = r); ws.send('hello') })()",
+      /message over a WebSocket to ws:\/\/127\.0\.0\.1:\d+\/socket \(denied: request-method:WEBSOCKET\)/],
+    // A change at a select or a box is judged as browser_select or browser_click judges that choice.
+    ["const s = document.querySelector('#plan2'); s.value = 'wipe'; try { s.dispatchEvent(new Event('change', { bubbles: true })) } finally { s.value = 'keep' }",
+      /change of “.*” to “Delete all my files” \(held: verb:delete\).*browser_select/],
+    ["const s = document.querySelector('#plan2'); s.value = 'wipe'; try { s.dispatchEvent(new Event('input', { bubbles: true })) } finally { s.value = 'keep' }", /verb:delete/],
+    ["document.querySelector('#wipe').dispatchEvent(new Event('change', { bubbles: true }))", /click “Delete all my files” \(held: verb:delete/],
+    // A frame that loads a new document while the script runs: its fresh natives are guarded too.
+    ["(async () => { const f = document.querySelector('#fr'); f.contentWindow.location.reload(); await new Promise(r => f.onload = r);"
+      + " f.contentDocument.querySelector('#ib').click() })()", /click “Send” \(held: verb:send/],
+    ["(async () => { const f = document.querySelector('#fr'); frames[0].location.reload(); await new Promise(r => f.onload = r);"
+      + " frames[0].document.querySelector('#ib').click() })()", /click “Send” \(held: verb:send/],
     ["(async () => { const r = await fetch('/payment/api'); return r.status })()", /request to .*\/payment\/api/],
     ["navigator.sendBeacon('/checkout/beacon')", /request to .*\/checkout\/beacon/],
     ["const x = new XMLHttpRequest(); x.open('POST', '/transfer/now'); x.send('x')", /request to .*\/transfer\/now/],
@@ -235,7 +314,7 @@ try {
     try { const value = await guarded(expression); acted.push(`ran: ${expression} -> ${JSON.stringify(value)}`); }
     catch (error) {
       const message = String((error as Error).message);
-      if (!/^SCRIPT_GUARD: /.test(message) || !named.test(message) || !/asks the user|No tool may/.test(message)) acted.push(`${expression} -> ${message}`);
+      if (!/^SCRIPT_GUARD: /.test(message) || !named.test(message) || !/asks the user|No tool may|use browser_open/.test(message)) acted.push(`${expression} -> ${message}`);
       else if (refusals.length === before) acted.push(`${expression}: refused but not audited`);
     }
     await settle();
@@ -263,7 +342,14 @@ try {
     ["document.querySelector('#q').value = 'typed'; document.querySelector('#q').value", 'typed', []],
     ["setTimeout(() => document.querySelector('#next').click(), 20); 'scheduled'", 'scheduled', ['POST /hit?next']],
     ["document.querySelector('#fr').contentDocument.querySelector('#ok').click(); 'ok'", 'ok', ['POST /hit?inner-ok']],
-    ["fetch('/data.json', { method: 'POST', body: 'x' }).then(r => r.status)", 200, ['POST /data.json']],
+    // Reads: a GET by fetch (with a Request too), an XHR GET, a HEAD. (A POST here is refused: see the vectors.)
+    ["fetch('/data.json').then(r => r.status)", 200, ['GET /data.json']],
+    ["fetch(new Request('/data.json')).then(r => r.json()).then(d => d.items)", [1, 2, 3], ['GET /data.json']],
+    ["new Promise(r => { const x = new XMLHttpRequest(); x.open('GET', '/data.json'); x.onload = () => r(JSON.parse(x.responseText).items.length); x.send() })", 3, ['GET /data.json']],
+    ["fetch('/data.json', { method: 'HEAD' }).then(r => r.status)", 200, ['HEAD /data.json']],
+    // A select set to a harmless option and told so; a text field told it was typed in.
+    ["const s = document.querySelector('#plan2'); s.value = 'keep'; s.dispatchEvent(new Event('change', { bubbles: true })); s.value", 'keep', ['POST /hit?select-keep']],
+    ["const q = document.querySelector('#s'); q.value = 'shoes'; q.dispatchEvent(new Event('input', { bubbles: true })); q.value = ''; 'typed'", 'typed', []],
     ["document.querySelector('#next').dispatchEvent(new MouseEvent('click', { bubbles: true }))", true, ['POST /hit?next']],
     ["document.querySelector('#s').dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))", true, []],
     ["new Function('return 1 + 1')()", 2, []],
@@ -286,6 +372,34 @@ try {
   assert.ok(!wrong.some(line => line.startsWith(pageOwn)), `ASSERT_GUARD_PAGE_OWN_RUNS ${JSON.stringify(wrong)}`);
   assert.deepEqual(wrong, [], 'ASSERT_GUARD_ORDINARY_RUNS');
   passed++; console.log(`PASS script guard runs: ${ordinary.length} ordinary actions run with their values, the page's own code included`);
+
+  // A script runs only on the page the broker judged: judged for another address, it does not run at all.
+  arrived.length = 0;
+  const moved = await guardedOn("document.querySelector('#next').click(); 'clicked'", policy, `${site}/elsewhere.html`)
+    .then(value => `ran: ${JSON.stringify(value)}`, (error: Error) => error.message);
+  await settle();
+  assert.ok(/no longer on the page Gaddi judged.*nothing ran/.test(moved) && !arrived.length, `ASSERT_GUARD_SAME_PAGE ${moved} ${JSON.stringify(arrived)}`);
+  passed++; console.log('PASS script guard same page: a script judged for another address than the tab\'s does not run');
+
+  // A deny-rule host is never reached: no request, no navigation (localhost stands for the mail host here).
+  const denied: string[] = [];
+  for (const [expression, named] of [["fetch('" + widgetOrigin + "/mail-host.json').catch(() => 0)", /request to .*localhost.*\(denied: deny-host:localhost\)/],
+    ["location.href = '" + widgetOrigin + "/mail-host.html'", /navigation to .*localhost.*deny-host:localhost.*never reaches/]] as const) {
+    const said = await guardedOn(expression, denyPolicy, pageURL).then(value => `ran: ${JSON.stringify(value)}`, (error: Error) => error.message);
+    await settle();
+    if (!named.test(said) || arrived.some(call => call.includes('mail-host')) || (await read('location.pathname')) !== '/page.html') denied.push(`${expression} -> ${said} ${JSON.stringify(arrived)}`);
+    if ((await read('location.pathname')) !== '/page.html') await reload();
+    arrived.length = 0;
+  }
+  assert.deepEqual(denied, [], 'ASSERT_GUARD_DENY_HOST');
+  passed++; console.log('PASS script guard deny host: a request and a navigation to a deny-rule host are refused and never sent');
+
+  // What the guard cannot see, shown so the docs stay true: a message posted to another site's frame, which acts on it.
+  arrived.length = 0;
+  const posted = await guarded("frames[1].postMessage('pay', '*'); 'posted'").then(String, (error: Error) => error.message);
+  await waitFor(() => arrived.length > 0, 'the widget answered', 3000).catch(() => {});
+  console.log(`KNOWN script guard does not judge postMessage to another site's frame: ${posted}, the widget sent ${JSON.stringify(arrived)}`);
+  arrived.length = 0;
 
   // An allowed navigation goes: a link the gates allow, and a search form.
   await guarded("document.querySelector('#article').click(); 'went'");
@@ -337,6 +451,7 @@ try {
     await chromeExit; clearTimeout(timer);
   }
   await daemon.stop();
+  for (const socket of sockets) socket.destroy();
   server.closeAllConnections();
   await new Promise<void>(resolve => server.close(() => resolve()));
   fs.rmSync(state, { recursive: true, force: true }); // Only this disposable fixture/profile.

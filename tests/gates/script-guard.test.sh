@@ -47,3 +47,15 @@ mutate commit-choices daemon/script-guard.ts "  check = strictest(check, judgeNa
   ASSERT_GUARD_DIFFERENTIAL ASSERT_GUARD_DECIDE_SEAM_AND_DENY_FLOOR
 mutate key-verb daemon/script-guard.ts '  if (keyVerb) check = strictest(check, HOLD(`enter-submits:${keyVerb}`));' "" \
   ASSERT_GUARD_DIFFERENTIAL ASSERT_GUARD_DECIDE_SEAM_AND_DENY_FLOOR
+# Invariant 7: a guarded script only reads from the network; a POST, a beacon or a WebSocket message is refused.
+mutate method daemon/script-guard.ts "READS.includes(method) /* SCRIPT_GUARD_METHOD_TEST_POINT */" "true" \
+  ASSERT_GUARD_READS_ONLY ASSERT_GUARD_DECIDE_SEAM_AND_DENY_FLOOR
+# Invariant 6: a deny-rule host is never reached.
+mutate deny-host daemon/script-guard.ts "if (policy.off !== true && protections(policy).hosts.some(rule => rx(rule)?.test(host))) /* SCRIPT_GUARD_DENY_HOST_TEST_POINT */" \
+  "if (false)" ASSERT_GUARD_DENY_HOST ASSERT_GUARD_READS_ONLY
+# Invariant 8: window.open is refused whatever the address.
+mutate popup daemon/script-guard.ts "policy.off === true ? ALLOW : REFUSE('script-popup')" "ALLOW" ASSERT_GUARD_POPUP ASSERT_GUARD_DENY_HOST
+# A change at a select is judged as browser_select judges it.
+mutate select daemon/script-guard.ts "  if (action.kind === 'select') return judgeSelect(policy, pageURL, action.target);" "  if (action.kind === 'select') return ALLOW;" \
+  ASSERT_GUARD_SELECT ASSERT_GUARD_POPUP
+# ASSERT_GUARD_FLOOR rests on the deny floor above: those refusals are denies, which the deny-floor mutation lets through.

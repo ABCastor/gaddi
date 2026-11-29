@@ -19,7 +19,7 @@ declare global {
 import { waitParams, wheelParams, versionParam, hasErrorCode, isRecord } from '../shared/protocol.ts';
 import type { ScrollOffset } from '../shared/protocol.ts';
 import { pageTask } from './content.ts';
-import { guardOf, guardNext, guardedEvaluate } from './script-guard.ts';
+import { guardOf, guardNext, guardPageOf, guardedEvaluate } from './script-guard.ts';
 import type { GuardWire } from './script-guard.ts';
 import { manageExtensions } from './extensions.ts';
 import { createRecovery, RECOVERY_KEY } from './recovery.ts';
@@ -1266,10 +1266,11 @@ async function dispatchAction({ method, params = {} }: ChromeRequest, scope: Dea
       // plainly in its place. A card-approved script carries no guard and runs as before.
       const guard = guardOf(params as GuardWire);
       if (guard && !write) throw new Error('guard applies only to a writing script');
+      const guardPage = guard ? guardPageOf(params as GuardWire) : '';
       return rendered(async send => {
         // Invariant: what password fields hold, before and after the evaluation, never leaves in its result.
         const before = await onPage(tab, 'evalCheck', {}, check);
-        const evaluated = guard ? await guardedEvaluate(tab, send, params.expression!, guard, check, scope.end)
+        const evaluated = guard ? await guardedEvaluate(tab, send, params.expression!, guard, guardPage, check, scope.end)
           : await send('Runtime.evaluate', write
           ? { expression: params.expression!, returnByValue: true, awaitPromise: true, timeout: 10000 }
           : { expression: `{\n${params.expression!}\n}`, returnByValue: true, awaitPromise: true, timeout: 10000,
