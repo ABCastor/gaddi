@@ -14,9 +14,6 @@ export function guardPageOf(params) {
         throw new Error('guard must name the page the broker judged');
     return page;
 }
-const withoutHash = (url) => url.replace(/#.*$/s, '');
-// How long the page's own request a wrapper let through leaves its pass for the network half (S2).
-const PASS_MS = 2000;
 const OPENED = 'SCRIPT_GUARD: this tab was opened by another page, which a script here could reach and act in out of Gaddi\'s sight, so nothing ran.'
     + ' Use the browser tools, or a script the user approves on its card.';
 const MOVED = 'SCRIPT_GUARD: the tab is no longer on the page Gaddi judged this script for (it navigated in between), so nothing ran.'
@@ -194,7 +191,7 @@ export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
         catch {
             form = null;
         }
-        if (form)
+        if (form /* SCRIPT_GUARD_SUBMITS_TEST_POINT */)
             judge({ action: 'submit', via: `${via}:submits`, submitter: true, url: submitURL(form, node) }, node);
     }
     function judgeEvent(target, event, type, via, win) {
@@ -452,7 +449,7 @@ export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
         // Invariant 12: the markup sinks and `on…` attributes.
         const markup = (via, value, node) => {
             const { text, pass } = markupText(value, win);
-            if (RUNS_AS_CODE.test(text))
+            if (RUNS_AS_CODE.test(text) /* SCRIPT_GUARD_MARKUP_TEST_POINT */)
                 judge({ action: 'markup', via }, element(node));
             return pass;
         };
@@ -700,24 +697,10 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
     const initiators = new Map(), worlds = new Map();
     const pendingRequests = new Map();
     const verdicts = new Map();
-    // The page's own requests a wrapper let through, by method and address, each spent by one request at the network.
-    // Chrome records only the top frame of a fetch's or beacon's initiator (the guard's wrapper) and the async stack under
-    // it, so a page handler's beacon after a click the script scheduled would otherwise be taken for the script's.
-    // S2: a pass is spent once and lasts PASS_MS: one the page's own request never used (it failed before the network)
-    // cannot be spent later in the run by the script's request to the same method and address.
-    const pageOwn = new Map();
-    const requestKey = (method, url) => `${method.toUpperCase()} ${withoutHash(url)}`;
-    const spendPass = (key) => {
-        const live = (pageOwn.get(key) ?? []).filter(until => until > Date.now() /* SCRIPT_GUARD_PASS_EXPIRY_TEST_POINT */);
-        const spent = live.length > 0;
-        if (spent)
-            live.shift();
-        if (live.length)
-            pageOwn.set(key, live);
-        else
-            pageOwn.delete(key);
-        return spent;
-    };
+    // S2: no pass. With Runtime enabled for the run, Chrome records the whole stack under a fetch's or beacon's
+    // initiator, the guard's wrapper and then the code that called it, so the page's own request is known as the page's
+    // at the network by its own frames, and nothing the page leaves behind can be spent by the script. (Without Runtime,
+    // Chrome records only the wrapper's frame, which earlier versions answered with one-shot passes.)
     let topFrame = '', currentTop = '', paused, lastRequest = Date.now();
     // Whose call this is: the first frame that is not the guard's own, on the stack or, when the call was made by a
     // native the page scheduled, on the stack that scheduled it. The script's code (and code it created by eval or
@@ -823,14 +806,6 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
                 if (verdict.run && action.kind === 'request')
                     verdicts.set(JSON.stringify({ kind: 'request', via: 'network', url: action.url, method: String(action.method).toUpperCase(), at: action.at }), Promise.resolve(verdict));
             }
-            else {
-                const read = await send('Debugger.evaluateOnCallFrame', { callFrameId: top.callFrameId, expression: 'box.info', returnByValue: true, throwOnSideEffect: true });
-                const info = read.result.value;
-                if (isRecord(info) && info.action === 'request' && typeof info.url === 'string' && typeof info.method === 'string') {
-                    const key = requestKey(info.method, info.url);
-                    pageOwn.set(key, [...pageOwn.get(key) ?? [], Date.now() + PASS_MS]); /* SCRIPT_GUARD_PAGE_OWN_TEST_POINT */
-                }
-            }
         }
         catch {
             verdict = { run: false, message: UNREADABLE };
@@ -854,9 +829,8 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
             initiator = initiators.get(event.networkId);
         }
         let run = true;
-        const document = event.resourceType === 'Document', key = requestKey(event.request.method, event.request.url);
-        const passed = !document && spendPass(key);
-        if (!passed && initiator?.stack && owned(initiator.stack.callFrames, initiator.stack.parent)) {
+        const document = event.resourceType === 'Document';
+        if (initiator?.stack && owned(initiator.stack.callFrames, initiator.stack.parent)) {
             pendingRequests.set(event.requestId, true);
             // A form's POST is a navigation, judged by its submit; any other request is judged with the method Chrome sends.
             const at = currentTop /* SCRIPT_GUARD_NETWORK_AT_TEST_POINT */;
@@ -930,7 +904,9 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
         // (Page stays enabled afterwards, as after any goto: other work on this tab relies on its events.)
         await send('Page.enable');
         await topAddress();
-        await send('Runtime.enable');
+        // Runtime also makes Chrome record a request's whole initiator stack (without it, only the top frame): the network
+        // half then sees who called a wrapped fetch or beacon and judges the script's again with the method Chrome sends.
+        await send('Runtime.enable') /* SCRIPT_GUARD_RUNTIME_TEST_POINT */;
         await send('Debugger.enable');
         await send('Debugger.setAsyncCallStackDepth', { maxDepth: 32 });
         await send('Network.enable');

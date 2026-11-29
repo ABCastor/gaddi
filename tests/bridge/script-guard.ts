@@ -127,30 +127,32 @@ try {
     // ...or every call is taken for the script's, so the page's own code is refused while a script runs.
     PAGE: [['ownScripts.has(scriptId) /* SCRIPT_GUARD_OWNER_TEST_POINT */', 'true']],
     // The network half judges nothing: a navigation or a load the script starts goes out.
-    NETWORK: [['if (!passed && initiator?.stack && owned(initiator.stack.callFrames, initiator.stack.parent)) {', 'if (false) {']],
+    NETWORK: [['if (initiator?.stack && owned(initiator.stack.callFrames, initiator.stack.parent)) {', 'if (false) {']],
     // The guard is never removed.
     TEARDOWN: [["functionDeclaration: 'function () { return this.teardown(); }' }) /* SCRIPT_GUARD_TEARDOWN_TEST_POINT */",
       "functionDeclaration: 'function () { return true; }' })"]],
     // Every request is reported as a GET, on the page and at the network: a POST goes out.
     METHOD: [["const method = via === 'xhr' ? natives.String(args[0]) : 'POST';", "const method = 'GET';"],
-      ['method: R.apply(natives.requestMethod, built, []) as string', "method: 'GET'"], ['method: event.request.method.toUpperCase(), at', "method: 'GET', at"]],
+      ['method: R.apply(natives.requestMethod, built, [])', "method: 'GET'"], ['method: event.request.method.toUpperCase(), at', "method: 'GET', at"]],
     // The network half alone reports a GET: a POST through a native the guard never wrapped goes out.
     NETWORK_METHOD: [['method: event.request.method.toUpperCase(), at', "method: 'GET', at"]],
     // A WebSocket's messages are not judged.
     WEBSOCKET: [["wrap(win.WebSocket.prototype, 'send',", "void (win.WebSocket.prototype, 'send',"]],
     // A change event at a select or a box is not judged.
     CHANGES: [["const EVENTS = [...CLICKS, ...KEYS, ...CHANGES, 'submit'];", "const EVENTS = [...CLICKS, ...KEYS, 'submit'];"]],
-    // A frame that loads a new document keeps the guard's old mark and its fresh natives go unwrapped.
-    REALM: [['const realm = win.HTMLElement.prototype;', 'const realm = win;']],
+    // A frame that loads a new document keeps the guard's old mark and its fresh natives go unwrapped. (These two run
+    // with the frame guard of new documents off, which covers the same frames from their first moment: each layer is
+    // shown to hold on its own.)
+    REALM: [['const realm = win.HTMLElement.prototype;', 'const realm = win;'], ['source: `(${pageGuard.toString()})(${JSON.stringify(nonce)}, true,', "source: 'void 0' || `(${pageGuard.toString()})(${JSON.stringify(nonce)}, true,"]],
     // ...or is guarded only when the script reaches it through its element, never as it loads.
-    RELOADED: [["doc.addEventListener('load', reloaded, true);", 'void reloaded;']],
+    RELOADED: [["doc.addEventListener('load', reloaded, true);", 'void reloaded;'], ['source: `(${pageGuard.toString()})(${JSON.stringify(nonce)}, true,', "source: 'void 0' || `(${pageGuard.toString()})(${JSON.stringify(nonce)}, true,"]],
     // The script runs whatever page the tab is on.
-    // The page's own request a wrapper let through leaves no pass for the network half.
-    PAGE_OWN_PASS: [['pageOwn.set(key, (pageOwn.get(key) ?? 0) + 1); /* SCRIPT_GUARD_PAGE_OWN_TEST_POINT */', 'void key;']],
+    // Runtime is not enabled for the run: Chrome records only the wrapper's frame of a fetch's or beacon's initiator.
+    SHALLOW_STACKS: [["await send('Runtime.enable') /* SCRIPT_GUARD_RUNTIME_TEST_POINT */;", 'void 0;']],
     SAME_PAGE: [['at.result.value !== page /* SCRIPT_GUARD_PAGE_TEST_POINT */', 'false']],
     // F1: an empty address reported as about:blank, as before, instead of the page's own.
     BLANK: [['const url = resolve(natives.String(args[index]), win);', "const url = args[index] === '' ? 'about:blank' : resolve(natives.String(args[index]), win);"],
-      ['url: R.apply(natives.requestURL, built, []) as string', "url: args[0] === '' || args[0] === undefined ? 'about:blank' : R.apply(natives.requestURL, built, []) as string"]],
+      ['url: R.apply(natives.requestURL, built, [])', "url: args[0] === '' || args[0] === undefined ? 'about:blank' : R.apply(natives.requestURL, built, [])"]],
     // F2: the native fetch is given the script's own arguments again instead of the Request the guard read.
     TWICE: [['return R.apply(target, self, [built]);', 'return R.apply(target, self, args);']],
     // F3: every action reported on the page the broker judged, whatever the tab's address is now.
@@ -158,17 +160,15 @@ try {
     // F4: a guarded script runs in a tab another page opened.
     OPENER: [['opened.result.value !== false /* SCRIPT_GUARD_OPENER_TEST_POINT */', 'false']],
     // F5: workers are not wrapped.
-    WORKER: [["for (const key of ['Worker', 'SharedWorker'] as const) {", 'for (const key of [] as const) {']],
+    WORKER: [["for (const key of ['Worker', 'SharedWorker']) {", 'for (const key of []) {']],
     // S1: markup the page would run as code is not judged.
-    MARKUP: [['if (RUNS_AS_CODE.test(text)) judge(', 'if (false) judge(']],
-    // S2: a page's pass never expires.
-    PASS_EXPIRY: [['until > Date.now() /* SCRIPT_GUARD_PASS_EXPIRY_TEST_POINT */', 'true']],
+    MARKUP: [['RUNS_AS_CODE.test(text) /* SCRIPT_GUARD_MARKUP_TEST_POINT */', 'false']],
     // S3: a frame's new document is guarded only from its load event, not from its first moment.
     NEW_DOCUMENT: [['source: `(${pageGuard.toString()})(${JSON.stringify(nonce)}, true,', "source: 'void 0' || `(${pageGuard.toString()})(${JSON.stringify(nonce)}, true,"]],
     // S3: the frame guards are left in place when the run ends.
     FRAME_TEARDOWN: [['removeFrameGuards(top);', 'void removeFrameGuards;'], ['expression: `(globalThis[', "expression: '0' || `(globalThis["]],
     // A click on a submit button is judged as its button only, not also as the submit of its form.
-    SUBMITS: [["if (form) judge({ action: 'submit', via: `${via}:submits`", "if (false) judge({ action: 'submit', via: `${via}:submits`"]],
+    SUBMITS: [['form /* SCRIPT_GUARD_SUBMITS_TEST_POINT */', 'false']],
     // S4: opening a WebSocket is not judged.
     SOCKET_OPEN: [["wrapConstruct(win, 'WebSocket',", "void (win, 'WebSocket',"]],
   };
@@ -386,7 +386,8 @@ try {
     // ...while a script element the script inserts, and indirect eval, are the script's own code, judged as such.
     [`const s = document.createElement('script'); s.textContent = "fetch('/api/s', { method: 'POST' })"; document.body.append(s)`, /POST request to .*\/api\/s \(denied: request-method:POST/],
     [`(0, eval)("fetch('/api/e', { method: 'POST' })")`, /POST request to .*\/api\/e \(denied: request-method:POST/],
-    // S2: a pass the page's own request left unused (it never reached the network) has expired when the script sends.
+    // S2: the page's own request that never reached the network leaves nothing behind that the script's own request
+    // to the same address, through a native the guard never wrapped, could spend.
     ["(async () => { document.querySelector('#refresh').click(); await new Promise(r => setTimeout(r, 2300)); await pageFetch('/api/pass', { method: 'POST' }).catch(() => 0) })()",
       /POST request to .*\/api\/pass \(denied: request-method:POST/],
     // S3: a frame's new document reached through a window the script held, before its load event.
