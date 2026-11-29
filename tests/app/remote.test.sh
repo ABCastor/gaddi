@@ -27,7 +27,7 @@ card() {
   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcrun swiftc -whole-module-optimization -swift-version 5 \
     -module-cache-path "$REPO/app/build/module-cache" \
     -framework AppKit -framework CryptoKit -framework LocalAuthentication -framework Security -framework UserNotifications -framework SwiftUI \
-    $(ls "$1"/*.swift | grep -v '/main\.swift$') "$REPO/tests/app/card.swift" -o "$2"
+    $(ls "$1"/*.swift | grep -v '/main\.swift$') "$REPO/tests/app/shots.swift" "$REPO/tests/app/card.swift" -o "$2"
 }
 primitives "$REPO/app/Sources" "$STATE/pristine"
 "$STATE/pristine" > "$STATE/pristine.log" 2>&1 || { cat "$STATE/pristine.log"; echo 'FAIL the unmodified app sources must pass every primitive check first'; exit 1; }

@@ -9,5 +9,5 @@ for file in "$REPO"/app/Sources/*.swift; do [[ "$(basename "$file")" == main.swi
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcrun swiftc -whole-module-optimization -swift-version 5 \
   -module-cache-path "$REPO/app/build/module-cache" \
   -framework AppKit -framework CryptoKit -framework LocalAuthentication -framework Security -framework UserNotifications -framework SwiftUI \
-  "${SOURCES[@]}" "$REPO/tests/app/card.swift" -o "$STATE/card"
+  "${SOURCES[@]}" "$REPO/tests/app/shots.swift" "$REPO/tests/app/card.swift" -o "$STATE/card"
 "$STATE/card" "$STATE"
