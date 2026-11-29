@@ -3376,6 +3376,16 @@ async function scriptGuard(c: Client, b: Bridge) {
     const card = (await result(c, 'approvals.list')).pending as { detail?: string; choices?: unknown }[];
     assert.equal(card.length, 1, 'ASSERT_GUARD_ASKS_AGAIN: one card');
     assert.match(String((card[0] as { atStake?: string }).atStake), /already ran this script once and refused part of it/, 'ASSERT_GUARD_ASKS_AGAIN: the card says it is not a first run');
+    // The same script after the tab moved to a money address that differs only in its query: the card is a money card.
+    const was = b.tabs[0].url; b.tabs[0].url = `${was.split(/[?#]/)[0]}?next=/payment`;
+    try {
+      const moved = await c.call('eval', { tab: 7, expression: "document.querySelector('#pay').click(); location.href = '/checkout/cart'", write: true });
+      assert.equal(moved.error?.code, 'held', `ASSERT_GUARD_ASK_KEEPS_KIND ${JSON.stringify(moved)}`);
+      const money = await pending(c, moved.error!) as { holdKind?: string; atStake?: string };
+      assert.deepEqual([money.holdKind, money.atStake], ['money', 'This moves money.'], 'ASSERT_GUARD_ASK_KEEPS_KIND: the page\'s own kind and line');
+      assert.equal(evals().length, sentBefore, 'ASSERT_GUARD_ASK_KEEPS_KIND: nothing reached the page');
+    } finally { b.tabs[0].url = was; }
+    pass('ASSERT_GUARD_ASK_KEEPS_KIND');
     b.control.guardActions = [{ kind: 'click', via: 'click', target: target({ name: 'Next' }) }];
     const other = await c.call('eval', { tab: 7, expression: "document.querySelector('#next').click() // other", write: true });
     assert.equal(other.error, undefined, `ASSERT_GUARD_ASKS_AGAIN: another script still runs guarded ${JSON.stringify(other.error)}`);

@@ -27,6 +27,8 @@ const GUARD_CEILING_MS = 10000;
 const GUARD_READ_CEILING_MS = 20000;
 // The longest the page waits, paused, for the broker's answer about one call; no answer refuses it.
 const ANSWER_MS = 8000;
+// How long the guard waits for the request of a navigation the page asked for.
+const NAVIGATION_WAIT_MS = 3000;
 const NO_ANSWER = 'SCRIPT_GUARD: Gaddi had no answer for this call in time, so it was not done.';
 const UNREADABLE = 'SCRIPT_GUARD: Gaddi could not read what this call would do, so it was not done.';
 
@@ -221,34 +223,35 @@ export function pageGuard(nonce: string, frame = false, ceiling = 0, secret = ''
     } catch { form = null; }
     if (form /* SCRIPT_GUARD_SUBMITS_TEST_POINT */) judge({ action: 'submit', via: `${via}:submits`, submitter: true, url: submitURL(form, node) }, node);
   }
-  function judgeEvent(target: unknown, event: Event, type: string, via: string, win: Win) {
+  // Returns whether the broker judged the event (and allowed it: a refusal throws). An event nothing judged, such as
+  // a click aimed at the window, is not an allowed action.
+  function judgeEvent(target: unknown, event: Event, type: string, via: string, win: Win): boolean {
     const node = element(target);
     if (CLICKS.includes(type)) {
-      if (node) {
-        judge({ action: 'click', via: `${via}:${type}` }, node);
-        if (type === 'click') {
-          judgeSubmits(node, via);
-          const control = labelled(node) /* SCRIPT_GUARD_LABEL_TEST_POINT */;
-          if (control) { judge({ action: 'click', via: `${via}:label` }, control); judgeSubmits(control, `${via}:label`); }
-        }
+      if (!node) return false;
+      judge({ action: 'click', via: `${via}:${type}` }, node);
+      if (type === 'click') {
+        judgeSubmits(node, via);
+        const control = labelled(node) /* SCRIPT_GUARD_LABEL_TEST_POINT */;
+        if (control) { judge({ action: 'click', via: `${via}:label` }, control); judgeSubmits(control, `${via}:label`); }
       }
-      return;
+      return true;
     }
     if (CHANGES.includes(type)) {
-      if (!node) return;
+      if (!node) return false;
       let tag = '', kind = '';
       try { tag = R.apply(natives.tagName, node, []); kind = tag === 'INPUT' ? R.apply(natives.inputType, node, []) : ''; } catch { tag = ''; }
-      if (tag === 'SELECT') judge({ action: 'select', via: `${via}:${type}` }, node);
-      else if (kind === 'checkbox' || kind === 'radio') judge({ action: 'click', via: `${via}:${type}` }, node);
-      return;
+      if (tag === 'SELECT') { judge({ action: 'select', via: `${via}:${type}` }, node); return true; }
+      if (kind === 'checkbox' || kind === 'radio') { judge({ action: 'click', via: `${via}:${type}` }, node); return true; }
+      return false;
     }
     if (type === 'submit') {
       const form = node && node.tagName === 'FORM' ? node as HTMLFormElement : null;
-      if (!form) return;
+      if (!form) return false;
       let submitter: Element | null = null;
       try { submitter = element(R.apply(natives.submitter, event, [])); } catch { submitter = null; }
       judge({ action: 'submit', via: `${via}:submit`, submitter: !!submitter, url: submitURL(form, submitter) }, submitter || form);
-      return;
+      return true;
     }
     let key = '', meta = false, ctrl = false, alt = false, shift = false;
     try {
@@ -258,6 +261,19 @@ export function pageGuard(nonce: string, frame = false, ceiling = 0, secret = ''
     const name = key === ' ' ? 'Space' : key || 'Unidentified';
     const chord = `${meta ? 'Meta+' : ''}${ctrl ? 'Control+' : ''}${alt ? 'Alt+' : ''}${shift ? 'Shift+' : ''}${name}`;
     judge({ action: 'key', via: `${via}:${type}`, key: chord }, node ?? (target === win || target === win.document ? deepActive(win.document) : null));
+    return true;
+  }
+  // What the browser tools themselves cause ungated when they type into or focus a field: an input or change event at
+  // a text field, and the focus events. The page's answer to these is the page's, as after browser_type.
+  const FOCUS = ['focus', 'blur', 'focusin', 'focusout'];
+  function typedInto(target: unknown, type: string) {
+    const node = element(target);
+    if (!node) return false;
+    if (FOCUS.includes(type)) return true;
+    if (!CHANGES.includes(type)) return false;
+    let tag = '', kind = '';
+    try { tag = R.apply(natives.tagName, node, []); kind = tag === 'INPUT' ? R.apply(natives.inputType, node, []) : ''; } catch { return false; }
+    return tag === 'TEXTAREA' || tag === 'INPUT' && !['checkbox', 'radio', 'submit', 'button', 'image', 'reset', 'file'].includes(kind);
   }
   function wrap(owner: object, key: string, apply: (target: (...args: unknown[]) => unknown, self: unknown, args: unknown[]) => unknown) {
     const desc = O.getOwnPropertyDescriptor(owner, key);
@@ -328,9 +344,18 @@ export function pageGuard(nonce: string, frame = false, ceiling = 0, secret = ''
       const event = args[0] as Event;
       let type = '';
       try { type = R.apply(natives.type, event, []); } catch { type = ''; }
-      if (active && EVENTS.includes(type)) { judgeEvent(self, event, type, 'dispatchEvent', win); judged.add(event); }
-      return gaddiAllowed(target, self, args);
+      let allowed = false;
+      if (active && EVENTS.includes(type)) { allowed = judgeEvent(self, event, type, 'dispatchEvent', win); judged.add(event); }
+      // Invariant (C1): only an action the broker judged and allowed, or one the tools cause ungated, is "an allowed
+      // action" whose page-side answer is the page's. Any other dispatch (a custom event, an event-bus emit, a click
+      // aimed at the window) stays the script's: what the page's listener sends in answer is judged as the script's.
+      if (allowed || typedInto(self, type) /* SCRIPT_GUARD_DISPATCH_TEST_POINT */) return gaddiAllowed(target, self, args);
+      return R.apply(target, self, args);
     });
+    // Focusing a field is something browser_click and browser_type do ungated; the page's answer to it (a search box
+    // that loads suggestions on focus) is the page's. Nothing is judged here.
+    for (const owner of [win.HTMLElement.prototype, win.SVGElement.prototype]) for (const key of ['focus', 'blur'])
+      wrap(owner, key, (target, self, args) => gaddiAllowed(target, self, args) /* SCRIPT_GUARD_FOCUS_TEST_POINT */);
     // A synthetic event that reached here without passing a wrapper (a function taken from a frame the guard never saw)
     // is judged as it arrives, and stopped before the page's own listeners if refused.
     for (const type of EVENTS) {
@@ -628,6 +653,8 @@ export async function guardedEvaluate(tab: number, send: CDPSend, expression: st
   // at the network by its own frames, and nothing the page leaves behind can be spent by the script. (Without Runtime,
   // Chrome records only the wrapper's frame, which earlier versions answered with one-shot passes.)
   let topFrame = '', currentTop = '', paused: string | undefined, lastRequest = Date.now();
+  // When the page last asked for a navigation whose request has not reached the network yet (0: none is awaited).
+  let navigationAsked = 0;
   // What the script's judged calls came to (for the ceiling's message), and when it last read from the network.
   let allowedCalls = 0, refusedCalls = 0, lastOwnRead = 0;
   const ownReads = new Set<string>();
@@ -745,6 +772,7 @@ export async function guardedEvaluate(tab: number, send: CDPSend, expression: st
   async function onRequest(event: Protocol.Fetch.requestPausedPayload) {
     pendingRequests.set(event.requestId, false);
     lastRequest = Date.now();
+    if (event.resourceType === 'Document') navigationAsked = 0;
     let initiator = event.networkId ? initiators.get(event.networkId) : undefined;
     for (let waited = 0; !initiator && event.networkId && waited < 150; waited += 10) {
       await new Promise(resolve => setTimeout(resolve, 10)); initiator = initiators.get(event.networkId);
@@ -787,8 +815,11 @@ export async function guardedEvaluate(tab: number, send: CDPSend, expression: st
       // A script the guarded script made (eval, new Function) is the script's too.
       else if (parsed.url === scriptURL || parsed.stackTrace?.callFrames.some(frame => ownScripts.has(frame.scriptId))) ownScripts.add(parsed.scriptId);
     } else if (method === 'Debugger.paused') void onPaused(data as Protocol.Debugger.pausedPayload);
+    else if (method === 'Page.frameRequestedNavigation' || method === 'Page.frameScheduledNavigation') navigationAsked = Date.now();
+    else if (method === 'Page.frameClearedScheduledNavigation') navigationAsked = 0;
     else if (method === 'Page.navigatedWithinDocument') {
       const moved = data as Protocol.Page.navigatedWithinDocumentPayload;
+      navigationAsked = 0;
       if (moved.frameId === topFrame) currentTop = moved.url;
     } else if (method === 'Page.frameNavigated') {
       const { frame } = data as Protocol.Page.frameNavigatedPayload;
@@ -890,7 +921,12 @@ export async function guardedEvaluate(tab: number, send: CDPSend, expression: st
       .catch(() => undefined));
     // A navigation the script asked for reaches the network a moment after the script returns: the guard stays until
     // the tab's requests have been quiet for 200 ms and none waits on a verdict, so it is judged, not lost.
-    while (Date.now() < until && (pendingRequests.size || Date.now() - lastRequest < 200)) await new Promise(resolve => setTimeout(resolve, 20));
+    // Invariant: a navigation the page asked for during the run is never left to happen after the guard is gone. Chrome
+    // says when one is asked for, before its request exists; the guard waits for that request (on a busy machine it can
+    // come seconds later) and judges it, and one that still has not come is cancelled.
+    const asked = () => navigationAsked !== 0 && Date.now() - navigationAsked < NAVIGATION_WAIT_MS;
+    while (Date.now() < until && (pendingRequests.size || Date.now() - lastRequest < 200 || asked())) await new Promise(resolve => setTimeout(resolve, 20));
+    if (navigationAsked !== 0) await send('Page.stopLoading').catch(() => {});
     return evaluated;
   } finally {
     session.done = true;

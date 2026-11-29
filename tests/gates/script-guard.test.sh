@@ -39,6 +39,8 @@ mutate deny-pattern daemon/daemon.ts "  if (check.outcome === 'deny') throw new 
   "" ASSERT_GUARD_DENY_PATTERNS ASSERT_GUARD_AUDITED
 # SCRIPT-GUARD-ASK: a script the guard refused part of is held for its card when asked again.
 mutate ask-again daemon/daemon.ts "(guardRefusedScripts.get(guardAskKey) ?? 0) > Date.now() /* SCRIPT_GUARD_ASK_TEST_POINT */" "false" ASSERT_GUARD_ASKS_AGAIN ASSERT_GUARD_AUDITED
+# SCRIPT-GUARD-ASK: on a page whose own kind asks anyway, the card keeps that kind and its line.
+mutate ask-kind daemon/daemon.ts "(decideKind(policy, evalCheck, facts).allow || granted())) guardStake" "true) guardStake" ASSERT_GUARD_ASK_KEEPS_KIND ASSERT_GUARD_AUDITED
 # Invariant 5: every refusal is audited.
 mutate audit daemon/script-guard.ts "audit(audited); /* SCRIPT_GUARD_AUDIT_TEST_POINT */" "void audited;" ASSERT_GUARD_AUDITED ASSERT_GUARD_REFUSES
 # No setting lowers a deny.

@@ -52,6 +52,7 @@ const PAGE = `<!doctype html><title>Guard fixture</title>
 <button id="inline" onclick="fetch('/api/inline', { method: 'POST' })">Add item</button>
 <label><input type="radio" name="size" id="size-m" value="m"> Size M</label> <button id="add" aria-label="Add to cart">+</button>
 <a id="bare" href="#">Show reviews</a>
+<cart-item id="bus-item">Tee</cart-item> <input id="suggest" type="search" aria-label="Search">
 <form id="label-form" action="/submitted-label" method="post"><label id="label-pay" for="pay-hidden">Continue</label> <button id="pay-hidden" type="submit" aria-label="Pay now">Pay now</button></form>
 <script>
 const hit = what => navigator.sendBeacon('/hit?' + what);
@@ -82,6 +83,14 @@ document.getElementById('size-m').addEventListener('change', () => history.repla
 document.getElementById('add').addEventListener('click', () => fetch('/api/cart', { method: 'POST' }));
 // An app's own API object, which a script can call (C1: what it then sends is the script's).
 window.app = { api: { post: url => fetch(url, { method: 'POST' }) } };
+// A component and an event bus that act on a custom event (what the page sends in answer to a dispatch nothing judged
+// is the script's), and a search box that posts on focus and on typing (the page's, as after browser_type).
+document.getElementById('bus-item').addEventListener('remove', () => fetch('/api/bus-remove', { method: 'DELETE' }));
+document.addEventListener('cart:remove', () => fetch('/api/bus', { method: 'POST' }));
+window.app.cart = { remove: id => document.dispatchEvent(new CustomEvent('cart:remove', { detail: id })) };
+window.addEventListener('click', event => { if (event.target === window) fetch('/api/window-click', { method: 'POST' }); });
+document.getElementById('suggest').addEventListener('focus', () => fetch('/api/suggest', { method: 'POST' }));
+document.getElementById('suggest').addEventListener('input', () => fetch('/api/typed', { method: 'POST' }));
 </script>
 <script src="/other.js"></script>
 <script src="/lib.js"></script>`;
@@ -235,6 +244,10 @@ try {
     WHOLE_STACK: [["page = true; /* SCRIPT_GUARD_WHOLE_STACK_TEST_POINT */", "return 'page';"]],
     // C1: no frame of a wrapper that let an action through counts: the page answering an allowed click is the script's.
     PASS_THROUGH: [["if (page && frame.functionName === 'gaddiAllowed')", 'if (false)']],
+    // Any dispatch counts as an allowed action, so the page's answer to a custom event is taken for the page's.
+    DISPATCH: [['if (allowed || typedInto(self, type) /* SCRIPT_GUARD_DISPATCH_TEST_POINT */)', 'if (true)']],
+    // Typing and focus events are not passed through: a search box's own post is taken for the script's.
+    TYPED: [['if (allowed || typedInto(self, type) /* SCRIPT_GUARD_DISPATCH_TEST_POINT */)', 'if (allowed)']],
     // S4: a label's control is not judged.
     LABEL: [['labelled(node) /* SCRIPT_GUARD_LABEL_TEST_POINT */', 'null'], ['labelled(element(self)) /* SCRIPT_GUARD_LABEL_TEST_POINT */', 'null']],
     // C3: at the ceiling the guard is removed, as before, instead of lingering.
@@ -466,6 +479,10 @@ try {
     ["$.post('/api/x', 'a=1')", /POST request to .*\/api\/x \(denied: request-method:POST/],
     ["$.ajax({ type: 'POST', url: '/api/x' })", /POST request to .*\/api\/x \(denied: request-method:POST/],
     ["app.api.post('/api/x')", /POST request to .*\/api\/x \(denied: request-method:POST/],
+    // A dispatch nothing judged is not an allowed action: what the page's listener sends in answer is the script's.
+    ["document.querySelector('#bus-item').dispatchEvent(new CustomEvent('remove', { bubbles: true }))", /DELETE request to .*\/api\/bus-remove \(denied: request-method:DELETE/],
+    ["app.cart.remove(7)", /POST request to .*\/api\/bus \(denied: request-method:POST/],
+    ["window.dispatchEvent(new MouseEvent('click'))", /POST request to .*\/api\/window-click \(denied: request-method:POST/],
     // S4: a label that clicks a submit button: the button is judged by its own name, and as its form's submit.
     ["document.querySelector('#label-pay').click()", /click “Pay now” \(held: verb:pay/],
     // C6: requests Chrome records with no stack: a ping (a POST), a refresh to a held page.
@@ -593,6 +610,13 @@ try {
     ["document.querySelector('#debounced').click(); 'clicked'", 'clicked', ['POST /api/debounced']],
     ["document.querySelector('#other').click(); 'clicked'", 'clicked', ['POST /api/other']],
     ["document.querySelector('#inline').click(); 'clicked'", 'clicked', ['POST /api/inline']],
+    // Focusing a field and typing into it are what browser_click and browser_type do ungated: the page's answer (a
+    // search box posting suggestions) is the page's. A background tab fires no focus event of its own, so the script
+    // sends one when none came.
+    ["(() => { const q = document.querySelector('#suggest'); let fired = false; q.addEventListener('focus', () => { fired = true }, { once: true }); q.focus();"
+      + " if (!fired) q.dispatchEvent(new FocusEvent('focus')); q.blur(); return 'focused' })()", 'focused', ['POST /api/suggest']],
+    ["(() => { const q = document.querySelector('#suggest'); q.value = 'tee'; q.dispatchEvent(new Event('input', { bubbles: true })); const v = q.value; q.value = ''; return v })()",
+      'tee', ['POST /api/typed']],
     // A CSS image the page loads with no script on its stack (an ordinary stackless read) still loads.
     ["(async () => { document.body.style.backgroundImage = 'url(/data.json?css)'; await new Promise(r => setTimeout(r, 200)); document.body.style.backgroundImage = ''; return 'styled' })()",
       'styled', ['GET /data.json?css']],
