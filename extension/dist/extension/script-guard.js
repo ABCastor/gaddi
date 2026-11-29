@@ -7,6 +7,8 @@ const GUARD_CEILING_MS = 10000;
 const GUARD_READ_CEILING_MS = 20000;
 // The longest the page waits, paused, for the broker's answer about one call; no answer refuses it.
 const ANSWER_MS = 8000;
+// How long the guard waits for the request of a navigation the page asked for.
+const NAVIGATION_WAIT_MS = 3000;
 const NO_ANSWER = 'SCRIPT_GUARD: Gaddi had no answer for this call in time, so it was not done.';
 const UNREADABLE = 'SCRIPT_GUARD: Gaddi could not read what this call would do, so it was not done.';
 // SCRIPT-GUARD invariant 9: the page address the broker judged the script on. The script runs only on that page.
@@ -856,6 +858,8 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
     // at the network by its own frames, and nothing the page leaves behind can be spent by the script. (Without Runtime,
     // Chrome records only the wrapper's frame, which earlier versions answered with one-shot passes.)
     let topFrame = '', currentTop = '', paused, lastRequest = Date.now();
+    // When the page last asked for a navigation whose request has not reached the network yet (0: none is awaited).
+    let navigationAsked = 0;
     // What the script's judged calls came to (for the ceiling's message), and when it last read from the network.
     let allowedCalls = 0, refusedCalls = 0, lastOwnRead = 0;
     const ownReads = new Set();
@@ -1011,6 +1015,8 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
     async function onRequest(event) {
         pendingRequests.set(event.requestId, false);
         lastRequest = Date.now();
+        if (event.resourceType === 'Document')
+            navigationAsked = 0;
         let initiator = event.networkId ? initiators.get(event.networkId) : undefined;
         for (let waited = 0; !initiator && event.networkId && waited < 150; waited += 10) {
             await new Promise(resolve => setTimeout(resolve, 10));
@@ -1071,8 +1077,13 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
         }
         else if (method === 'Debugger.paused')
             void onPaused(data);
+        else if (method === 'Page.frameRequestedNavigation' || method === 'Page.frameScheduledNavigation')
+            navigationAsked = Date.now();
+        else if (method === 'Page.frameClearedScheduledNavigation')
+            navigationAsked = 0;
         else if (method === 'Page.navigatedWithinDocument') {
             const moved = data;
+            navigationAsked = 0;
             if (moved.frameId === topFrame)
                 currentTop = moved.url;
         }
@@ -1196,8 +1207,14 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
             .catch(() => undefined));
         // A navigation the script asked for reaches the network a moment after the script returns: the guard stays until
         // the tab's requests have been quiet for 200 ms and none waits on a verdict, so it is judged, not lost.
-        while (Date.now() < until && (pendingRequests.size || Date.now() - lastRequest < 200))
+        // Invariant: a navigation the page asked for during the run is never left to happen after the guard is gone. Chrome
+        // says when one is asked for, before its request exists; the guard waits for that request (on a busy machine it can
+        // come seconds later) and judges it, and one that still has not come is cancelled.
+        const asked = () => navigationAsked !== 0 && Date.now() - navigationAsked < NAVIGATION_WAIT_MS;
+        while (Date.now() < until && (pendingRequests.size || Date.now() - lastRequest < 200 || asked()))
             await new Promise(resolve => setTimeout(resolve, 20));
+        if (navigationAsked !== 0)
+            await send('Page.stopLoading').catch(() => { });
         return evaluated;
     }
     finally {

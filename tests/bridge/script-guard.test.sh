@@ -24,7 +24,9 @@ falsify PAGE ASSERT_GUARD_PAGE_OWN_RUNS refuses "taking the page's own calls for
 falsify METHOD ASSERT_GUARD_REFUSED - 'reporting every request as a GET' "fetch('/api/files/7', { method: 'DELETE' }) reached"
 falsify NETWORK_METHOD ASSERT_GUARD_REFUSED - 'a network half that reads no method' "pageFetch('/api/messages'"
 falsify WEBSOCKET ASSERT_GUARD_REFUSED - "not judging a WebSocket's messages" 'WS hello'
-falsify CHANGES ASSERT_GUARD_REFUSED - 'not judging a change at a select' 'select-wipe'
+# (The page's answer to a change nothing judged is the script's, so its POST is refused at the network: the red is the
+# refusal coming for the wrong reason, and names the script.)
+falsify CHANGES ASSERT_GUARD_REFUSED - 'not judging a change at a select' '#plan2'
 falsify REALM ASSERT_GUARD_REFUSED - "marking a frame's window instead of its natives" 'f.contentWindow.location.reload(); await'
 falsify RELOADED ASSERT_GUARD_REFUSED - 'not guarding a frame as it loads' 'frames[0].location.reload(); await'
 falsify SAME_PAGE ASSERT_GUARD_SAME_PAGE runs 'running the script on whatever page the tab is on'
