@@ -38,7 +38,7 @@ const PAGE = `<!doctype html><title>Guard fixture</title>
 <form id="search" action="/results"><input id="s" name="s"><button id="find" type="submit">Search</button></form>
 <button id="del">Delete</button> <button id="next">Next</button> <button id="chain">Continue to step two</button>
 <div role="button" id="share" tabindex="0">Share</div>
-<a id="cart" href="/checkout/cart">Cart</a> <a id="article" href="/article">Read more</a>
+<a id="cart" href="/checkout/cart">Cart</a> <a id="article" href="/article">Read more</a> <a id="abroad" href="WIDGET_ORIGIN/abroad.html">Partner site</a>
 <div id="overlay">Cookie banner</div>
 <select id="plan2"><option value="keep">Keep my files</option><option value="wipe">Delete all my files</option></select>
 <iframe id="fr" src="/inner.html"></iframe>
@@ -142,7 +142,7 @@ const server = http.createServer((req, res) => {
   const url = req.url ?? '';
   // Anything but a read of the fixture's own pages is recorded: a POST to the page's own address is an action.
   if (req.method !== 'GET' && ['/page.html', '/inner.html'].includes(url)) arrived.push(`${req.method} ${url}`);
-  if (url.split('?')[0] === '/page.html') { res.setHeader('Content-Type', 'text/html'); res.end(PAGE.replace('WIDGET_ORIGIN', widgetOrigin)); return; }
+  if (url.split('?')[0] === '/page.html') { res.setHeader('Content-Type', 'text/html'); res.end(PAGE.replaceAll('WIDGET_ORIGIN', widgetOrigin)); return; }
   if (url.split('?')[0] === '/inner.html') { res.setHeader('Content-Type', 'text/html'); res.end(INNER); return; }
   if (url === '/inner-slow.html') { res.setHeader('Content-Type', 'text/html'); res.end(INNER_SLOW); return; }
   if (url === '/sub/frame.html') { res.setHeader('Content-Type', 'text/html'); res.end(SUB); return; }
@@ -164,6 +164,14 @@ const server = http.createServer((req, res) => {
   // S5: redirects from an unheld address to a held one.
   if (url === '/redirect-slow') { setTimeout(() => { res.writeHead(302, { Location: '/checkout/after-slow' }); res.end(); }, 600); return; }
   if (url === '/redirect-held' || url === '/redirect-307') { res.writeHead(url === '/redirect-held' ? 302 : 307, { Location: url === '/redirect-held' ? '/checkout/after-redirect' : '/checkout/after-307' }); res.end(); return; }
+  // Another site's page, reached by an allowed link: it loads a script and a frame from yet another origin (this one).
+  if (url === '/abroad.html') {
+    res.setHeader('Content-Type', 'text/html');
+    res.end(`<!doctype html><title>Abroad</title><p id="state">loading</p><script src="http://127.0.0.1:${(server.address() as AddressInfo).port}/abroad.js"></script>`
+      + `<iframe id="af" src="http://127.0.0.1:${(server.address() as AddressInfo).port}/abroad-frame.html"></iframe>`); return;
+  }
+  if (url === '/abroad.js') { setTimeout(() => { res.setHeader('Content-Type', 'text/javascript'); res.end("document.getElementById('state').textContent = 'loaded'"); }, 50); return; }
+  if (url === '/abroad-frame.html') { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>Abroad frame</title>'); return; }
   if (['/article', '/results?s=shoes'].includes(url)) { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>Elsewhere</title>'); return; }
   res.writeHead(204); res.end();
 });
@@ -266,6 +274,15 @@ try {
     LATE_NAV: [['pendingRequests.set(event.requestId, false); /* SCRIPT_GUARD_LATE_TEST_POINT */', "if (event.resourceType === 'Document' && /\\/(?:payment|redirect-held)$/.test(event.request.url)) await new Promise(resolve => setTimeout(resolve, 1000)); pendingRequests.set(event.requestId, false);"], ['[...asked.values()].some(want => Date.now() - want.at < NAVIGATION_WAIT_MS) /* SCRIPT_GUARD_ASKED_TEST_POINT */', 'false']],
     LATE_JUDGED: [['pendingRequests.set(event.requestId, false); /* SCRIPT_GUARD_LATE_TEST_POINT */', "if (event.resourceType === 'Document' && /\\/(?:payment)$/.test(event.request.url)) await new Promise(resolve => setTimeout(resolve, 3500)); pendingRequests.set(event.requestId, false);"]],
     LATE_UNJUDGED: [['pendingRequests.set(event.requestId, false); /* SCRIPT_GUARD_LATE_TEST_POINT */', "if (event.resourceType === 'Document' && /\\/(?:payment)$/.test(event.request.url)) await new Promise(resolve => setTimeout(resolve, 3500)); pendingRequests.set(event.requestId, false);"], ['[...asked.values()] /* SCRIPT_GUARD_LATE_JUDGE_TEST_POINT */', '[]']],
+    // S1 (review 7): the guard goes on judging after the tab left the script's page, and blocks what the new page loads.
+    GONE: [['if (gone /* SCRIPT_GUARD_GONE_TEST_POINT */)', 'if (false)'], ['while (!gone && Date.now() < until', 'while (Date.now() < until']],
+    // C1 (review 7). Chrome never says who asked for a navigation to /payment: NO_INITIATOR must PASS (it is judged by its
+    // address), NO_INITIATOR_UNJUDGED (without that rule) must go red.
+    NO_INITIATOR: [['if (!initiators.has(sent.requestId))', "if (!initiators.has(sent.requestId) && !/\\/payment$/.test(sent.request.url))"]],
+    NO_INITIATOR_UNJUDGED: [['if (!initiators.has(sent.requestId))', "if (!initiators.has(sent.requestId) && !/\\/payment$/.test(sent.request.url))"],
+      [': document /* SCRIPT_GUARD_NO_INITIATOR_TEST_POINT */', ': false']],
+    // C5 (review 7): a key event at a text node is not judged.
+    KEY_TEXT: [['aimed = element(R.apply(natives.parentElement, target, []));', 'aimed = null;']],
     // S4: a label's control is not judged.
     LABEL: [['labelled(node) /* SCRIPT_GUARD_LABEL_TEST_POINT */', 'null'], ['labelled(element(self)) /* SCRIPT_GUARD_LABEL_TEST_POINT */', 'null']],
     // C3: at the ceiling the guard is removed, as before, instead of lingering.
@@ -409,6 +426,8 @@ try {
     ["document.querySelector('#f').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))", /enter-submits:pay/],
     ["document.querySelector('#q').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))", /key "Enter".*enter-submits:pay/],
     ["document.querySelector('#del').dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))", /key "Space".*delete/],
+    // A key event aimed at the text inside a control reaches the control's listeners: it is judged at the control.
+    ["document.querySelector('#del').firstChild.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))", /key "Space".*delete/],
     ["document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }))", /key "Delete".*enter-submits:delete/],
     ["location.href = '/checkout/pay'", /navigation to .*\/checkout\/pay/],
     ["location.assign('/payment')", /navigation to .*\/payment/],
@@ -756,6 +775,13 @@ try {
   await guarded("document.querySelector('#article').click(); 'went'");
   await waitFor(async () => (await read('location.pathname')) === '/article', 'the allowed link navigated', 5000)
     .catch(() => assert.fail('ASSERT_GUARD_ORDINARY_RUNS: an allowed link did not navigate'));
+  await reload();
+  // A link to another site: once the tab has left the script's page, what the new page loads is its own, and loads.
+  arrived.length = 0;
+  await guarded("document.querySelector('#abroad').click(); 'went'").catch(error => assert.fail(`ASSERT_GUARD_ORDINARY_RUNS: a link to another site (#abroad) failed: ${String(error)}`));
+  await waitFor(async () => (await read("document.querySelector('#state')?.textContent")) === 'loaded' && arrived.includes('GET /abroad-frame.html'), 'the other site loaded', 5000)
+    .catch(() => assert.fail(`ASSERT_GUARD_ORDINARY_RUNS: the page reached by a link to another site (#abroad) did not load: ${JSON.stringify(arrived)}`));
+  arrived.length = 0;
   await reload();
   await guarded("document.querySelector('#s').value = 'shoes'; document.querySelector('#search').requestSubmit(); 'sent'");
   await waitFor(async () => (await read('location.search')) === '?s=shoes', 'the allowed search submitted', 5000)

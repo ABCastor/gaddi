@@ -67,6 +67,10 @@ holds() { # <variant that must still pass> <what it shows>
   echo "HELD script guard $1: $2"
 }
 holds LATE_WAITS 'a navigation whose request comes a second late is waited for and judged'
+holds NO_INITIATOR 'a navigation Chrome never names an initiator for is judged by its address'
+falsify NO_INITIATOR_UNJUDGED ASSERT_GUARD_REFUSED - 'letting a navigation with no known initiator through' "ran: location.assign('/payment')"
+falsify KEY_TEXT ASSERT_GUARD_REFUSED - 'not judging a key event sent to the text inside a control' '.firstChild.dispatchEvent'
+falsify GONE ASSERT_GUARD_ORDINARY_RUNS 'ceiling' 'judging what another site loads after the tab moved there' '#abroad'
 falsify LATE_NAV ASSERT_GUARD_REFUSED - 'not waiting for a navigation that was asked for' "ran: location.href = '/redirect-held'"
 holds LATE_JUDGED 'a navigation whose request never came in time is judged by its address'
 falsify LATE_UNJUDGED ASSERT_GUARD_REFUSED - 'not judging a navigation whose request never came' "ran: location.assign('/payment')"
