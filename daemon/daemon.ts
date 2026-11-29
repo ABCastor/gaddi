@@ -285,8 +285,10 @@ const GUARD_ASK_LIMIT = 1000;
 // What the card for such a script says, so the user knows it is not a first run.
 const GUARD_ASK_STAKE = 'Gaddi already ran this script once and refused part of it. Approving runs all of it.';
 const guardRefusedScripts = new Map<string, number>();
-const guardScriptKey = (meta: CallMeta, tab: number, expression: string) =>
-  crypto.createHash('sha256').update(JSON.stringify([meta.caller, meta.chat ?? null, tab, expression])).digest('hex');
+// The page is part of the key: after the tab moved, the script is judged afresh there, so a money or account page
+// gets its own kind and its own line on the card.
+const guardScriptKey = (meta: CallMeta, tab: number, page: string, expression: string) =>
+  crypto.createHash('sha256').update(JSON.stringify([meta.caller, meta.chat ?? null, tab, cleanURL(page), expression])).digest('hex');
 
 async function gate({ kind, meta, detail, action, check, approval, capture, targetSelector, remoteScope, kindFacts, onWaive, stake }: { kind: string; meta: CallMeta; detail: string; action: ApprovalAction; check: PolicyCheck; approval: unknown; capture?: () => Promise<unknown>; targetSelector?: string;
   // The page and the raw name and destination the grant scan reads, kept beside the hold for remote approval.
@@ -865,7 +867,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
       if (check.outcome === 'hold' && args.expression.length > EVAL_WRITE_LIMIT)
         throw new Error(`a script to approve must be at most ${EVAL_WRITE_LIMIT} characters, so the card can show all of it`);
       args.write = true; detail = args.expression;
-      guardAskKey = guardScriptKey(meta, resolvedTab, args.expression);
+      guardAskKey = guardScriptKey(meta, resolvedTab, pageURL, args.expression);
       // SCRIPT-GUARD-ASK: with no facts no switch, site entry or grant applies (KIND-TABLE), so this call is held for its card.
       const askUser = (guardRefusedScripts.get(guardAskKey) ?? 0) > Date.now() /* SCRIPT_GUARD_ASK_TEST_POINT */;
       if (!askUser) kindFacts = { acting: pageURL, urls: [pageURL] };
