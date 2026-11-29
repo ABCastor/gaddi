@@ -56,3 +56,17 @@ falsify READ_CEILING ASSERT_GUARD_READ_CEILING 'ceiling' 'no second ceiling for 
 falsify DETACH ASSERT_GUARD_DETACHED 'read ceiling' "refusing the page's own calls once the debugger is gone"
 falsify BYPASS_SW ASSERT_GUARD_SERVICE_WORKER 'detached' "letting the page's service worker carry the script's requests"
 falsify HISTORY ASSERT_GUARD_HISTORY 'service worker' 'not judging history.back()'
+falsify KEY_BUS ASSERT_GUARD_ORDINARY_RUNS 'refuses' 'judging a key event sent to an event bus' 'new EventTarget()'
+falsify TYPED_KINDS ASSERT_GUARD_REFUSED - 'taking an event at a hidden or read-only field for typing' '#token'
+falsify FLYING ASSERT_GUARD_REFUSED - 'not following a navigation that was let through' '/redirect-slow'
+# The late navigation: its request reaches the guard a second late (the wait refuses it), then 3.5 s late (it is judged
+# by its address). Each defence alone must hold, and without it the navigation must be seen to run.
+holds() { # <variant that must still pass> <what it shows>
+  local log="tests/.state/logs/script-guard-$1.log"
+  if ! GADDI_GUARD_BREAK=$1 node tests/bridge/script-guard.ts >"$log" 2>&1; then cat "$log"; echo "FAIL script guard variant $1 did not hold"; exit 1; fi
+  echo "HELD script guard $1: $2"
+}
+holds LATE_WAITS 'a navigation whose request comes a second late is waited for and judged'
+falsify LATE_NAV ASSERT_GUARD_REFUSED - 'not waiting for a navigation that was asked for' "ran: location.href = '/redirect-held'"
+holds LATE_JUDGED 'a navigation whose request never came in time is judged by its address'
+falsify LATE_UNJUDGED ASSERT_GUARD_REFUSED - 'not judging a navigation whose request never came' "ran: location.assign('/payment')"

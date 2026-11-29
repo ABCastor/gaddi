@@ -11,16 +11,17 @@ mkdir -p "$COPY/tests/fixtures" "$COPY/tests/.state" "$REPO/tests/.state/logs"
 cp -R "$REPO/daemon" "$REPO/mcp" "$REPO/shared" "$REPO/policy" "$REPO/cli" "$COPY/"
 cp "$REPO"/tests/fixtures/*.ts "$COPY/tests/fixtures/"
 ln -s "$REPO/tests/mcp" "$COPY/tests/mcp"
-mutate() { # <name> <file> <exact text> <replacement> <check that must go red> <check that must still pass>
-  local name=$1 file=$2 marker=$3 replacement=$4 assertion=$5 before=$6
+mutate() { # <name> <file> <exact text> <replacement> <check that must go red> <check that must still pass> [<scenario>]
+  local name=$1 file=$2 marker=$3 replacement=$4 assertion=$5 before=$6 scenario=${7:-script-guard}
+  local red="^FAIL ASSERTION script-guard: $assertion"; [[ $scenario == script-guard ]] || red="^FAIL [A-Z_]+: $assertion"
   cp "$REPO/daemon/daemon.ts" "$COPY/daemon/daemon.ts"; cp "$REPO/daemon/script-guard.ts" "$COPY/daemon/script-guard.ts"
   if [[ $(grep -cF -- "$marker" "$COPY/$file") -ne 1 ]]; then echo "FAIL $name mutation point is missing"; exit 1; fi
   node -e 'const fs=require("fs"),[f,m,r]=process.argv.slice(1);fs.writeFileSync(f,fs.readFileSync(f,"utf8").replace(m,r))' "$COPY/$file" "$marker" "$replacement"
   local log="$REPO/tests/.state/logs/script-guard-$name-falsified.log"
-  if env -u GADDI_POLICY_OFF node "$COPY/tests/fixtures/broker-checks.ts" script-guard gated >"$log" 2>&1; then
+  if env -u GADDI_POLICY_OFF node "$COPY/tests/fixtures/broker-checks.ts" "$scenario" gated >"$log" 2>&1; then
     echo "FAIL $name did not fail $assertion"; exit 1
   fi
-  if ! grep -q "^FAIL ASSERTION script-guard: $assertion" "$log" || { [[ "$before" != - ]] && ! grep -q "^PASS $before" "$log"; } || grep -q '^INFRA ' "$log"; then
+  if ! grep -Eq "$red" "$log" || { [[ "$before" != - ]] && ! grep -q "^PASS $before" "$log"; } || grep -q '^INFRA ' "$log"; then
     cat "$log"; echo "FAIL $name falsification failed for an unrelated reason"; exit 1
   fi
   echo "FALSIFIED $name: it fails $assertion"
@@ -41,6 +42,9 @@ mutate deny-pattern daemon/daemon.ts "  if (check.outcome === 'deny') throw new 
 mutate ask-again daemon/daemon.ts "(guardRefusedScripts.get(guardAskKey) ?? 0) > Date.now() /* SCRIPT_GUARD_ASK_TEST_POINT */" "false" ASSERT_GUARD_ASKS_AGAIN ASSERT_GUARD_AUDITED
 # SCRIPT-GUARD-ASK: on a page whose own kind asks anyway, the card keeps that kind and its line.
 mutate ask-kind daemon/daemon.ts "(decideKind(policy, evalCheck, facts).allow || granted())) guardStake" "true) guardStake" ASSERT_GUARD_ASK_KEEPS_KIND ASSERT_GUARD_AUDITED
+# SCRIPT-GUARD-ASK: a chat's grant does not run the refused script guarded a second time either (checked in the kinds scenario,
+# where no switch allows scripts).
+mutate ask-grant daemon/daemon.ts "(decideKind(policy, evalCheck, facts).allow || granted())) guardStake" "decideKind(policy, evalCheck, facts).allow) guardStake" ASSERT_GUARD_ASK_GRANT - kinds
 # Invariant 5: every refusal is audited.
 mutate audit daemon/script-guard.ts "audit(audited); /* SCRIPT_GUARD_AUDIT_TEST_POINT */" "void audited;" ASSERT_GUARD_AUDITED ASSERT_GUARD_REFUSES
 # No setting lowers a deny.

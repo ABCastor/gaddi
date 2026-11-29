@@ -53,6 +53,7 @@ const PAGE = `<!doctype html><title>Guard fixture</title>
 <label><input type="radio" name="size" id="size-m" value="m"> Size M</label> <button id="add" aria-label="Add to cart">+</button>
 <a id="bare" href="#">Show reviews</a>
 <cart-item id="bus-item">Tee</cart-item> <input id="suggest" type="search" aria-label="Search">
+<input type="hidden" id="token" value="t"> <input id="code" readonly value="fixed" aria-label="Code">
 <form id="label-form" action="/submitted-label" method="post"><label id="label-pay" for="pay-hidden">Continue</label> <button id="pay-hidden" type="submit" aria-label="Pay now">Pay now</button></form>
 <script>
 const hit = what => navigator.sendBeacon('/hit?' + what);
@@ -91,6 +92,9 @@ window.app.cart = { remove: id => document.dispatchEvent(new CustomEvent('cart:r
 window.addEventListener('click', event => { if (event.target === window) fetch('/api/window-click', { method: 'POST' }); });
 document.getElementById('suggest').addEventListener('focus', () => fetch('/api/suggest', { method: 'POST' }));
 document.getElementById('suggest').addEventListener('input', () => fetch('/api/typed', { method: 'POST' }));
+// A hidden field and a read-only one that act on an event no person could cause by typing.
+document.getElementById('token').addEventListener('change', () => fetch('/api/hidden', { method: 'POST' }));
+document.getElementById('code').addEventListener('input', () => fetch('/api/readonly', { method: 'POST' }));
 </script>
 <script src="/other.js"></script>
 <script src="/lib.js"></script>`;
@@ -158,6 +162,7 @@ const server = http.createServer((req, res) => {
     setTimeout(() => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ items: [url] })); }, url.startsWith('/api/search-slow') ? 800 : 0); return;
   }
   // S5: redirects from an unheld address to a held one.
+  if (url === '/redirect-slow') { setTimeout(() => { res.writeHead(302, { Location: '/checkout/after-slow' }); res.end(); }, 600); return; }
   if (url === '/redirect-held' || url === '/redirect-307') { res.writeHead(url === '/redirect-held' ? 302 : 307, { Location: url === '/redirect-held' ? '/checkout/after-redirect' : '/checkout/after-307' }); res.end(); return; }
   if (['/article', '/results?s=shoes'].includes(url)) { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>Elsewhere</title>'); return; }
   res.writeHead(204); res.end();
@@ -248,6 +253,19 @@ try {
     DISPATCH: [['if (allowed || typedInto(self, type) /* SCRIPT_GUARD_DISPATCH_TEST_POINT */)', 'if (true)']],
     // Typing and focus events are not passed through: a search box's own post is taken for the script's.
     TYPED: [['if (allowed || typedInto(self, type) /* SCRIPT_GUARD_DISPATCH_TEST_POINT */)', 'if (allowed)']],
+    // S4 (review 6): a key event at a target that is no element is judged, and so refused as unreadable.
+    KEY_BUS: [['return false; /* SCRIPT_GUARD_KEY_BUS_TEST_POINT */', 'void 0;']],
+    // F4 (review 6): an event at a hidden, read-only or disabled field counts as typing.
+    TYPED_KINDS: [[", 'hidden', 'password' /* SCRIPT_GUARD_TYPED_KINDS_TEST_POINT */]", ']'], ['return false; /* SCRIPT_GUARD_TYPED_STATE_TEST_POINT */', 'void 0;']],
+    // F2 (review 6): a navigation let through is not followed, so its redirect comes after the guard is gone.
+    FLYING: [['if (run && judged && document && event.networkId /* SCRIPT_GUARD_FLYING_TEST_POINT */)', 'if (false)']],
+    // The late navigation (F1 of review 6). Each of these makes the request of a navigation to /payment (and, at one
+    // second, to /redirect-held) reach the guard late, as on a busy machine. LATE_WAITS and LATE_JUDGED must PASS: the
+    // wait alone, then the judgement by address alone, still refuse it. LATE_NAV and LATE_UNJUDGED must go red.
+    LATE_WAITS: [['pendingRequests.set(event.requestId, false); /* SCRIPT_GUARD_LATE_TEST_POINT */', "if (event.resourceType === 'Document' && /\\/(?:payment|redirect-held)$/.test(event.request.url)) await new Promise(resolve => setTimeout(resolve, 1000)); pendingRequests.set(event.requestId, false);"], ['[...asked.values()] /* SCRIPT_GUARD_LATE_JUDGE_TEST_POINT */', '[]']],
+    LATE_NAV: [['pendingRequests.set(event.requestId, false); /* SCRIPT_GUARD_LATE_TEST_POINT */', "if (event.resourceType === 'Document' && /\\/(?:payment|redirect-held)$/.test(event.request.url)) await new Promise(resolve => setTimeout(resolve, 1000)); pendingRequests.set(event.requestId, false);"], ['[...asked.values()].some(want => Date.now() - want.at < NAVIGATION_WAIT_MS) /* SCRIPT_GUARD_ASKED_TEST_POINT */', 'false']],
+    LATE_JUDGED: [['pendingRequests.set(event.requestId, false); /* SCRIPT_GUARD_LATE_TEST_POINT */', "if (event.resourceType === 'Document' && /\\/(?:payment)$/.test(event.request.url)) await new Promise(resolve => setTimeout(resolve, 3500)); pendingRequests.set(event.requestId, false);"]],
+    LATE_UNJUDGED: [['pendingRequests.set(event.requestId, false); /* SCRIPT_GUARD_LATE_TEST_POINT */', "if (event.resourceType === 'Document' && /\\/(?:payment)$/.test(event.request.url)) await new Promise(resolve => setTimeout(resolve, 3500)); pendingRequests.set(event.requestId, false);"], ['[...asked.values()] /* SCRIPT_GUARD_LATE_JUDGE_TEST_POINT */', '[]']],
     // S4: a label's control is not judged.
     LABEL: [['labelled(node) /* SCRIPT_GUARD_LABEL_TEST_POINT */', 'null'], ['labelled(element(self)) /* SCRIPT_GUARD_LABEL_TEST_POINT */', 'null']],
     // C3: at the ceiling the guard is removed, as before, instead of lingering.
@@ -483,6 +501,9 @@ try {
     ["document.querySelector('#bus-item').dispatchEvent(new CustomEvent('remove', { bubbles: true }))", /DELETE request to .*\/api\/bus-remove \(denied: request-method:DELETE/],
     ["app.cart.remove(7)", /POST request to .*\/api\/bus \(denied: request-method:POST/],
     ["window.dispatchEvent(new MouseEvent('click'))", /POST request to .*\/api\/window-click \(denied: request-method:POST/],
+    // An input or change event at a field nobody can type into is not typing: the page's answer is the script's.
+    ["document.querySelector('#token').dispatchEvent(new Event('change', { bubbles: true }))", /POST request to .*\/api\/hidden \(denied: request-method:POST/],
+    ["document.querySelector('#code').dispatchEvent(new Event('input', { bubbles: true }))", /POST request to .*\/api\/readonly \(denied: request-method:POST/],
     // S4: a label that clicks a submit button: the button is judged by its own name, and as its form's submit.
     ["document.querySelector('#label-pay').click()", /click “Pay now” \(held: verb:pay/],
     // C6: requests Chrome records with no stack: a ping (a POST), a refresh to a held page.
@@ -494,6 +515,8 @@ try {
     ["fetch('/redirect-held').then(r => r.status, e => e.name)", /request to .*\/checkout\/after-redirect \(held: url-pattern/],
     ["fetch('/redirect-307', { method: 'POST', body: 'x' })", /POST request to .*\/redirect-307 \(denied: request-method:POST/],
     ["location.href = '/redirect-held'", /navigation to .*\/checkout\/after-redirect \(held: url-pattern/],
+    // A redirect that comes long after its first request was let through still finds the guard.
+    ["location.href = '/redirect-slow'", /navigation to .*\/checkout\/after-slow \(held: url-pattern/],
     // C7: the markup parser Document.parseHTMLUnsafe, next to DOMParser.
     [`document.body.append(...Document.parseHTMLUnsafe('<img src="/missing.png" onerror="navigator.sendBeacon(\\'/api/p\\')">').body.childNodes)`, /\(parseHTMLUnsafe\) \(denied: script-markup/],
     // F4 (the rest of it): a link or a form that opens a new tab is judged by its control and address.
@@ -539,7 +562,7 @@ try {
     await settle();
     const now = await pageState().catch(error => `unreadable: ${String(error)}`);
     // An allowed read the script made on the way (the data a deferred click waited for) is not an action.
-    const acts = arrived.filter(call => !['GET /data.json', 'GET /redirect-held'].includes(call));
+    const acts = arrived.filter(call => !['GET /data.json', 'GET /redirect-held', 'GET /redirect-slow'].includes(call));
     if (opened.some(socket => socket.includes('/checkout/'))) acts.push(`opened ${JSON.stringify(opened)}`);
     opened.length = 0;
     if (acts.length || JSON.stringify(now) !== JSON.stringify(initial)) {
@@ -617,6 +640,8 @@ try {
       + " if (!fired) q.dispatchEvent(new FocusEvent('focus')); q.blur(); return 'focused' })()", 'focused', ['POST /api/suggest']],
     ["(() => { const q = document.querySelector('#suggest'); q.value = 'tee'; q.dispatchEvent(new Event('input', { bubbles: true })); const v = q.value; q.value = ''; return v })()",
       'tee', ['POST /api/typed']],
+    // A key event sent to something that is no element (an event bus) presses no key and is not refused.
+    ["new EventTarget().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))", true, []],
     // A CSS image the page loads with no script on its stack (an ordinary stackless read) still loads.
     ["(async () => { document.body.style.backgroundImage = 'url(/data.json?css)'; await new Promise(r => setTimeout(r, 200)); document.body.style.backgroundImage = ''; return 'styled' })()",
       'styled', ['GET /data.json?css']],

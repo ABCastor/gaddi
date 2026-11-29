@@ -260,7 +260,11 @@ export function pageGuard(nonce: string, frame = false, ceiling = 0, secret = ''
     } catch { key = ''; }
     const name = key === ' ' ? 'Space' : key || 'Unidentified';
     const chord = `${meta ? 'Meta+' : ''}${ctrl ? 'Control+' : ''}${alt ? 'Alt+' : ''}${shift ? 'Shift+' : ''}${name}`;
-    judge({ action: 'key', via: `${via}:${type}`, key: chord }, node ?? (target === win || target === win.document ? deepActive(win.document) : null));
+    // A key event aimed at something that is no element (an event bus, a shadow root) presses no key: it is the script's
+    // own event, and what the page does in answer is judged where it acts.
+    const aimed = node ?? (target === win || target === win.document ? deepActive(win.document) : null);
+    if (!aimed) return false; /* SCRIPT_GUARD_KEY_BUS_TEST_POINT */
+    judge({ action: 'key', via: `${via}:${type}`, key: chord }, aimed);
     return true;
   }
   // What the browser tools themselves cause ungated when they type into or focus a field: an input or change event at
@@ -272,13 +276,17 @@ export function pageGuard(nonce: string, frame = false, ceiling = 0, secret = ''
     if (FOCUS.includes(type)) return true;
     if (!CHANGES.includes(type)) return false;
     let tag = '', kind = '';
-    try { tag = R.apply(natives.tagName, node, []); kind = tag === 'INPUT' ? R.apply(natives.inputType, node, []) : ''; } catch { return false; }
-    return tag === 'TEXTAREA' || tag === 'INPUT' && !['checkbox', 'radio', 'submit', 'button', 'image', 'reset', 'file'].includes(kind);
+    try {
+      tag = R.apply(natives.tagName, node, []); kind = tag === 'INPUT' ? R.apply(natives.inputType, node, []) : '';
+      // Only a field a person could type into: not a hidden one, nor one the page has made read-only or disabled.
+      if (R.apply(natives.hasAttribute, node, ['readonly']) || R.apply(natives.hasAttribute, node, ['disabled'])) return false; /* SCRIPT_GUARD_TYPED_STATE_TEST_POINT */
+    } catch { return false; }
+    return tag === 'TEXTAREA' || tag === 'INPUT' && !['checkbox', 'radio', 'submit', 'button', 'image', 'reset', 'file', 'hidden', 'password' /* SCRIPT_GUARD_TYPED_KINDS_TEST_POINT */].includes(kind);
   }
   function wrap(owner: object, key: string, apply: (target: (...args: unknown[]) => unknown, self: unknown, args: unknown[]) => unknown) {
     const desc = O.getOwnPropertyDescriptor(owner, key);
     if (!desc || typeof desc.value !== 'function') return;
-    // A Proxy keeps the native's name, length and toString: the page sees no difference.
+    // A Proxy keeps the native's name and length (its toString reads `function () { [native code] }`, without the name).
     const wrapped = new P(desc.value, { apply });
     O.defineProperty(owner, key, { ...desc, value: wrapped });
     restores.push(() => { if (O.getOwnPropertyDescriptor(owner, key)?.value === wrapped) O.defineProperty(owner, key, desc); });
@@ -653,8 +661,12 @@ export async function guardedEvaluate(tab: number, send: CDPSend, expression: st
   // at the network by its own frames, and nothing the page leaves behind can be spent by the script. (Without Runtime,
   // Chrome records only the wrapper's frame, which earlier versions answered with one-shot passes.)
   let topFrame = '', currentTop = '', paused: string | undefined, lastRequest = Date.now();
-  // When the page last asked for a navigation whose request has not reached the network yet (0: none is awaited).
-  let navigationAsked = 0;
+  // The navigations the page asked for whose request has not reached the network yet, by frame (Chrome says one was
+  // asked for before its request exists), and the last document request seen per frame (the two can arrive either way
+  // round). `flying`: the script's document requests let through and not answered yet, whose redirects are still to come.
+  const asked = new Map<string, { url: string; at: number }>();
+  const lastDocument = new Map<string, { url: string; at: number }>();
+  const flying = new Set<string>();
   // What the script's judged calls came to (for the ceiling's message), and when it last read from the network.
   let allowedCalls = 0, refusedCalls = 0, lastOwnRead = 0;
   const ownReads = new Set<string>();
@@ -770,9 +782,9 @@ export async function guardedEvaluate(tab: number, send: CDPSend, expression: st
   // A load the script started (location, a link it clicked, an element it inserted, a request through a function the
   // guard never wrapped) is judged as a goto to that address would be. The page's own loads pass untouched.
   async function onRequest(event: Protocol.Fetch.requestPausedPayload) {
-    pendingRequests.set(event.requestId, false);
+    pendingRequests.set(event.requestId, false); /* SCRIPT_GUARD_LATE_TEST_POINT */
     lastRequest = Date.now();
-    if (event.resourceType === 'Document') navigationAsked = 0;
+    if (event.resourceType === 'Document') { asked.delete(event.frameId); lastDocument.set(event.frameId, { url: event.request.url, at: Date.now() }); }
     let initiator = event.networkId ? initiators.get(event.networkId) : undefined;
     for (let waited = 0; !initiator && event.networkId && waited < 150; waited += 10) {
       await new Promise(resolve => setTimeout(resolve, 10)); initiator = initiators.get(event.networkId);
@@ -801,8 +813,12 @@ export async function guardedEvaluate(tab: number, send: CDPSend, expression: st
           : { kind: 'request', via: 'stackless', url: event.request.url, method, at })).run;
       }
     }
+    const judged = pendingRequests.get(event.requestId);
     if (!pendingRequests.delete(event.requestId)) return;
     lastRequest = Date.now();
+    // A navigation of the script's that was let through is followed until it is answered: a redirect is a new request,
+    // judged again, and must find the guard still there.
+    if (run && judged && document && event.networkId /* SCRIPT_GUARD_FLYING_TEST_POINT */) flying.add(event.networkId);
     if (run) await send('Fetch.continueRequest', { requestId: event.requestId }).catch(() => {});
     // An aborted navigation leaves the page where it is; a blocked load fails as an ad blocker's would.
     else await send('Fetch.failRequest', { requestId: event.requestId, errorReason: event.resourceType === 'Document' ? 'Aborted' : 'BlockedByClient' }).catch(() => {});
@@ -815,16 +831,25 @@ export async function guardedEvaluate(tab: number, send: CDPSend, expression: st
       // A script the guarded script made (eval, new Function) is the script's too.
       else if (parsed.url === scriptURL || parsed.stackTrace?.callFrames.some(frame => ownScripts.has(frame.scriptId))) ownScripts.add(parsed.scriptId);
     } else if (method === 'Debugger.paused') void onPaused(data as Protocol.Debugger.pausedPayload);
-    else if (method === 'Page.frameRequestedNavigation' || method === 'Page.frameScheduledNavigation') navigationAsked = Date.now();
-    else if (method === 'Page.frameClearedScheduledNavigation') navigationAsked = 0;
+    else if (method === 'Page.frameRequestedNavigation') {
+      const want = data as Protocol.Page.frameRequestedNavigationPayload;
+      // Only a navigation of this tab to a web address makes a request to wait for: not a new tab or a download, not
+      // a javascript:, blob: or mailto: link, not a move within the document, and not one whose request already came.
+      const seen = lastDocument.get(want.frameId);
+      const within = want.frameId === topFrame && want.url.includes('#') && want.url.split('#')[0] === currentTop.split('#')[0];
+      if (want.disposition === 'currentTab' && /^https?:/i.test(want.url) && !within && !(seen && seen.url === want.url && Date.now() - seen.at < 2000))
+        asked.set(want.frameId, { url: want.url, at: Date.now() });
+    } else if (method === 'Page.frameDetached') asked.delete((data as Protocol.Page.frameDetachedPayload).frameId);
     else if (method === 'Page.navigatedWithinDocument') {
       const moved = data as Protocol.Page.navigatedWithinDocumentPayload;
-      navigationAsked = 0;
+      // The page's own replaceState is not the navigation that was asked for: only a move to that address answers it.
+      if (asked.get(moved.frameId)?.url === moved.url) asked.delete(moved.frameId);
       if (moved.frameId === topFrame) currentTop = moved.url;
     } else if (method === 'Page.frameNavigated') {
       const { frame } = data as Protocol.Page.frameNavigatedPayload;
       if (frame.id === topFrame) currentTop = `${frame.url}${frame.urlFragment ?? ''}`;
-    } else if (method === 'Runtime.executionContextCreated') {
+    } else if (method === 'Network.responseReceived') flying.delete((data as Protocol.Network.responseReceivedPayload).requestId);
+    else if (method === 'Runtime.executionContextCreated') {
       // A frame's own world, which may hold a frame guard to remove at the end (one of another origin on this site
       // included, which the top document cannot reach).
       const { context } = data as Protocol.Runtime.executionContextCreatedPayload;
@@ -836,6 +861,7 @@ export async function guardedEvaluate(tab: number, send: CDPSend, expression: st
     } else if (method === 'Fetch.requestPaused') void onRequest(data as Protocol.Fetch.requestPausedPayload);
     else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
       const { requestId } = data as { requestId: string };
+      flying.delete(requestId);
       if (ownReads.delete(requestId)) lastOwnRead = Date.now();
     }
   };
@@ -921,12 +947,18 @@ export async function guardedEvaluate(tab: number, send: CDPSend, expression: st
       .catch(() => undefined));
     // A navigation the script asked for reaches the network a moment after the script returns: the guard stays until
     // the tab's requests have been quiet for 200 ms and none waits on a verdict, so it is judged, not lost.
-    // Invariant: a navigation the page asked for during the run is never left to happen after the guard is gone. Chrome
+    // Invariant: a navigation asked for during the run is never left to happen unjudged after the guard is gone. Chrome
     // says when one is asked for, before its request exists; the guard waits for that request (on a busy machine it can
-    // come seconds later) and judges it, and one that still has not come is cancelled.
-    const asked = () => navigationAsked !== 0 && Date.now() - navigationAsked < NAVIGATION_WAIT_MS;
-    while (Date.now() < until && (pendingRequests.size || Date.now() - lastRequest < 200 || asked())) await new Promise(resolve => setTimeout(resolve, 20));
-    if (navigationAsked !== 0) await send('Page.stopLoading').catch(() => {});
+    // come seconds later) and judges it, and follows one it let through until it is answered.
+    const awaited = () => [...asked.values()].some(want => Date.now() - want.at < NAVIGATION_WAIT_MS) /* SCRIPT_GUARD_ASKED_TEST_POINT */;
+    while (Date.now() < until && (pendingRequests.size || flying.size || Date.now() - lastRequest < 200 || awaited())) await new Promise(resolve => setTimeout(resolve, 20));
+    // One whose request never came cannot be told the script's from the page's: it is judged by its address, as a
+    // navigation Chrome records with no stack is. Allowed, it is left to happen; refused, it is cancelled (which also
+    // stops what the page is still loading) and the refusal is reported with the others.
+    let stop = false;
+    for (const want of [...asked.values()] /* SCRIPT_GUARD_LATE_JUDGE_TEST_POINT */) if (!(await verdictFor({ kind: 'navigate', via: 'late', url: want.url, at: currentTop })).run) { refusedCalls++; stop = true; }
+    // (Raced against the ceiling: a page's "leave this page?" dialog can hold Chrome's answer.)
+    if (stop) await bounded(send('Page.stopLoading').catch(() => undefined));
     return evaluated;
   } finally {
     session.done = true;

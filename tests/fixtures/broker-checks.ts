@@ -3290,6 +3290,15 @@ async function kindChecks(c: Client, b: Bridge) {
       const reply = await script(7, { session, caller: 'kind-agent' });
       assert.equal(reply.error, undefined, `a granted script runs: ${JSON.stringify(reply.error)}`);
       assert.equal(typeof (evals().at(-1)?.params as { guard?: { id?: unknown } } | undefined)?.guard?.id, 'string', 'under the script guard');
+      // SCRIPT-GUARD-ASK under a grant: the script the guard refused part of, sent again, is held for its card; the
+      // grant does not run it guarded a second time.
+      b.control.guardActions = [{ kind: 'click', via: 'click', target: { name: 'Pay now', tag: 'button', role: 'button', href: '', choice: false,
+        committed: null, submitName: '', keyChoices: [], spaceName: '', composer: [] } }];
+      const part = await script(7, { session, caller: 'kind-agent' });
+      assert.match(String(part.error?.message), /^SCRIPT_GUARD: 1 action refused/, `ASSERT_GUARD_ASK_GRANT: the guard refuses part ${JSON.stringify(part.error)}`);
+      const sent = evals().length;
+      assert.equal((await script(7, { session, caller: 'kind-agent' })).error?.code, 'held', 'ASSERT_GUARD_ASK_GRANT: sent again, it is held for its card');
+      assert.equal(evals().length, sent, 'ASSERT_GUARD_ASK_GRANT: nothing reached the page');
     });
     await at(`${SITE}/payment`, undefined, async () => assert.equal((await script(7, { session, caller: 'kind-agent' })).error?.code, 'held'));
     lifetime.conn.destroy();
