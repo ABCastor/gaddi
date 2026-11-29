@@ -29,3 +29,14 @@ falsify REALM ASSERT_GUARD_REFUSED - "marking a frame's window instead of its na
 falsify RELOADED ASSERT_GUARD_REFUSED - 'not guarding a frame as it loads' 'frames[0].location.reload(); await'
 falsify SAME_PAGE ASSERT_GUARD_SAME_PAGE runs 'running the script on whatever page the tab is on'
 falsify PAGE_OWN_PASS ASSERT_GUARD_ORDINARY_RUNS refuses "taking the page's own beacon for the script's" "setTimeout(() => document.querySelector('#next').click(), 20)"
+falsify BLANK ASSERT_GUARD_REFUSED - "an empty address reported as about:blank" "fetch('', { method: 'POST', body: 'x' })"
+falsify TWICE ASSERT_GUARD_ONE_METHOD runs "fetch's method read again by the native" "window.fetch('/data.json', { method: { n: 0"
+falsify AT ASSERT_GUARD_REFUSED - 'judging every action on the address the script started on' "history.pushState({}, '', '/account/billing'); document"
+falsify OPENER ASSERT_GUARD_OPENER 'one method' 'running in a tab another page opened'
+falsify WORKER ASSERT_GUARD_REFUSED - 'not refusing a worker' "new Worker('/w.js')"
+falsify MARKUP ASSERT_GUARD_REFUSED - 'not judging markup the page runs as code' 'insertAdjacentHTML'
+falsify PASS_EXPIRY ASSERT_GUARD_REFUSED - "a page's pass that never expires" '/api/pass'
+falsify NEW_DOCUMENT ASSERT_GUARD_REFUSED - "guarding a frame's new document only from its load event" 'inner-slow.html'
+falsify FRAME_TEARDOWN ASSERT_GUARD_LEAVES_PAGE opener 'leaving the frame guards in place'
+falsify SUBMITS ASSERT_GUARD_REFUSED - "not judging a submit button's click as its form's submit" "#go-new"
+falsify SOCKET_OPEN ASSERT_GUARD_REFUSED - 'not judging the opening of a WebSocket' 'checkout/socket'

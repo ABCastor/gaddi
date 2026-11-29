@@ -15,6 +15,10 @@ export function guardPageOf(params) {
     return page;
 }
 const withoutHash = (url) => url.replace(/#.*$/s, '');
+// How long the page's own request a wrapper let through leaves its pass for the network half (S2).
+const PASS_MS = 2000;
+const OPENED = 'SCRIPT_GUARD: this tab was opened by another page, which a script here could reach and act in out of Gaddi\'s sight, so nothing ran.'
+    + ' Use the browser tools, or a script the user approves on its card.';
 const MOVED = 'SCRIPT_GUARD: the tab is no longer on the page Gaddi judged this script for (it navigated in between), so nothing ran.'
     + ' Read the page again and retry.';
 export function guardOf(params) {
@@ -65,8 +69,13 @@ function ask(session, action) {
 // with, in this window and in every same-origin frame it can reach, and returns the handle the extension drains and
 // removes it with. Each wrapper reads what it needs with natives taken here, before the script runs, so a script
 // cannot make the guard see one control or address and the page act on another.
-export function pageGuard(nonce) {
+export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
     const top = globalThis;
+    // Frame mode (SCRIPT-GUARD S3): run by Page.addScriptToEvaluateOnNewDocument in every new document of a frame of the
+    // tab while a guarded script runs, before any of that document's own code, so its natives are guarded from its
+    // first moment, not from its load event. The top document is guarded by the instance the script runs with.
+    if (frame && top === top.top)
+        return undefined;
     const O = Object, R = Reflect, P = Proxy, now = Date.now, realSetTimeout = top.setTimeout.bind(top);
     const getter = (proto, key) => {
         for (let at = proto; at; at = O.getPrototypeOf(at)) {
@@ -76,6 +85,7 @@ export function pageGuard(nonce) {
         }
         throw new TypeError(`no native ${key}`);
     };
+    const trustedOf = (win) => { const value = win.TrustedHTML; return typeof value === 'function' ? value : undefined; };
     const natives = {
         target: getter(Event.prototype, 'target'), type: getter(Event.prototype, 'type'), key: getter(KeyboardEvent.prototype, 'key'),
         meta: getter(KeyboardEvent.prototype, 'metaKey'), ctrl: getter(KeyboardEvent.prototype, 'ctrlKey'),
@@ -90,8 +100,11 @@ export function pageGuard(nonce) {
         inputAction: getter(HTMLInputElement.prototype, 'formAction'), requestURL: getter(Request.prototype, 'url'),
         requestMethod: getter(Request.prototype, 'method'), socketURL: getter(WebSocket.prototype, 'url'),
         tagName: getter(Element.prototype, 'tagName'), inputType: getter(HTMLInputElement.prototype, 'type'),
-        frameWindow: getter(HTMLIFrameElement.prototype, 'contentWindow'),
+        frameWindow: getter(HTMLIFrameElement.prototype, 'contentWindow'), attrName: getter(Attr.prototype, 'name'),
+        buttonType: getter(HTMLButtonElement.prototype, 'type'), buttonForm: getter(HTMLButtonElement.prototype, 'form'),
+        inputForm: getter(HTMLInputElement.prototype, 'form'),
         URL, href: getter(URL.prototype, 'href'), String, Error, WeakSet, Set, Map, AbortController, AbortSignal,
+        trustedToString: trustedOf(top)?.prototype.toString,
     };
     const CLICKS = ['click', 'auxclick', 'dblclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup'];
     const KEYS = ['keydown', 'keypress', 'keyup'];
@@ -135,14 +148,9 @@ export function pageGuard(nonce) {
     catch {
         return null;
     } };
-    function absolute(raw, win) {
-        let text;
-        try {
-            text = raw instanceof win.Request ? R.apply(natives.requestURL, raw, []) : raw instanceof win.URL ? R.apply(natives.href, raw, []) : natives.String(raw ?? '');
-        }
-        catch {
-            text = '';
-        }
+    // An address resolved as the browser resolves it, against the document's base. The caller converts the argument to
+    // a string exactly once (undefined is "undefined", as the browser reads it) and hands that string to the native.
+    function resolve(text, win) {
         try {
             return R.apply(natives.href, new natives.URL(text, R.apply(natives.baseURI, win.document, [])), []);
         }
@@ -170,11 +178,33 @@ export function pageGuard(nonce) {
         }
         return R.apply(natives.formAction, form, []);
     }
+    // A click on a submit button also submits its form: it is judged as that submit too (its button and its action
+    // address), so a form that posts into another tab (target=_blank), which this tab's network never sees, is judged.
+    function judgeSubmits(node, via) {
+        if (!node || !active)
+            return;
+        let form = null;
+        try {
+            const tag = R.apply(natives.tagName, node, []);
+            if (tag === 'BUTTON' && R.apply(natives.buttonType, node, []) === 'submit')
+                form = R.apply(natives.buttonForm, node, []);
+            else if (tag === 'INPUT' && ['submit', 'image'].includes(R.apply(natives.inputType, node, [])))
+                form = R.apply(natives.inputForm, node, []);
+        }
+        catch {
+            form = null;
+        }
+        if (form)
+            judge({ action: 'submit', via: `${via}:submits`, submitter: true, url: submitURL(form, node) }, node);
+    }
     function judgeEvent(target, event, type, via, win) {
         const node = element(target);
         if (CLICKS.includes(type)) {
-            if (node)
+            if (node) {
                 judge({ action: 'click', via: `${via}:${type}` }, node);
+                if (type === 'click')
+                    judgeSubmits(node, via);
+            }
             return;
         }
         if (CHANGES.includes(type)) {
@@ -243,6 +273,39 @@ export function pageGuard(nonce) {
         restores.push(() => { if (O.getOwnPropertyDescriptor(owner, key)?.get === get)
             O.defineProperty(owner, key, desc); });
     }
+    function wrapSetter(owner, key, before) {
+        const desc = O.getOwnPropertyDescriptor(owner, key);
+        if (!desc || typeof desc.set !== 'function')
+            return;
+        const set = new P(desc.set, { apply(target, self, args) { return R.apply(target, self, active ? [before(self, args[0])] : args); } });
+        O.defineProperty(owner, key, { ...desc, set });
+        restores.push(() => { if (O.getOwnPropertyDescriptor(owner, key)?.set === set)
+            O.defineProperty(owner, key, desc); });
+    }
+    function wrapConstruct(owner, key, construct) {
+        const desc = O.getOwnPropertyDescriptor(owner, key);
+        if (!desc || typeof desc.value !== 'function')
+            return;
+        const wrapped = new P(desc.value, { construct });
+        O.defineProperty(owner, key, { ...desc, value: wrapped });
+        restores.push(() => { if (O.getOwnPropertyDescriptor(owner, key)?.value === wrapped)
+            O.defineProperty(owner, key, desc); });
+    }
+    // SCRIPT-GUARD invariant 12: markup with an event-handler attribute, a script element or a srcdoc frame runs later as
+    // the page's own code, which the guard cannot tie to the script; a script may not write it. Only a string that
+    // could hold one stops at the guard (the page's own markup almost never does), and is judged as the script's or the page's.
+    const RUNS_AS_CODE = /<\s*script\b|[\s"'\/]on[a-z]+\s*=|\bsrcdoc\s*=/i;
+    function markupText(value, win) {
+        // A TrustedHTML is passed on as it is (a page that enforces Trusted Types needs it); its text is read with the native.
+        const Trusted = trustedOf(win);
+        if (natives.trustedToString && Trusted && value instanceof Trusted)
+            return { text: R.apply(natives.trustedToString, value, []), pass: value };
+        // null is passed on as it is: innerHTML and outerHTML read it as '' and the rest as "null", as without the guard.
+        if (value === null || typeof value === 'string')
+            return { text: value ?? '', pass: value };
+        const text = natives.String(value);
+        return { text, pass: text };
+    }
     function guardWindow(win) {
         const realm = win.HTMLElement.prototype;
         if (guarded.has(realm))
@@ -250,6 +313,7 @@ export function pageGuard(nonce) {
         guarded.add(realm);
         wrap(win.HTMLElement.prototype, 'click', (target, self, args) => {
             judge({ action: 'click', via: 'click' }, element(self));
+            judgeSubmits(element(self), 'click');
             passing++;
             try {
                 return R.apply(target, self, args);
@@ -308,43 +372,134 @@ export function pageGuard(nonce) {
             win.addEventListener(type, listener, true);
             restores.push(() => win.removeEventListener(type, listener, true));
         }
-        // The method a request would send, read once with the natives: fetch's init or its Request, XHR's first argument;
-        // a beacon always POSTs. The network half reads Chrome's own record of it again (invariant 7).
-        const methodOf = (via, args) => {
-            try {
-                if (via === 'xhr')
-                    return natives.String(args[0]);
-                if (via !== 'fetch')
-                    return 'POST';
-                const init = args[1];
-                if (init != null && init.method !== undefined)
-                    return natives.String(init.method);
-                return args[0] instanceof win.Request ? R.apply(natives.requestMethod, args[0], []) : 'GET';
-            }
-            catch {
-                return '';
-            }
-        };
-        const request = (via, index) => (target, self, args) => {
+        // SCRIPT-GUARD invariant 8: window.open (and document.open with a window's three arguments) is refused by the
+        // broker whatever the address, so the script never holds a window the guard does not watch. No address (a blank
+        // popup the script could point anywhere afterwards) is judged as about:blank.
+        const open = (target, self, args) => {
             if (active) {
-                // The address is read once, here, and that string is what the native call gets. No address (a blank popup the
-                // script could point anywhere afterwards) is judged as about:blank, and left as given.
-                const given = args[index], blank = given === undefined || given === null || given === '';
-                const url = blank ? 'about:blank' : absolute(given, win);
-                if (!blank && !(given instanceof win.Request))
-                    args = [...args.slice(0, index), url, ...args.slice(index + 1)];
-                // SCRIPT-GUARD invariant 8: window.open (and document.open with a window's three arguments) is refused by the
-                // broker whatever the address, so the script never holds a window the guard does not watch.
-                judge(via === 'open' ? { action: 'open', via, url } : { action: 'request', via, url, method: methodOf(via, args) }, null);
+                const given = args[0], blank = given === undefined || given === null || given === '';
+                const url = blank ? 'about:blank' : resolve(natives.String(given), win);
+                if (!blank)
+                    args = [url, ...args.slice(1)];
+                judge({ action: 'open', via: 'open', url }, null);
             }
             return R.apply(target, self, args);
         };
-        wrap(win, 'fetch', request('fetch', 0));
-        wrap(win, 'open', request('open', 0));
-        const documentOpen = request('open', 0);
-        wrap(win.Document.prototype, 'open', (target, self, args) => args.length >= 3 ? documentOpen(target, self, args) : R.apply(target, self, args));
+        // XHR and beacons: each argument the guard reads is converted once, and that string is what the native gets, so
+        // the guard and Chrome see one method and one address (F1, F2). An empty address is the document's own, as the
+        // browser resolves it. Too few arguments: the native throws, as it would.
+        const request = (via, index) => (target, self, args) => {
+            if (active && args.length > index) {
+                args = [...args];
+                const method = via === 'xhr' ? natives.String(args[0]) : 'POST';
+                if (via === 'xhr')
+                    args[0] = method;
+                const url = resolve(natives.String(args[index]), win);
+                args[index] = url;
+                judge({ action: 'request', via, url, method }, null);
+            }
+            return R.apply(target, self, args);
+        };
+        // fetch: the request is built once with this realm's own Request, as fetch itself would build it from the same
+        // arguments; its method and address are read through the native getters, and that Request object is what the
+        // native fetch sends. Chrome's record of a fetch shows the wrapper, not the script, so the network half does not
+        // check it again: what is read here is what goes out.
+        const NativeRequest = win.Request, NativePromise = win.Promise, reject = win.Promise.reject;
+        wrap(win, 'fetch', (target, self, args) => {
+            if (!active)
+                return R.apply(target, self, args);
+            let built;
+            try {
+                built = R.construct(NativeRequest, args.slice(0, 2));
+            }
+            catch (error) {
+                return R.apply(reject, NativePromise, [error]);
+            }
+            judge({ action: 'request', via: 'fetch', url: R.apply(natives.requestURL, built, []), method: R.apply(natives.requestMethod, built, []) }, null);
+            return R.apply(target, self, [built]);
+        });
+        wrap(win, 'open', open);
+        wrap(win.Document.prototype, 'open', (target, self, args) => args.length >= 3 ? open(target, self, args) : R.apply(target, self, args));
         wrap(win.XMLHttpRequest.prototype, 'open', request('xhr', 1));
         wrap(win.Navigator.prototype, 'sendBeacon', request('beacon', 0));
+        // Opening a WebSocket is its handshake, judged as a read of its address (S4): a deny-rule host or a held address is
+        // never reached. The address is converted once and resolved, and that is what the native gets.
+        wrapConstruct(win, 'WebSocket', (target, args, newTarget) => {
+            if (active && args.length) {
+                args = [...args];
+                const url = resolve(natives.String(args[0]), win).replace(/^http(s?):/i, 'ws$1:');
+                args[0] = url;
+                judge({ action: 'request', via: 'websocket-open', url, method: 'GET' }, null);
+            }
+            return R.construct(target, args, newTarget);
+        });
+        // SCRIPT-GUARD invariant 11: a worker of any kind is refused (F5).
+        const worker = (via) => (args) => {
+            if (!active)
+                return args;
+            const url = args.length ? resolve(natives.String(args[0]), win) : '';
+            judge({ action: 'worker', via, url }, null);
+            return args.length ? [url, ...args.slice(1)] : args;
+        };
+        for (const key of ['Worker', 'SharedWorker']) {
+            const judged = worker(key);
+            wrapConstruct(win, key, (target, args, newTarget) => R.construct(target, judged(args), newTarget));
+        }
+        if (win.ServiceWorkerContainer) {
+            const judged = worker('serviceWorker.register');
+            wrap(win.ServiceWorkerContainer.prototype, 'register', (target, self, args) => R.apply(target, self, judged(args)));
+        }
+        // Invariant 12: the markup sinks and `on…` attributes.
+        const markup = (via, value, node) => {
+            const { text, pass } = markupText(value, win);
+            if (RUNS_AS_CODE.test(text))
+                judge({ action: 'markup', via }, element(node));
+            return pass;
+        };
+        for (const [owner, key] of [[win.Element.prototype, 'innerHTML'], [win.Element.prototype, 'outerHTML'], [win.ShadowRoot.prototype, 'innerHTML'],
+            [win.HTMLIFrameElement.prototype, 'srcdoc']])
+            wrapSetter(owner, key, (self, value) => key === 'srcdoc' ? (judge({ action: 'markup', via: 'srcdoc' }, element(self)), value) : markup(key, value, self));
+        wrap(win.Element.prototype, 'insertAdjacentHTML', (target, self, args) => R.apply(target, self, active && args.length > 1 ? [args[0], markup('insertAdjacentHTML', args[1], self), ...args.slice(2)] : args));
+        for (const [owner, key] of [[win.Element.prototype, 'setHTMLUnsafe'], [win.ShadowRoot.prototype, 'setHTMLUnsafe'],
+            [win.Range.prototype, 'createContextualFragment'], [win.DOMParser.prototype, 'parseFromString']])
+            wrap(owner, key, (target, self, args) => R.apply(target, self, active && args.length ? [markup(key, args[0], self), ...args.slice(1)] : args));
+        for (const key of ['write', 'writeln'])
+            wrap(win.Document.prototype, key, (target, self, args) => R.apply(target, self, active ? args.map(arg => markup(`document.${key}`, arg, null)) : args));
+        const attribute = (via, name, self) => {
+            if (!active)
+                return name;
+            const text = natives.String(name);
+            if (/^\s*(?:on|srcdoc$)/i.test(text))
+                judge({ action: 'markup', via: `${via}:${text.slice(0, 40)}` }, element(self));
+            return text;
+        };
+        wrap(win.Element.prototype, 'setAttribute', (target, self, args) => R.apply(target, self, args.length ? [attribute('setAttribute', args[0], self), ...args.slice(1)] : args));
+        wrap(win.Element.prototype, 'setAttributeNS', (target, self, args) => R.apply(target, self, args.length > 1 ? [args[0], attribute('setAttributeNS', args[1], self), ...args.slice(2)] : args));
+        for (const key of ['setAttributeNode', 'setAttributeNodeNS'])
+            wrap(win.Element.prototype, key, (target, self, args) => {
+                if (active) {
+                    let name = '';
+                    try {
+                        name = R.apply(natives.attrName, args[0], []);
+                    }
+                    catch {
+                        name = '';
+                    }
+                    attribute(key, name, self);
+                }
+                return R.apply(target, self, args);
+            });
+        wrapSetter(win.Attr.prototype, 'value', (self, value) => {
+            let name = '';
+            try {
+                name = R.apply(natives.attrName, self, []);
+            }
+            catch {
+                name = '';
+            }
+            attribute('Attr.value', name, null);
+            return value;
+        });
         // A WebSocket's messages never pass Chrome's request interception: each one the script sends is judged here.
         wrap(win.WebSocket.prototype, 'send', (target, self, args) => {
             if (active) {
@@ -395,6 +550,45 @@ export function pageGuard(nonce) {
         doc.addEventListener('load', reloaded, true);
         restores.push(() => doc.removeEventListener('load', reloaded, true));
     }
+    // A frame's guard removes itself when the top guard is torn down (which calls it with the run's secret, unknown to
+    // the page), or at the ceiling should the extension never reach it again.
+    const frameTeardown = `__gaddiGuardFrame_${nonce}`;
+    if (frame) {
+        guardWindow(top);
+        let removed = false;
+        const remove = (key) => {
+            if (key !== secret || removed)
+                return false;
+            removed = true;
+            active = false;
+            for (const restore of restores.splice(0).reverse()) {
+                try {
+                    restore();
+                }
+                catch { /* the document went away */ }
+            }
+            delete top[frameTeardown];
+            return true;
+        };
+        O.defineProperty(top, frameTeardown, { value: remove, configurable: true, enumerable: false, writable: false });
+        realSetTimeout(() => remove(secret), ceiling);
+        return undefined;
+    }
+    // Every frame guard below this window, in same-origin frames at any depth.
+    const removeFrameGuards = (win, depth = 0) => {
+        if (depth > 20)
+            return;
+        for (let index = 0; index < win.frames.length; index++) {
+            try {
+                const child = win.frames[index];
+                const remove = O.getOwnPropertyDescriptor(child, frameTeardown)?.value;
+                if (typeof remove === 'function')
+                    remove(secret);
+                removeFrameGuards(child, depth + 1);
+            }
+            catch { /* another site's frame */ }
+        }
+    };
     // Timers and requests the script itself starts are its own: they are waited for (up to the ceiling) and what is
     // still pending when the guard ends is cancelled, so an action cannot be put off until the guard is gone.
     const timers = new natives.Map();
@@ -471,6 +665,8 @@ export function pageGuard(nonce) {
                 }
                 catch { /* a frame that went away */ }
             }
+            // After this instance's own wrappers (one it put around a frame guard's is gone first, so that one restores the native).
+            removeFrameGuards(top);
             for (const [id, entry] of timers)
                 entry.clear(id);
             timers.clear();
@@ -497,7 +693,8 @@ const TARGET_FIELDS = ['name', 'tag', 'role', 'href', 'choice', 'controls', 'com
 export async function guardedEvaluate(tab, send, expression, id, page, check, end) {
     const session = { seq: 0, done: false, queue: [], answers: new Map() };
     sessions.set(id, session);
-    const nonce = [...crypto.getRandomValues(new Uint8Array(12))].map(n => n.toString(16).padStart(2, '0')).join('');
+    const random = () => [...crypto.getRandomValues(new Uint8Array(12))].map(n => n.toString(16).padStart(2, '0')).join('');
+    const nonce = random(), secret = random();
     const guardURL = `gaddi-guard-${nonce}`, scriptURL = `gaddi-script-${nonce}`;
     const guardScripts = new Set(), ownScripts = new Set();
     const initiators = new Map(), worlds = new Map();
@@ -506,9 +703,22 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
     // The page's own requests a wrapper let through, by method and address, each spent by one request at the network.
     // Chrome records only the top frame of a fetch's or beacon's initiator (the guard's wrapper) and the async stack under
     // it, so a page handler's beacon after a click the script scheduled would otherwise be taken for the script's.
+    // S2: a pass is spent once and lasts PASS_MS: one the page's own request never used (it failed before the network)
+    // cannot be spent later in the run by the script's request to the same method and address.
     const pageOwn = new Map();
-    const requestKey = (method, url) => `${method.toUpperCase()} ${url}`;
-    let topFrame = '', paused, lastRequest = Date.now();
+    const requestKey = (method, url) => `${method.toUpperCase()} ${withoutHash(url)}`;
+    const spendPass = (key) => {
+        const live = (pageOwn.get(key) ?? []).filter(until => until > Date.now() /* SCRIPT_GUARD_PASS_EXPIRY_TEST_POINT */);
+        const spent = live.length > 0;
+        if (spent)
+            live.shift();
+        if (live.length)
+            pageOwn.set(key, live);
+        else
+            pageOwn.delete(key);
+        return spent;
+    };
+    let topFrame = '', currentTop = '', paused, lastRequest = Date.now();
     // Whose call this is: the first frame that is not the guard's own, on the stack or, when the call was made by a
     // native the page scheduled, on the stack that scheduled it. The script's code (and code it created by eval or
     // new Function) is the script's; anything else is the page's own and runs untouched.
@@ -536,6 +746,21 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
             worlds.set(frameId, executionContextId);
         }
         return worlds.get(frameId);
+    }
+    // F3: the top document's address right now, from Chrome's own frame tree (its address and fragment as the document
+    // has them now, a pushState or a new hash included; no page code is run or consulted, and none can change it). The
+    // broker refuses any action whose address is not the one it judged the script for. Unreadable is ''.
+    // At the network the frame tree cannot be asked (Chrome holds commands to the page while a navigation is pending),
+    // so the network half uses the address Chrome last reported for the top document: where the guard was installed,
+    // then each same-document navigation (pushState, replaceState, a new hash), in the order Chrome sent them.
+    async function topAddress() {
+        try {
+            const { frameTree: { frame } } = await send('Page.getFrameTree');
+            return currentTop = `${frame.url}${frame.urlFragment ?? ''}` /* SCRIPT_GUARD_AT_TEST_POINT */;
+        }
+        catch {
+            return '';
+        }
     }
     async function describe(callFrameId, select = false) {
         const node = await send('Debugger.evaluateOnCallFrame', { callFrameId, expression: 'box.node' });
@@ -573,6 +798,10 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
             return { kind: 'select', via, target: await describe(callFrameId, true) };
         if (info.action === 'request')
             return { kind: 'request', via, url: String(info.url), method: String(info.method) };
+        if (info.action === 'worker')
+            return { kind: 'worker', via, url: String(info.url) };
+        if (info.action === 'markup')
+            return { kind: 'markup', via };
         throw new Error('unknown guarded action');
     }
     async function onPaused(event) {
@@ -589,17 +818,17 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
                 const read = await send('Debugger.evaluateOnCallFrame', { callFrameId: top.callFrameId, expression: 'box.info', returnByValue: true, throwOnSideEffect: true });
                 if (!isRecord(read.result.value))
                     throw new Error('unreadable');
-                const action = await actionOf(top.callFrameId, read.result.value);
+                const action = { ...await actionOf(top.callFrameId, read.result.value), at: await topAddress() };
                 verdict = await verdictFor(action);
                 if (verdict.run && action.kind === 'request')
-                    verdicts.set(JSON.stringify({ kind: 'request', via: 'network', url: action.url, method: String(action.method).toUpperCase() }), Promise.resolve(verdict));
+                    verdicts.set(JSON.stringify({ kind: 'request', via: 'network', url: action.url, method: String(action.method).toUpperCase(), at: action.at }), Promise.resolve(verdict));
             }
             else {
                 const read = await send('Debugger.evaluateOnCallFrame', { callFrameId: top.callFrameId, expression: 'box.info', returnByValue: true, throwOnSideEffect: true });
                 const info = read.result.value;
                 if (isRecord(info) && info.action === 'request' && typeof info.url === 'string' && typeof info.method === 'string') {
                     const key = requestKey(info.method, info.url);
-                    pageOwn.set(key, (pageOwn.get(key) ?? 0) + 1); /* SCRIPT_GUARD_PAGE_OWN_TEST_POINT */
+                    pageOwn.set(key, [...pageOwn.get(key) ?? [], Date.now() + PASS_MS]); /* SCRIPT_GUARD_PAGE_OWN_TEST_POINT */
                 }
             }
         }
@@ -626,14 +855,13 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
         }
         let run = true;
         const document = event.resourceType === 'Document', key = requestKey(event.request.method, event.request.url);
-        const passed = !document && (pageOwn.get(key) ?? 0) > 0;
-        if (passed)
-            pageOwn.set(key, pageOwn.get(key) - 1);
+        const passed = !document && spendPass(key);
         if (!passed && initiator?.stack && owned(initiator.stack.callFrames, initiator.stack.parent)) {
             pendingRequests.set(event.requestId, true);
             // A form's POST is a navigation, judged by its submit; any other request is judged with the method Chrome sends.
-            run = (await verdictFor(document ? { kind: 'navigate', via: 'network', url: event.request.url }
-                : { kind: 'request', via: 'network', url: event.request.url, method: event.request.method.toUpperCase() })).run;
+            const at = currentTop /* SCRIPT_GUARD_NETWORK_AT_TEST_POINT */;
+            run = (await verdictFor(document ? { kind: 'navigate', via: 'network', url: event.request.url, at }
+                : { kind: 'request', via: 'network', url: event.request.url, method: event.request.method.toUpperCase(), at })).run;
         }
         if (!pendingRequests.delete(event.requestId))
             return;
@@ -657,6 +885,24 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
         }
         else if (method === 'Debugger.paused')
             void onPaused(data);
+        else if (method === 'Page.navigatedWithinDocument') {
+            const moved = data;
+            if (moved.frameId === topFrame)
+                currentTop = moved.url;
+        }
+        else if (method === 'Page.frameNavigated') {
+            const { frame } = data;
+            if (frame.id === topFrame)
+                currentTop = `${frame.url}${frame.urlFragment ?? ''}`;
+        }
+        else if (method === 'Runtime.executionContextCreated') {
+            // A frame's own world, which may hold a frame guard to remove at the end (one of another origin on this site
+            // included, which the top document cannot reach).
+            const { context } = data;
+            const aux = context.auxData;
+            if (aux?.isDefault && aux.frameId !== topFrame)
+                frameContexts.add(context.id);
+        }
         else if (method === 'Network.requestWillBeSent') {
             const sent = data;
             if (!initiators.has(sent.requestId))
@@ -666,7 +912,8 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
             void onRequest(data);
     };
     chrome.debugger.onEvent.addListener(listener);
-    let handle;
+    let handle, newDocument;
+    const frameContexts = new Set();
     const ceiling = Math.min(GUARD_CEILING_MS, end - Date.now() - 3000);
     const until = Date.now() + ceiling;
     const bounded = (work) => Promise.race([work, new Promise(resolve => setTimeout(() => resolve('ceiling'), Math.max(0, until - Date.now())))]);
@@ -675,19 +922,33 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
         if (ceiling < 1000)
             throw new Error('SCRIPT_GUARD: too little time is left in this call to run a guarded script; nothing ran');
         topFrame = (await send('Page.getFrameTree')).frameTree.frame.id;
+        // F4: a tab another page opened holds that page as `opener`, a window out of the guard's sight (same-origin, the
+        // script could press its buttons; any origin, it could send it elsewhere). A guarded script does not run there.
+        const opened = await send('Runtime.evaluate', { contextId: await world(topFrame), expression: 'window.opener !== null', returnByValue: true });
+        if (opened.result.value !== false /* SCRIPT_GUARD_OPENER_TEST_POINT */)
+            throw new Error(OPENED);
+        // (Page stays enabled afterwards, as after any goto: other work on this tab relies on its events.)
+        await send('Page.enable');
+        await topAddress();
+        await send('Runtime.enable');
         await send('Debugger.enable');
         await send('Debugger.setAsyncCallStackDepth', { maxDepth: 32 });
         await send('Network.enable');
         await send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+        // S3: every new document of a frame is guarded before its own code runs, until the end of the run.
+        newDocument = (await send('Page.addScriptToEvaluateOnNewDocument', {
+            source: `(${pageGuard.toString()})(${JSON.stringify(nonce)}, true, ${ceiling + 2000}, ${JSON.stringify(secret)})\n//# sourceURL=${guardURL}` /* SCRIPT_GUARD_NEW_DOCUMENT_TEST_POINT */,
+        })).identifier;
         check();
-        const installed = await send('Runtime.evaluate', { expression: `(${pageGuard.toString()})(${JSON.stringify(nonce)})\n//# sourceURL=${guardURL}` });
+        const installed = await send('Runtime.evaluate', { expression: `(${pageGuard.toString()})(${JSON.stringify(nonce)}, false, 0, ${JSON.stringify(secret)})\n//# sourceURL=${guardURL}` });
         if (installed.exceptionDetails || !installed.result.objectId)
             throw new Error('The script guard could not be installed; nothing ran');
         handle = installed.result.objectId;
         // SCRIPT-GUARD invariant 9: the script runs on the page the broker judged, or not at all. Should the tab navigate
         // after this, the script finds no guard scope in the new document and fails before its first statement.
         const at = await send('Runtime.callFunctionOn', { objectId: handle, functionDeclaration: 'function () { return this.page; }', returnByValue: true });
-        if (typeof at.result.value !== 'string' || withoutHash(at.result.value) !== withoutHash(page) /* SCRIPT_GUARD_PAGE_TEST_POINT */)
+        // The hash included: each action is checked against this same address, hash included (invariant 10).
+        if (typeof at.result.value !== 'string' || at.result.value !== page /* SCRIPT_GUARD_PAGE_TEST_POINT */)
             throw new Error(MOVED);
         // The script's own timers and fetch are the guard's (a with scope is the one way to give a script its own
         // globals and keep its completion value); everything else it names is the page's.
@@ -713,8 +974,14 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
         session.answers.clear();
         if (paused)
             await send('Debugger.evaluateOnCallFrame', { callFrameId: paused, expression: `box.verdict = ${JSON.stringify({ run: false, message: NO_ANSWER })}` }).catch(() => { });
+        if (newDocument)
+            await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: newDocument }).catch(() => { });
         if (handle)
             await send('Runtime.callFunctionOn', { objectId: handle, functionDeclaration: 'function () { return this.teardown(); }' }) /* SCRIPT_GUARD_TEARDOWN_TEST_POINT */.catch(() => { });
+        // Then every frame guard the run put into a new document, in each frame's own world.
+        for (const contextId of frameContexts)
+            await send('Runtime.evaluate', { contextId,
+                expression: `(globalThis[${JSON.stringify(`__gaddiGuardFrame_${nonce}`)}] || (() => 0))(${JSON.stringify(secret)})` /* SCRIPT_GUARD_FRAME_TEARDOWN_TEST_POINT */ }).catch(() => { });
         // A request still waiting on its verdict was the script's: it fails. The page's own were already let through.
         const waiting = [...pendingRequests];
         pendingRequests.clear();
@@ -723,6 +990,7 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
         await send('Fetch.disable').catch(() => { });
         await send('Network.disable').catch(() => { });
         await send('Debugger.disable').catch(() => { });
+        await send('Runtime.disable').catch(() => { });
         chrome.debugger.onEvent.removeListener(listener);
         session.wake?.();
         setTimeout(() => { if (sessions.get(id) === session)
