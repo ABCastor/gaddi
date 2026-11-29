@@ -36,6 +36,8 @@ falsify OPENER ASSERT_GUARD_OPENER 'one method' 'running in a tab another page o
 falsify WORKER ASSERT_GUARD_REFUSED - 'not refusing a worker' "new Worker('/w.js')"
 falsify MARKUP ASSERT_GUARD_REFUSED - 'not judging markup the page runs as code' 'insertAdjacentHTML'
 falsify NEW_DOCUMENT ASSERT_GUARD_REFUSED - "guarding a frame's new document only from its load event" 'inner-slow.html'
-falsify FRAME_TEARDOWN ASSERT_GUARD_LEAVES_PAGE opener 'leaving the frame guards in place'
+# (A frame guard left behind refuses the frame's own calls once the debugger is gone: the first check to meet one is the
+# ordinary click in a frame an earlier vector reloaded; ASSERT_GUARD_LEAVES_PAGE checks the same directly later.)
+falsify FRAME_TEARDOWN ASSERT_GUARD_ORDINARY_RUNS refuses 'leaving the frame guards in place' "contentDocument.querySelector('#ok').click(); 'ok' refused"
 falsify SUBMITS ASSERT_GUARD_REFUSED - "not judging a submit button's click as its form's submit" "#go-new"
 falsify SOCKET_OPEN ASSERT_GUARD_REFUSED - 'not judging the opening of a WebSocket' 'checkout/socket'
