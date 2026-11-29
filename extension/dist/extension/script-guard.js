@@ -1,8 +1,10 @@
 import { isRecord } from '../shared/protocol.js';
 import { pageTask } from './content.js';
 const sessions = new Map();
-// The longest a guarded script, its awaited promise and what it scheduled may run before the guard is removed.
+// The longest a guarded script, its awaited promise and what it scheduled may run before it is stopped; a script that
+// is only waiting on its own judged reads (a loop of search GETs) may go on, while it keeps reading, up to the second.
 const GUARD_CEILING_MS = 10000;
+const GUARD_READ_CEILING_MS = 20000;
 // The longest the page waits, paused, for the broker's answer about one call; no answer refuses it.
 const ANSWER_MS = 8000;
 const NO_ANSWER = 'SCRIPT_GUARD: Gaddi had no answer for this call in time, so it was not done.';
@@ -99,7 +101,7 @@ export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
         tagName: getter(Element.prototype, 'tagName'), inputType: getter(HTMLInputElement.prototype, 'type'),
         frameWindow: getter(HTMLIFrameElement.prototype, 'contentWindow'), attrName: getter(Attr.prototype, 'name'),
         buttonType: getter(HTMLButtonElement.prototype, 'type'), buttonForm: getter(HTMLButtonElement.prototype, 'form'),
-        inputForm: getter(HTMLInputElement.prototype, 'form'),
+        inputForm: getter(HTMLInputElement.prototype, 'form'), labelControl: getter(HTMLLabelElement.prototype, 'control'),
         URL, href: getter(URL.prototype, 'href'), String, Error, WeakSet, Set, Map, AbortController, AbortSignal,
         trustedToString: trustedOf(top)?.prototype.toString,
     };
@@ -113,9 +115,42 @@ export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
     // Keyed on each realm's own HTMLElement.prototype, not on its window: a frame that loads a new document keeps its
     // WindowProxy but gets fresh natives, which are guarded in their turn.
     const guarded = new natives.WeakSet(), judged = new natives.WeakSet();
-    let active = true, passing = 0;
+    let active = true, passing = 0, lingering = false, ended = false;
+    // SCRIPT-GUARD C1: every native a call the guard allowed runs through this one named function. On a stack, its frame
+    // below the page's own code means the page is answering an action the guard let through (its click handler posting
+    // to the cart), so the extension attributes what that code does to the page, as after browser_click.
+    function gaddiAllowed(target, self, args) { return R.apply(target, self, args); }
+    // SCRIPT-GUARD C2, C3: once the debugger is gone (the user cancelled Chrome's debugging bar, the extension restarted)
+    // or the script outran its ceiling, nothing can be asked any more: the guard stays and refuses, without asking,
+    // every call whose stack holds the script's own code (its sourceURL marks every frame of it, and of eval and
+    // new Function code it made; its timers run through gaddiScriptTimer), until the document unloads. The page's own
+    // code runs untouched. A script that hides its frames (a native handed to a page timer) is out of this reach.
+    const SCRIPT_MARK = `gaddi-script-${nonce}`, TIMER_MARK = 'gaddiScriptTimer';
+    function fromScript() {
+        const E = natives.Error;
+        let limit, prepare;
+        try {
+            limit = E.stackTraceLimit;
+            prepare = E.prepareStackTrace;
+            E.stackTraceLimit = 500;
+            E.prepareStackTrace = undefined;
+            const stack = natives.String(new E().stack);
+            return stack.includes(SCRIPT_MARK) || stack.includes(TIMER_MARK) /* SCRIPT_GUARD_LINGER_TEST_POINT */;
+        }
+        catch {
+            return true;
+        }
+        finally {
+            try {
+                E.stackTraceLimit = limit;
+                E.prepareStackTrace = prepare;
+            }
+            catch { /* the page froze them */ }
+        }
+    }
+    const LATE = 'SCRIPT_GUARD: the script was stopped (its time ran out, or Gaddi lost the page), so Gaddi refuses what it still does; nothing was done.';
     // SCRIPT_GUARD_PAUSE: the extension, attached as the debugger, reads `box`, judges, and writes `box.verdict`.
-    // Fail closed: without its answer (no debugger, no verdict) the call is refused.
+    // Fail closed: without its answer (no debugger, no verdict) the script's call is refused, and the guard lingers.
     function gate(info, node) {
         const box = { info, node, frame: null };
         if (node) {
@@ -133,11 +168,47 @@ export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
     function judge(info, node) {
         if (!active)
             return;
+        if (lingering) {
+            if (fromScript())
+                throw new natives.Error(LATE);
+            return;
+        }
         const verdict = gate(info, node);
         if (verdict && verdict.run === true)
             return;
-        throw new natives.Error(verdict && typeof verdict.message === 'string' ? verdict.message
-            : 'SCRIPT_GUARD: Gaddi could not judge this call, so it was not done.' /* SCRIPT_GUARD_FAIL_CLOSED_TEST_POINT */);
+        if (!verdict) {
+            // No debugger answered: it is gone (C2). From now on only the script's own calls are refused.
+            linger();
+            if (fromScript())
+                throw new natives.Error('SCRIPT_GUARD: Gaddi could not judge this call, so it was not done.' /* SCRIPT_GUARD_FAIL_CLOSED_TEST_POINT */);
+            return;
+        }
+        throw new natives.Error(typeof verdict.message === 'string' ? verdict.message : 'SCRIPT_GUARD: Gaddi could not judge this call, so it was not done.');
+    }
+    // What lingering stops at once: the script's own timers not yet run, and its requests still open.
+    const stopScript = [];
+    function linger() {
+        if (lingering || ended)
+            return;
+        lingering = true;
+        for (const stop of stopScript) {
+            try {
+                stop();
+            }
+            catch { /* gone */ }
+        }
+    }
+    // A click on a label also clicks the control it labels (S4): that control is judged as the click target too, a
+    // submit button by its own name and as the submit of its form.
+    function labelled(node) {
+        if (!node)
+            return null;
+        try {
+            return R.apply(natives.tagName, node, []) === 'LABEL' ? element(R.apply(natives.labelControl, node, [])) : null;
+        }
+        catch {
+            return null;
+        }
     }
     const element = (value) => { try {
         return value != null && R.apply(natives.nodeType, value, []) === 1 ? value : null;
@@ -199,8 +270,14 @@ export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
         if (CLICKS.includes(type)) {
             if (node) {
                 judge({ action: 'click', via: `${via}:${type}` }, node);
-                if (type === 'click')
+                if (type === 'click') {
                     judgeSubmits(node, via);
+                    const control = labelled(node) /* SCRIPT_GUARD_LABEL_TEST_POINT */;
+                    if (control) {
+                        judge({ action: 'click', via: `${via}:label` }, control);
+                        judgeSubmits(control, `${via}:label`);
+                    }
+                }
             }
             return;
         }
@@ -311,9 +388,14 @@ export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
         wrap(win.HTMLElement.prototype, 'click', (target, self, args) => {
             judge({ action: 'click', via: 'click' }, element(self));
             judgeSubmits(element(self), 'click');
+            const control = active ? labelled(element(self)) /* SCRIPT_GUARD_LABEL_TEST_POINT */ : null;
+            if (control) {
+                judge({ action: 'click', via: 'click:label' }, control);
+                judgeSubmits(control, 'click:label');
+            }
             passing++;
             try {
-                return R.apply(target, self, args);
+                return gaddiAllowed(target, self, args);
             }
             finally {
                 passing--;
@@ -330,7 +412,7 @@ export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
                 judge({ action: 'submit', via: 'requestSubmit', submitter: !!submitter, url: submitURL(self, submitter) }, submitter || element(self));
             passing++;
             try {
-                return R.apply(target, self, args);
+                return gaddiAllowed(target, self, args);
             }
             finally {
                 passing--;
@@ -349,7 +431,7 @@ export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
                 judgeEvent(self, event, type, 'dispatchEvent', win);
                 judged.add(event);
             }
-            return R.apply(target, self, args);
+            return gaddiAllowed(target, self, args);
         });
         // A synthetic event that reached here without passing a wrapper (a function taken from a frame the guard never saw)
         // is judged as it arrives, and stopped before the page's own listeners if refused.
@@ -416,6 +498,16 @@ export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
             return R.apply(target, self, [built]);
         });
         wrap(win, 'open', open);
+        // C6: going back or forward in the tab's history is a navigation (one Chrome may serve from its back-forward cache,
+        // with no request at all): it is judged as a goto to the entry it would reach, which the extension reads from the
+        // tab's own history.
+        for (const key of ['back', 'forward', 'go'])
+            wrap(win.History.prototype, key, (target, self, args) => {
+                const delta = key === 'back' ? -1 : key === 'forward' ? 1 : Math.trunc(Number(args[0]) || 0);
+                if (active && delta /* SCRIPT_GUARD_HISTORY_TEST_POINT */)
+                    judge({ action: 'history', via: `history.${key}`, delta }, null);
+                return R.apply(target, self, args);
+            });
         wrap(win.Document.prototype, 'open', (target, self, args) => args.length >= 3 ? open(target, self, args) : R.apply(target, self, args));
         wrap(win.XMLHttpRequest.prototype, 'open', request('xhr', 1));
         wrap(win.Navigator.prototype, 'sendBeacon', request('beacon', 0));
@@ -458,7 +550,7 @@ export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
             wrapSetter(owner, key, (self, value) => key === 'srcdoc' ? (judge({ action: 'markup', via: 'srcdoc' }, element(self)), value) : markup(key, value, self));
         wrap(win.Element.prototype, 'insertAdjacentHTML', (target, self, args) => R.apply(target, self, active && args.length > 1 ? [args[0], markup('insertAdjacentHTML', args[1], self), ...args.slice(2)] : args));
         for (const [owner, key] of [[win.Element.prototype, 'setHTMLUnsafe'], [win.ShadowRoot.prototype, 'setHTMLUnsafe'],
-            [win.Range.prototype, 'createContextualFragment'], [win.DOMParser.prototype, 'parseFromString']])
+            [win.Range.prototype, 'createContextualFragment'], [win.DOMParser.prototype, 'parseFromString'], [win.Document, 'parseHTMLUnsafe']])
             wrap(owner, key, (target, self, args) => R.apply(target, self, active && args.length ? [markup(key, args[0], self), ...args.slice(1)] : args));
         for (const key of ['write', 'writeln'])
             wrap(win.Document.prototype, key, (target, self, args) => R.apply(target, self, active ? args.map(arg => markup(`document.${key}`, arg, null)) : args));
@@ -547,16 +639,21 @@ export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
         doc.addEventListener('load', reloaded, true);
         restores.push(() => doc.removeEventListener('load', reloaded, true));
     }
-    // A frame's guard removes itself when the top guard is torn down (which calls it with the run's secret, unknown to
-    // the page), or at the ceiling should the extension never reach it again.
+    // A frame's guard is removed when the top guard is torn down (which calls it with the run's secret, unknown to the
+    // page), or lingers when the top one does (C3). Should the extension never reach it again (C2), it lingers by itself
+    // two seconds after the ceiling, and from the first call no debugger answers: the script's own calls stay refused,
+    // the frame's own code runs.
     const frameTeardown = `__gaddiGuardFrame_${nonce}`;
     if (frame) {
         guardWindow(top);
-        let removed = false;
-        const remove = (key) => {
-            if (key !== secret || removed)
+        const remove = (key, mode) => {
+            if (key !== secret || ended)
                 return false;
-            removed = true;
+            if (mode === 'linger') {
+                linger();
+                return true;
+            }
+            ended = true;
             active = false;
             for (const restore of restores.splice(0).reverse()) {
                 try {
@@ -568,11 +665,11 @@ export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
             return true;
         };
         O.defineProperty(top, frameTeardown, { value: remove, configurable: true, enumerable: false, writable: false });
-        realSetTimeout(() => remove(secret), ceiling);
+        realSetTimeout(() => remove(secret, 'linger'), ceiling);
         return undefined;
     }
     // Every frame guard below this window, in same-origin frames at any depth.
-    const removeFrameGuards = (win, depth = 0) => {
+    const removeFrameGuards = (win, depth = 0, mode) => {
         if (depth > 20)
             return;
         for (let index = 0; index < win.frames.length; index++) {
@@ -580,8 +677,8 @@ export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
                 const child = win.frames[index];
                 const remove = O.getOwnPropertyDescriptor(child, frameTeardown)?.value;
                 if (typeof remove === 'function')
-                    remove(secret);
-                removeFrameGuards(child, depth + 1);
+                    remove(secret, mode);
+                removeFrameGuards(child, depth + 1, mode);
             }
             catch { /* another site's frame */ }
         }
@@ -597,7 +694,8 @@ export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
         scope[set] = (callback, delay, ...rest) => {
             if (typeof callback !== 'function')
                 throw new TypeError('SCRIPT_GUARD: pass a function, not a string, to ' + set);
-            const id = real(function (...args) {
+            // Named, so that a lingering guard knows what runs from here as the script's (TIMER_MARK).
+            const id = real(function gaddiScriptTimer(...args) {
                 if (!repeats)
                     timers.delete(id);
                 return R.apply(callback, this, args);
@@ -633,9 +731,27 @@ export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
     // The page the guard was installed on (Location's href cannot be redefined by the page).
     const page = top.location.href;
     restores.push(() => { delete top[scopeName]; });
+    const stopOwn = () => {
+        for (const [id, entry] of timers)
+            entry.clear(id);
+        timers.clear();
+        for (const controller of requests)
+            controller.abort();
+        requests.clear();
+    };
+    stopScript.push(stopOwn, () => removeFrameGuards(top, 0, 'linger'));
     guardWindow(top);
+    // C2: should the extension never tear this guard down (the debugger went away mid-run), it lingers by itself two
+    // seconds after the ceiling, with a timer the page cannot reach: the script's late calls stay refused, the page's run.
+    if (ceiling > 0)
+        realSetTimeout(() => linger(), ceiling) /* SCRIPT_GUARD_SELF_LINGER_TEST_POINT */;
     return {
         page,
+        // How many of the script's own fetches are still open (the extension lets a script that only waits on its own
+        // judged reads go on past the first ceiling, up to the second).
+        reading() { return requests.size; },
+        // C3: the script outran its ceiling and is still running: the guard stays, refusing what the script still does.
+        linger() { linger(); return true; },
         // Resolves once the script's own timers due before the ceiling have fired and its requests have settled (and
         // 100 ms have passed since the last, for what follows a response), or at the ceiling.
         drain(ms) {
@@ -655,6 +771,10 @@ export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
         // (a wrapper the page itself wrapped since stays inside the page's, inert: it passes every call through), what
         // the script scheduled and did not run is cancelled, and requests it started and that are still open are aborted.
         teardown() {
+            // A guard that already lingers stays: the script it guards may still be running.
+            if (lingering)
+                return false;
+            ended = true;
             active = false;
             for (const restore of restores.splice(0).reverse()) {
                 try {
@@ -664,12 +784,7 @@ export function pageGuard(nonce, frame = false, ceiling = 0, secret = '') {
             }
             // After this instance's own wrappers (one it put around a frame guard's is gone first, so that one restores the native).
             removeFrameGuards(top);
-            for (const [id, entry] of timers)
-                entry.clear(id);
-            timers.clear();
-            for (const controller of requests)
-                controller.abort();
-            requests.clear();
+            stopOwn();
             return true;
         },
     };
@@ -702,18 +817,40 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
     // at the network by its own frames, and nothing the page leaves behind can be spent by the script. (Without Runtime,
     // Chrome records only the wrapper's frame, which earlier versions answered with one-shot passes.)
     let topFrame = '', currentTop = '', paused, lastRequest = Date.now();
-    // Whose call this is: the first frame that is not the guard's own, on the stack or, when the call was made by a
-    // native the page scheduled, on the stack that scheduled it. The script's code (and code it created by eval or
-    // new Function) is the script's; anything else is the page's own and runs untouched.
+    // What the script's judged calls came to (for the ceiling's message), and when it last read from the network.
+    let allowedCalls = 0, refusedCalls = 0, lastOwnRead = 0;
+    const ownReads = new Set();
+    // Whose call this is (C1): the whole synchronous stack is read, from the call down. A frame of the script (or of
+    // code it created by eval or new Function) means the call is the script's, even under the page's own code (a page
+    // library the script called: `$('#delete').click()`, `$.post(...)`, `app.api.post(...)`), unless a guard wrapper
+    // that let an action through (gaddiAllowed: a click, requestSubmit or dispatchEvent the broker allowed) comes first
+    // below the page's own code: then the page is answering an allowed action, as after browser_click, and it is the
+    // page's. The stack that scheduled the call (a native the page or the script scheduled) is read the same way, only
+    // when the synchronous stack holds no code but the guard's. Anything else is the page's own and runs untouched.
     const ours = (scriptId) => ownScripts.has(scriptId) /* SCRIPT_GUARD_OWNER_TEST_POINT */;
+    const ownerOf = (frames) => {
+        let page = false;
+        for (const frame of frames) {
+            if (guardScripts.has(frame.scriptId)) {
+                if (page && frame.functionName === 'gaddiAllowed')
+                    return 'page';
+                continue;
+            }
+            if (ours(frame.scriptId))
+                return 'script';
+            page = true; /* SCRIPT_GUARD_WHOLE_STACK_TEST_POINT */
+        }
+        return page ? 'page' : undefined;
+    };
     const owned = (frames, parents) => {
-        for (const frame of frames)
-            if (!guardScripts.has(frame.scriptId))
-                return ours(frame.scriptId);
-        for (let trace = parents; trace; trace = trace.parent)
-            for (const frame of trace.callFrames)
-                if (!guardScripts.has(frame.scriptId))
-                    return ours(frame.scriptId);
+        const own = ownerOf(frames);
+        if (own)
+            return own === 'script';
+        for (let trace = parents; trace; trace = trace.parent) {
+            const parent = ownerOf(trace.callFrames);
+            if (parent)
+                return parent === 'script';
+        }
         return false;
     };
     const verdictFor = (action) => {
@@ -777,6 +914,12 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
             return { kind: 'submit', via, submitter: info.submitter === true, url: String(info.url), target: await describe(callFrameId) };
         if (info.action === 'open')
             return { kind: 'navigate', via, url: String(info.url) };
+        if (info.action === 'history') {
+            // The entry the move would reach; none (nothing to go back to) leaves the page where it is.
+            const { currentIndex, entries } = await send('Page.getNavigationHistory');
+            const entry = entries[currentIndex + Number(info.delta)];
+            return { kind: 'navigate', via, url: entry ? entry.url : currentTop };
+        }
         if (info.action === 'select')
             return { kind: 'select', via, target: await describe(callFrameId, true) };
         if (info.action === 'request')
@@ -797,12 +940,18 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
         }
         paused = top.callFrameId;
         try {
-            if (owned(event.callFrames.slice(1).map(frame => frame.location), event.asyncStackTrace)) {
+            if (owned(event.callFrames.slice(1).map(frame => ({ scriptId: frame.location.scriptId, functionName: frame.functionName })), event.asyncStackTrace)) {
                 const read = await send('Debugger.evaluateOnCallFrame', { callFrameId: top.callFrameId, expression: 'box.info', returnByValue: true, throwOnSideEffect: true });
                 if (!isRecord(read.result.value))
                     throw new Error('unreadable');
                 const action = { ...await actionOf(top.callFrameId, read.result.value), at: await topAddress() };
                 verdict = await verdictFor(action);
+                if (verdict.run)
+                    allowedCalls++;
+                else
+                    refusedCalls++;
+                if (verdict.run && action.kind === 'request')
+                    lastOwnRead = Date.now();
                 if (verdict.run && action.kind === 'request')
                     verdicts.set(JSON.stringify({ kind: 'request', via: 'network', url: action.url, method: String(action.method).toUpperCase(), at: action.at }), Promise.resolve(verdict));
             }
@@ -836,6 +985,30 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
             const at = currentTop /* SCRIPT_GUARD_NETWORK_AT_TEST_POINT */;
             run = (await verdictFor(document ? { kind: 'navigate', via: 'network', url: event.request.url, at }
                 : { kind: 'request', via: 'network', url: event.request.url, method: event.request.method.toUpperCase(), at })).run;
+            if (run && !document && event.networkId) {
+                ownReads.add(event.networkId);
+                lastOwnRead = Date.now();
+            }
+        }
+        else if (initiator && !initiator.stack && initiator.type !== 'preflight' /* SCRIPT_GUARD_STACKLESS_TEST_POINT */) {
+            // C6: a request Chrome records with no stack at all (a link's ping, a refresh, a back to another document, a
+            // stylesheet's image) cannot be tied to the script or the page. While a script runs, one that navigates is judged
+            // as a navigation, one that sends is refused, and a read to another origin is judged only against the deny-rule
+            // hosts; an ordinary read from the page's own origin (its images, styles, preloads) runs untouched.
+            const method = event.request.method.toUpperCase();
+            let sameOrigin = false;
+            try {
+                sameOrigin = new URL(event.request.url).origin === new URL(currentTop).origin;
+            }
+            catch {
+                sameOrigin = false;
+            }
+            if (document || !['GET', 'HEAD', 'OPTIONS'].includes(method) || !sameOrigin) {
+                pendingRequests.set(event.requestId, true);
+                const at = currentTop;
+                run = (await verdictFor(document ? { kind: 'navigate', via: 'stackless', url: event.request.url, at }
+                    : { kind: 'request', via: 'stackless', url: event.request.url, method, at })).run;
+            }
         }
         if (!pendingRequests.delete(event.requestId))
             return;
@@ -884,13 +1057,45 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
         }
         else if (method === 'Fetch.requestPaused')
             void onRequest(data);
+        else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+            const { requestId } = data;
+            if (ownReads.delete(requestId))
+                lastOwnRead = Date.now();
+        }
     };
     chrome.debugger.onEvent.addListener(listener);
     let handle, newDocument;
     const frameContexts = new Set();
-    const ceiling = Math.min(GUARD_CEILING_MS, end - Date.now() - 3000);
-    const until = Date.now() + ceiling;
-    const bounded = (work) => Promise.race([work, new Promise(resolve => setTimeout(() => resolve('ceiling'), Math.max(0, until - Date.now())))]);
+    const started = Date.now();
+    const hardCeiling = Math.min(GUARD_READ_CEILING_MS, end - started - 3000);
+    const ceiling = Math.min(GUARD_CEILING_MS, hardCeiling);
+    let until = started + ceiling;
+    // C3: past the first ceiling a script goes on only while it is reading: one of its own judged reads is open, or one
+    // settled in the last 1.5 s. It is never let run past the second ceiling, nor past the call's own deadline.
+    const reading = async () => {
+        if (ownReads.size || Date.now() - lastOwnRead < 1500)
+            return true;
+        if (!handle)
+            return false;
+        const open = await send('Runtime.callFunctionOn', { objectId: handle, functionDeclaration: 'function () { return this.reading(); }', returnByValue: true }).catch(() => undefined);
+        return typeof open?.result.value === 'number' && open.result.value > 0;
+    };
+    const atCeiling = async () => {
+        for (;;) {
+            const left = until - Date.now();
+            if (left > 0) {
+                await new Promise(resolve => setTimeout(resolve, Math.min(left, 100)));
+                continue;
+            }
+            if (Date.now() < started + hardCeiling && await reading() /* SCRIPT_GUARD_READ_CEILING_TEST_POINT */) {
+                until = Math.min(started + hardCeiling, Date.now() + 250);
+                continue;
+            }
+            return 'ceiling';
+        }
+    };
+    const bounded = (work) => Promise.race([work, atCeiling()]);
+    let lingered = false, bypassed = false;
     try {
         // A script is never started without the time to judge and remove what it does.
         if (ceiling < 1000)
@@ -910,13 +1115,18 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
         await send('Debugger.enable');
         await send('Debugger.setAsyncCallStackDepth', { maxDepth: 32 });
         await send('Network.enable');
+        // S1: a page a service worker controls sends its requests through the worker, out of this tab's interception; for
+        // the run they go straight to the network, where they are judged. Restored when the run ends, on every path.
+        await send('Network.setBypassServiceWorker', { bypass: true }) /* SCRIPT_GUARD_BYPASS_SW_TEST_POINT */;
+        bypassed = true;
         await send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
         // S3: every new document of a frame is guarded before its own code runs, until the end of the run.
         newDocument = (await send('Page.addScriptToEvaluateOnNewDocument', {
-            source: `(${pageGuard.toString()})(${JSON.stringify(nonce)}, true, ${ceiling + 2000}, ${JSON.stringify(secret)})\n//# sourceURL=${guardURL}` /* SCRIPT_GUARD_NEW_DOCUMENT_TEST_POINT */,
+            source: `(${pageGuard.toString()})(${JSON.stringify(nonce)}, true, ${hardCeiling + 2000}, ${JSON.stringify(secret)})\n//# sourceURL=${guardURL}` /* SCRIPT_GUARD_NEW_DOCUMENT_TEST_POINT */,
         })).identifier;
         check();
-        const installed = await send('Runtime.evaluate', { expression: `(${pageGuard.toString()})(${JSON.stringify(nonce)}, false, 0, ${JSON.stringify(secret)})\n//# sourceURL=${guardURL}` });
+        // C2: the top guard's own fallback, two seconds after the second ceiling (measured from here).
+        const installed = await send('Runtime.evaluate', { expression: `(${pageGuard.toString()})(${JSON.stringify(nonce)}, false, ${hardCeiling + 2000}, ${JSON.stringify(secret)})\n//# sourceURL=${guardURL}` });
         if (installed.exceptionDetails || !installed.result.objectId)
             throw new Error('The script guard could not be installed; nothing ran');
         handle = installed.result.objectId;
@@ -929,9 +1139,18 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
         // The script's own timers and fetch are the guard's (a with scope is the one way to give a script its own
         // globals and keep its completion value); everything else it names is the page's.
         const evaluated = await bounded(send('Runtime.evaluate', { expression: `with (__gaddiGuard_${nonce}) {\n${expression}\n}\n//# sourceURL=${scriptURL}`,
-            returnByValue: true, awaitPromise: true, timeout: ceiling }));
-        if (evaluated === 'ceiling')
-            throw new Error(`SCRIPT_GUARD: the script did not finish within ${Math.round(ceiling / 1000)} seconds; the guard was removed and what it still does is not judged`);
+            returnByValue: true, awaitPromise: true, timeout: hardCeiling }));
+        if (evaluated === 'ceiling') {
+            // C3: the script is still running. The guard stays on this document and refuses, without asking, everything the
+            // script still does (its timers are cancelled and its open requests aborted); the page's own code runs.
+            lingered = (await send('Runtime.callFunctionOn', { objectId: handle, functionDeclaration: 'function () { return this.linger(); }', returnByValue: true })
+                .catch(() => undefined))?.result.value === true /* SCRIPT_GUARD_CEILING_LINGER_TEST_POINT */;
+            const seconds = Math.round((Date.now() - started) / 1000);
+            throw new Error(`SCRIPT_GUARD: the script was stopped after ${seconds} seconds, still running (a script may run for ${Math.round(ceiling / 1000)} seconds,`
+                + ` or up to ${Math.round(hardCeiling / 1000)} while it keeps reading from the network). Before that, ${allowedCalls} of its calls were judged and run`
+                + ` and ${refusedCalls} refused; ${lingered ? 'what it still tries on this page is refused until the page is reloaded' : 'Gaddi could not keep guarding the page'}.`
+                + ' Split the work into shorter scripts.');
+        }
         await bounded(send('Runtime.callFunctionOn', { objectId: handle, functionDeclaration: 'function (ms) { return this.drain(ms); }',
             arguments: [{ value: Math.max(0, until - Date.now()) }], awaitPromise: true })
             // An allowed navigation took the document, and the guard with it: nothing is left to wait for.
@@ -952,18 +1171,20 @@ export async function guardedEvaluate(tab, send, expression, id, page, check, en
             await send('Debugger.evaluateOnCallFrame', { callFrameId: paused, expression: `box.verdict = ${JSON.stringify({ run: false, message: NO_ANSWER })}` }).catch(() => { });
         if (newDocument)
             await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: newDocument }).catch(() => { });
-        if (handle)
+        if (handle && !lingered)
             await send('Runtime.callFunctionOn', { objectId: handle, functionDeclaration: 'function () { return this.teardown(); }' }) /* SCRIPT_GUARD_TEARDOWN_TEST_POINT */.catch(() => { });
         // Then every frame guard the run put into a new document, in each frame's own world.
         for (const contextId of frameContexts)
             await send('Runtime.evaluate', { contextId,
-                expression: `(globalThis[${JSON.stringify(`__gaddiGuardFrame_${nonce}`)}] || (() => 0))(${JSON.stringify(secret)})` /* SCRIPT_GUARD_FRAME_TEARDOWN_TEST_POINT */ }).catch(() => { });
+                expression: `(globalThis[${JSON.stringify(`__gaddiGuardFrame_${nonce}`)}] || (() => 0))(${JSON.stringify(secret)}${lingered ? ", 'linger'" : ''})` /* SCRIPT_GUARD_FRAME_TEARDOWN_TEST_POINT */ }).catch(() => { });
         // A request still waiting on its verdict was the script's: it fails. The page's own were already let through.
         const waiting = [...pendingRequests];
         pendingRequests.clear();
         for (const [requestId, script] of waiting)
             await send(script ? 'Fetch.failRequest' : 'Fetch.continueRequest', script ? { requestId, errorReason: 'BlockedByClient' } : { requestId }).catch(() => { });
         await send('Fetch.disable').catch(() => { });
+        if (bypassed)
+            await send('Network.setBypassServiceWorker', { bypass: false }).catch(() => { });
         await send('Network.disable').catch(() => { });
         await send('Debugger.disable').catch(() => { });
         await send('Runtime.disable').catch(() => { });

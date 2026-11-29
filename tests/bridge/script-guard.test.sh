@@ -31,7 +31,7 @@ falsify SAME_PAGE ASSERT_GUARD_SAME_PAGE runs 'running the script on whatever pa
 falsify SHALLOW_STACKS ASSERT_GUARD_ORDINARY_RUNS refuses "Chrome recording only the wrapper's frame: the page's own beacon taken for the script's" "setTimeout(() => document.querySelector('#next').click(), 20)"
 falsify BLANK ASSERT_GUARD_REFUSED - "an empty address reported as about:blank" "fetch('', { method: 'POST', body: 'x' })"
 falsify TWICE ASSERT_GUARD_ONE_METHOD runs "fetch's method read again by the native" "window.fetch('/data.json', { method: { n: 0"
-falsify AT ASSERT_GUARD_REFUSED - 'judging every action on the address the script started on' "history.pushState({}, '', '/account/billing'); document"
+falsify AT ASSERT_GUARD_REFUSED - 'judging every action on the address the script started on' "history.pushState({}, '', '/account/security'); document"
 falsify OPENER ASSERT_GUARD_OPENER 'one method' 'running in a tab another page opened'
 falsify WORKER ASSERT_GUARD_REFUSED - 'not refusing a worker' "new Worker('/w.js')"
 falsify MARKUP ASSERT_GUARD_REFUSED - 'not judging markup the page runs as code' 'insertAdjacentHTML'
@@ -41,3 +41,14 @@ falsify NEW_DOCUMENT ASSERT_GUARD_REFUSED - "guarding a frame's new document onl
 falsify FRAME_TEARDOWN ASSERT_GUARD_ORDINARY_RUNS refuses 'leaving the frame guards in place' "contentDocument.querySelector('#ok').click(); 'ok' refused"
 falsify SUBMITS ASSERT_GUARD_REFUSED - "not judging a submit button's click as its form's submit" "#go-new"
 falsify SOCKET_OPEN ASSERT_GUARD_REFUSED - 'not judging the opening of a WebSocket' 'checkout/socket'
+falsify WHOLE_STACK ASSERT_GUARD_REFUSED - "taking a call through a page library for the page's" "\$('#del').click()"
+falsify PASS_THROUGH ASSERT_GUARD_PAGE_OWN_RUNS refuses "taking the page's answer to an allowed click for the script's"
+falsify LABEL ASSERT_GUARD_REFUSED - "not judging the control a label clicks" '#label-pay'
+falsify STACKLESS ASSERT_GUARD_REFUSED - 'letting a request with no stack through' '/api/ping'
+falsify PARSE_UNSAFE ASSERT_GUARD_REFUSED - 'not judging Document.parseHTMLUnsafe' 'parseHTMLUnsafe'
+falsify CEILING_LINGER ASSERT_GUARD_CEILING 'runs' 'removing the guard at the ceiling'
+falsify LINGER ASSERT_GUARD_CEILING 'runs' "a lingering guard that takes nothing for the script's"
+falsify READ_CEILING ASSERT_GUARD_READ_CEILING 'ceiling' 'no second ceiling for a script that keeps reading'
+falsify DETACH ASSERT_GUARD_DETACHED 'read ceiling' "refusing the page's own calls once the debugger is gone"
+falsify BYPASS_SW ASSERT_GUARD_SERVICE_WORKER 'detached' "letting the page's service worker carry the script's requests"
+falsify HISTORY ASSERT_GUARD_HISTORY 'service worker' 'not judging history.back()'

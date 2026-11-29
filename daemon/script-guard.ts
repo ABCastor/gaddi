@@ -166,6 +166,9 @@ export function judgeGuardAction(policy: Policy, pageURL: string, action: GuardA
   if (!READS.includes(method) /* SCRIPT_GUARD_METHOD_TEST_POINT */) return REFUSE(`request-method:${method}`);
   // A read leaves the machine only over http, https or a WebSocket; a data:, blob: or about: read stays in the page.
   if (!/^(?:https?|wss?):/i.test(action.url)) return ALLOW;
+  // C6: a read Chrome recorded with no stack (a stylesheet's image, a preload) is not tied to the script: it is only kept
+  // from a deny-rule host, never judged as a goto.
+  if (action.via === 'stackless') { const judged = navigation(policy, action.url.replace(/^ws/i, 'http')); return judged.outcome === 'deny' ? judged : ALLOW; }
   return navigation(policy, action.url.replace(/^ws/i, 'http'));
 }
 // The select branch of daemon.ts: the select's name and the option it now shows, as a choice, on its own document.

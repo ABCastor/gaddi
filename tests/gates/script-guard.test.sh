@@ -76,3 +76,5 @@ mutate moved daemon/script-guard.ts "waived(action.at) /* SCRIPT_GUARD_MOVED_TES
 mutate moves-on daemon/daemon.ts "      if (decideKind(policy, check, facts).allow) return true;" "      return false;" ASSERT_GUARD_MOVES_ON ASSERT_GUARD_MOVED
 # C4: another origin is always a move, whatever waivedAt says.
 mutate same-origin daemon/script-guard.ts "part !== 'origin' /* SCRIPT_GUARD_SAME_ORIGIN_TEST_POINT */" "true" ASSERT_GUARD_MOVES_ON ASSERT_GUARD_MOVED
+# C6: a stackless read is judged only against the deny-rule hosts, not as a goto.
+mutate stackless daemon/script-guard.ts "  if (action.via === 'stackless') {" "  if (false) {" ASSERT_GUARD_STACKLESS ASSERT_GUARD_DENY_HOST

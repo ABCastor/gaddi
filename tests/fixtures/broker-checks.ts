@@ -3445,6 +3445,15 @@ async function scriptGuard(c: Client, b: Bridge) {
   const socketOpens = judge({ kind: 'request', via: 'websocket-open', url: 'wss://unseen.example/live', method: 'GET' }).outcome;
   if (mode !== 'ungated') assert.deepEqual({ mail, socketOpens }, { mail: [0, 1, 2].map(() => ({ outcome: 'deny', reason: 'deny-host:mail.google.com' })), socketOpens: 'allow' }, 'ASSERT_GUARD_DENY_HOST');
   pass('ASSERT_GUARD_DENY_HOST');
+  // C6: a request Chrome recorded with no stack: a read is kept only from a deny-rule host (a stylesheet's image from a
+  // checkout path loads), a send is refused by its method.
+  const stackless = [judge({ kind: 'request', via: 'stackless', url: 'https://cdn.unseen.example/checkout/icon.png', method: 'GET' }),
+    judge({ kind: 'request', via: 'stackless', url: 'https://mail.google.com/mail/u/0/pixel', method: 'GET' }),
+    judge({ kind: 'request', via: 'stackless', url: 'https://unseen.example/api/ping', method: 'POST' }),
+    judge({ kind: 'navigate', via: 'stackless', url: 'https://unseen.example/checkout/refresh' })];
+  if (mode !== 'ungated') assert.deepEqual(stackless.map(check => check.outcome === 'allow' ? 'allow' : check.reason),
+    ['allow', 'deny-host:mail.google.com', 'request-method:POST', 'url-pattern:/checkout'], 'ASSERT_GUARD_STACKLESS');
+  pass('ASSERT_GUARD_STACKLESS');
   const popups = [judge({ kind: 'navigate', via: 'open', url: 'https://unseen.example/product/42' }), judge({ kind: 'navigate', via: 'location', url: 'https://unseen.example/product/42' })];
   if (mode !== 'ungated') assert.deepEqual(popups.map(check => check.outcome === 'allow' ? 'allow' : check.reason), ['script-popup', 'allow'], 'ASSERT_GUARD_POPUP');
   pass('ASSERT_GUARD_POPUP');

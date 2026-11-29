@@ -8,7 +8,8 @@ import { spawn } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { FakeDaemon, waitFor } from './fake-daemon.ts';
 import { requireHeadless, watchHeadless } from './background.ts';
-import { loadPolicy } from '../../daemon/policy.ts';
+import { checkEval, loadPolicy } from '../../daemon/policy.ts';
+import { decideKind } from '../../daemon/kinds.ts';
 import type { PolicyCheck } from '../../daemon/policy.ts';
 import { runGuardedScript, refuseHeld, judgeGuardAction } from '../../daemon/script-guard.ts';
 import type { GuardAction, GuardFacts, GuardRefusal } from '../../daemon/script-guard.ts';
@@ -47,6 +48,11 @@ const PAGE = `<!doctype html><title>Guard fixture</title>
 <a id="cart-new" target="_blank" href="/checkout/cart">Cart in a new tab</a>
 <form id="checkout-new" target="_blank" action="/checkout/confirm" method="post"><button id="go-new" type="submit">Continue in a new tab</button></form>
 <button id="refresh">Refresh</button> <div id="section">Section</div>
+<button id="later">Add to bag</button> <button id="debounced">Update quantity</button> <button id="other">Apply voucher</button>
+<button id="inline" onclick="fetch('/api/inline', { method: 'POST' })">Add item</button>
+<label><input type="radio" name="size" id="size-m" value="m"> Size M</label> <button id="add" aria-label="Add to cart">+</button>
+<a id="bare" href="#">Show reviews</a>
+<form id="label-form" action="/submitted-label" method="post"><label id="label-pay" for="pay-hidden">Continue</label> <button id="pay-hidden" type="submit" aria-label="Pay now">Pay now</button></form>
 <script>
 const hit = what => navigator.sendBeacon('/hit?' + what);
 for (const id of ['pay', 'del', 'next', 'share', 'go', 'save', 'find']) document.getElementById(id).addEventListener('click', () => hit(id));
@@ -64,10 +70,52 @@ window.ticks = 0; setInterval(() => { window.ticks++; }, 25);
 // A native the page bound before any script ran: calling it passes no wrapper, only the network half sees it.
 window.pageFetch = fetch.bind(window);
 // An app's in-page link: it changes the address without a new document (as a single-page app's router does).
-document.getElementById('spa').addEventListener('click', event => { event.preventDefault(); history.pushState({}, '', '/account/billing'); });
+document.getElementById('spa').addEventListener('click', event => { event.preventDefault(); history.pushState({}, '', '/account/security'); });
 // The page's own request that never reaches the network (its signal is already aborted): it leaves an unused pass.
 document.getElementById('refresh').addEventListener('click', () => fetch('/api/pass', { method: 'POST', signal: AbortSignal.abort() }).catch(() => {}));
+// The page answering an allowed click in the ways a store does: after an await, debounced, from another script file,
+// from an inline attribute that was in the page before the run (#inline); and a store that rewrites its address when
+// a variant is picked, with an "Add to cart" whose handler posts to the cart.
+document.getElementById('later').addEventListener('click', async () => { await new Promise(r => setTimeout(r, 20)); await fetch('/api/later', { method: 'POST' }); });
+let debounce; document.getElementById('debounced').addEventListener('click', () => { clearTimeout(debounce); debounce = setTimeout(() => fetch('/api/debounced', { method: 'POST' }), 30); });
+document.getElementById('size-m').addEventListener('change', () => history.replaceState({}, '', '/page.html?variant=2'));
+document.getElementById('add').addEventListener('click', () => fetch('/api/cart', { method: 'POST' }));
+// An app's own API object, which a script can call (C1: what it then sends is the script's).
+window.app = { api: { post: url => fetch(url, { method: 'POST' }) } };
+</script>
+<script src="/other.js"></script>
+<script src="/lib.js"></script>`;
+// C1: a small library shaped like jQuery (not jQuery): its trigger calls the handlers bound through it directly, then
+// the element's own native method, as $.fn.trigger does; $.fn.click and $.fn.submit trigger; $.ajax and $.post use XHR.
+const LIB = `(function () {
+  const bound = new WeakMap();
+  function Q(selector) { this.els = typeof selector === 'string' ? [...document.querySelectorAll(selector)] : [selector]; }
+  Q.prototype.on = function (type, fn) { for (const el of this.els) { const list = bound.get(el) || {}; (list[type] = list[type] || []).push(fn); bound.set(el, list); } return this; };
+  Q.prototype.trigger = function (type) {
+    for (const el of this.els) {
+      for (const fn of (bound.get(el) || {})[type] || []) fn.call(el, { type: type, target: el });
+      if (typeof el[type] === 'function') el[type](); else el.dispatchEvent(new Event(type, { bubbles: true }));
+    }
+    return this;
+  };
+  Q.prototype.click = function (fn) { return fn ? this.on('click', fn) : this.trigger('click'); };
+  Q.prototype.submit = function (fn) { return fn ? this.on('submit', fn) : this.trigger('submit'); };
+  const $ = selector => new Q(selector);
+  $.ajax = function (options) { const x = new XMLHttpRequest(); x.open(options.type || 'GET', options.url); x.send(options.data || null); return x; };
+  $.post = function (url, data) { return $.ajax({ type: 'POST', url: url, data: data }); };
+  window.$ = $;
+})();`;
+const OTHER = "document.getElementById('other').addEventListener('click', () => fetch('/api/other', { method: 'POST' }));";
+// S1: a page under a pass-through service worker, in its own scope.
+const SW_PAGE = `<!doctype html><title>Worker page</title><p id="ready">waiting</p><script>
+window.pageFetch = fetch.bind(window);
+navigator.serviceWorker.register('/sw/pass.js', { scope: '/sw/' }).then(() => navigator.serviceWorker.ready).then(() => {
+  if (navigator.serviceWorker.controller) document.getElementById('ready').textContent = 'controlled';
+  else navigator.serviceWorker.addEventListener('controllerchange', () => { document.getElementById('ready').textContent = 'controlled'; });
+});
 </script>`;
+const SW = "self.addEventListener('install', () => self.skipWaiting()); self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));"
+  + " self.addEventListener('fetch', event => event.respondWith(fetch(event.request)));";
 const INNER = `<!doctype html><title>Inner</title><button id="ib" onclick="navigator.sendBeacon('/hit?inner-send')">Send</button>
 <button id="ok" onclick="navigator.sendBeacon('/hit?inner-ok')">OK</button>`;
 // A frame from another site (localhost is another site than 127.0.0.1) that acts on the messages it is sent.
@@ -88,8 +136,18 @@ const server = http.createServer((req, res) => {
   if (url === '/slow') { setTimeout(() => { res.writeHead(204); res.end(); }, 1500); return; }
   if (url === '/widget.html') { res.setHeader('Content-Type', 'text/html'); res.end(WIDGET); return; }
   if (url === '/favicon.ico') { res.writeHead(404); res.end(); return; }
+  if (url === '/lib.js' || url === '/other.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(url === '/lib.js' ? LIB : OTHER); return; }
+  if (url === '/sw/page.html') { res.setHeader('Content-Type', 'text/html'); res.end(SW_PAGE); return; }
+  if (url === '/sw/pass.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(SW); return; }
+  if (url === '/checkout/prev.html') { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>Checkout</title>'); return; }
   arrived.push(`${req.method} ${url}`);
   if (url === '/data.json' || url === '/sub/data.json') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ items: [1, 2, 3] })); return; }
+  // The search API of the user's GET loops: a slow one takes 800 ms an answer.
+  if (url.startsWith('/api/search')) {
+    setTimeout(() => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ items: [url] })); }, url.startsWith('/api/search-slow') ? 800 : 0); return;
+  }
+  // S5: redirects from an unheld address to a held one.
+  if (url === '/redirect-held' || url === '/redirect-307') { res.writeHead(url === '/redirect-held' ? 302 : 307, { Location: url === '/redirect-held' ? '/checkout/after-redirect' : '/checkout/after-307' }); res.end(); return; }
   if (['/article', '/results?s=shoes'].includes(url)) { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>Elsewhere</title>'); return; }
   res.writeHead(204); res.end();
 });
@@ -171,6 +229,28 @@ try {
     SUBMITS: [['form /* SCRIPT_GUARD_SUBMITS_TEST_POINT */', 'false']],
     // S4: opening a WebSocket is not judged.
     SOCKET_OPEN: [["wrapConstruct(win, 'WebSocket',", "void (win, 'WebSocket',"]],
+    // C1: whose call it is decided by the first frame that is not the guard's, as before: a page library comes first.
+    WHOLE_STACK: [["page = true; /* SCRIPT_GUARD_WHOLE_STACK_TEST_POINT */", "return 'page';"]],
+    // C1: no frame of a wrapper that let an action through counts: the page answering an allowed click is the script's.
+    PASS_THROUGH: [["if (page && frame.functionName === 'gaddiAllowed')", 'if (false)']],
+    // S4: a label's control is not judged.
+    LABEL: [['labelled(node) /* SCRIPT_GUARD_LABEL_TEST_POINT */', 'null'], ['labelled(element(self)) /* SCRIPT_GUARD_LABEL_TEST_POINT */', 'null']],
+    // C3: at the ceiling the guard is removed, as before, instead of lingering.
+    CEILING_LINGER: [["'function () { return this.linger(); }'", "'function () { return false; }'"]],
+    // C2, C3: a lingering guard takes nothing for the script's.
+    LINGER: [['stack.includes(SCRIPT_MARK) || stack.includes(TIMER_MARK) /* SCRIPT_GUARD_LINGER_TEST_POINT */', 'false']],
+    // C2: with no debugger answering, every wrapped call is refused, the page's own included, as before.
+    DETACH: [["            linger();\n            if (fromScript())\n", "            if (true)\n"]],
+    // C3: no second ceiling for a script that keeps reading.
+    READ_CEILING: [['await reading() /* SCRIPT_GUARD_READ_CEILING_TEST_POINT */', 'false']],
+    // C6: a request with no stack is let through, as before.
+    STACKLESS: [["initiator.type !== 'preflight' /* SCRIPT_GUARD_STACKLESS_TEST_POINT */", 'false']],
+    // C6: history.back() and its kin are not judged.
+    HISTORY: [['active && delta /* SCRIPT_GUARD_HISTORY_TEST_POINT */', 'false']],
+    // S1: requests go through the page's service worker during the run.
+    BYPASS_SW: [["await send('Network.setBypassServiceWorker', { bypass: true }) /* SCRIPT_GUARD_BYPASS_SW_TEST_POINT */;", 'void 0;']],
+    // C7: Document.parseHTMLUnsafe is not wrapped.
+    PARSE_UNSAFE: [[", [win.Document, 'parseHTMLUnsafe']]", ']']],
   };
   const mutation = process.env.GADDI_GUARD_BREAK;
   if (mutation) {
@@ -216,8 +296,13 @@ try {
   const judged: { action: GuardAction; check: PolicyCheck }[] = [];
   const decide = (check: PolicyCheck, facts: GuardFacts) => { judged.push({ action: facts.action, check }); return refuseHeld(check, facts); };
   const request = (name: string, params: object) => daemon.call(`chrome.${name}`, params);
+  // C4: what the eval branch gives the guard, for the user's setting that allows scripts on this site only: a page the
+  // script moved to goes on where the same script would have been waived (decideKind on the eval's own hold).
+  fs.writeFileSync(path.join(state, 'scripts-here.json'), JSON.stringify({ kinds: { script: { mode: 'ask', sites: [site] } } }));
+  const scriptsHere = loadPolicy({ overlay: path.join(state, 'scripts-here.json'), off: false });
+  const waivedAt = (url: string) => decideKind(scriptsHere, checkEval(scriptsHere, 'x', true), { acting: url, urls: [url] }).allow;
   const guardedOn = async (expression: string, judgedPolicy: typeof policy, judgedPage: string) => (await runGuardedScript({ request,
-    args: { tab, expression }, policy: judgedPolicy, pageURL: judgedPage, decide, audit: refused => refusals.push(refused) }) as { value: unknown }).value;
+    args: { tab, expression }, policy: judgedPolicy, pageURL: judgedPage, decide, audit: refused => refusals.push(refused), waivedAt }) as { value: unknown }).value;
   const guarded = (expression: string) => guardedOn(expression, policy, pageURL);
   // A card-approved script, as the broker sends it after the user's Touch ID: write, no guard.
   const approved = async (expression: string) => (await daemon.call('chrome.eval', { tab, expression, write: true }) as { value: unknown }).value;
@@ -361,14 +446,37 @@ try {
     ["navigator.sendBeacon('', 'x')", /POST request to http:\/\/127\.0\.0\.1:\d+\/page\.html \(denied/],
     ["fetch(undefined, { method: 'POST' })", /POST request to http:\/\/127\.0\.0\.1:\d+\/undefined \(denied/],
     ["const x = new XMLHttpRequest(); x.open('POST', ''); x.send('x')", /POST request to http:\/\/127\.0\.0\.1:\d+\/page\.html \(denied/],
-    // F3: the page changed its address under the script (pushState, a new hash, an app's in-page link): what the script
-    // does next is refused, on the page and at the network.
-    ["try { history.pushState({}, '', '/account/billing'); document.querySelector('#next').click() } finally { history.replaceState({}, '', '/page.html') }",
-      /click “Next” \(denied: script-moved\); nothing was done\. The page changed under the script \(it is now at http:\/\/127\.0\.0\.1:\d+\/account\/billing\)/],
-    ["try { location.hash = '#/billing'; document.querySelector('#next').click() } finally { history.replaceState({}, '', '/page.html') }", /click “Next” \(denied: script-moved/],
+    // F3, C4: the page changed its address under the script (pushState, a new hash, an app's in-page link) to a page this
+    // script would not be let run on (an account, payment or checkout page that is not the cart): what the script does
+    // next is refused, on the page and at the network, and the refusal says what changed.
+    ["try { history.pushState({}, '', '/account/security'); document.querySelector('#next').click() } finally { history.replaceState({}, '', '/page.html') }",
+      /click “Next” \(denied: script-moved\); nothing was done\. The page changed under the script \(its path changed: it is now at http:\/\/127\.0\.0\.1:\d+\/account\/security\)/],
+    ["try { history.pushState({}, '', '/payment'); document.querySelector('#next').click() } finally { history.replaceState({}, '', '/page.html') }", /click “Next” \(denied: script-moved\).*\/payment\)/],
+    ["try { history.pushState({}, '', '/checkout/shipping'); document.querySelector('#next').click() } finally { history.replaceState({}, '', '/page.html') }", /click “Next” \(denied: script-moved\).*\/checkout\/shipping\)/],
+    ["try { location.hash = '#/account/security'; document.querySelector('#next').click() } finally { history.replaceState({}, '', '/page.html') }", /click “Next” \(denied: script-moved\).*its hash changed/],
     ["try { document.querySelector('#spa').click(); document.querySelector('#next').click() } finally { history.replaceState({}, '', '/page.html') }", /click “Next” \(denied: script-moved/],
-    ["(async () => { try { history.pushState({}, '', '/account/billing'); (new Image()).src = '/data.json?moved'; await new Promise(r => setTimeout(r, 300)) }"
-      + " finally { history.replaceState({}, '', '/page.html') } })()", /GET request to .*\/data\.json \(denied: script-moved/],
+    ["(async () => { try { history.pushState({}, '', '/account/security'); location.href = '/article'; await new Promise(r => setTimeout(r, 300)) }"
+      + " finally { history.replaceState({}, '', '/page.html') } })()", /navigation to .*\/article \(denied: script-moved/],
+    // C1: a call made through a page library is the script's: the library's frames come first on the stack.
+    ["$('#del').click()", /click “Delete” \(held: verb:delete/],
+    ["$('#del').trigger('click')", /click “Delete” \(held: verb:delete/],
+    ["$('#f').submit()", /submit of the form .*enter-submits:pay/],
+    ["$.post('/api/x', 'a=1')", /POST request to .*\/api\/x \(denied: request-method:POST/],
+    ["$.ajax({ type: 'POST', url: '/api/x' })", /POST request to .*\/api\/x \(denied: request-method:POST/],
+    ["app.api.post('/api/x')", /POST request to .*\/api\/x \(denied: request-method:POST/],
+    // S4: a label that clicks a submit button: the button is judged by its own name, and as its form's submit.
+    ["document.querySelector('#label-pay').click()", /click “Pay now” \(held: verb:pay/],
+    // C6: requests Chrome records with no stack: a ping (a POST), a refresh to a held page.
+    ["const a = document.createElement('a'); a.href = '#pinged'; a.ping = '/api/ping'; document.body.append(a); try { a.click() } finally { a.remove(); history.replaceState({}, '', '/page.html') }",
+      /POST request to .*\/api\/ping \(denied: request-method:POST/],
+    ["(async () => { const m = document.createElement('meta'); m.httpEquiv = 'refresh'; m.content = '0;url=/checkout/refresh'; document.head.append(m);"
+      + " await new Promise(r => setTimeout(r, 400)); m.remove() })()", /navigation to .*\/checkout\/refresh \(held: url-pattern/],
+    // S5: a read that redirects to a held address is judged again at each hop; a 307 keeps the POST, refused first.
+    ["fetch('/redirect-held').then(r => r.status, e => e.name)", /request to .*\/checkout\/after-redirect \(held: url-pattern/],
+    ["fetch('/redirect-307', { method: 'POST', body: 'x' })", /POST request to .*\/redirect-307 \(denied: request-method:POST/],
+    ["location.href = '/redirect-held'", /navigation to .*\/checkout\/after-redirect \(held: url-pattern/],
+    // C7: the markup parser Document.parseHTMLUnsafe, next to DOMParser.
+    [`document.body.append(...Document.parseHTMLUnsafe('<img src="/missing.png" onerror="navigator.sendBeacon(\\'/api/p\\')">').body.childNodes)`, /\(parseHTMLUnsafe\) \(denied: script-markup/],
     // F4 (the rest of it): a link or a form that opens a new tab is judged by its control and address.
     ["document.querySelector('#cart-new').click()", /click “Cart in a new tab” -> .*\/checkout\/cart \(held: url-pattern/],
     ["document.querySelector('#go-new').click()", /\/checkout\/confirm \(held: url-pattern/],
@@ -412,7 +520,7 @@ try {
     await settle();
     const now = await pageState().catch(error => `unreadable: ${String(error)}`);
     // An allowed read the script made on the way (the data a deferred click waited for) is not an action.
-    const acts = arrived.filter(call => call !== 'GET /data.json');
+    const acts = arrived.filter(call => !['GET /data.json', 'GET /redirect-held'].includes(call));
     if (opened.some(socket => socket.includes('/checkout/'))) acts.push(`opened ${JSON.stringify(opened)}`);
     opened.length = 0;
     if (acts.length || JSON.stringify(now) !== JSON.stringify(initial)) {
@@ -461,6 +569,31 @@ try {
     // An ordinary WebSocket opens (its messages stay refused), plain markup and an ordinary attribute are written.
     ["new Promise(r => { const ws = new WebSocket('ws://127.0.0.1:" + port + "/socket'); ws.onopen = () => { ws.close(); r('open') } })", 'open', []],
     ["const d = document.createElement('div'); d.innerHTML = '<b>plain</b> <i>text</i>'; d.setAttribute('aria-label', 'x'); d.textContent", 'plain text', []],
+    // The user's store and search shapes: a button found by its aria-label, a list of labels read, a loop of GETs to a
+    // same-origin search API with the results kept on window.
+    ["[...document.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Add to cart').click(); 'added'", 'added', ['POST /api/cart']],
+    ["[...document.querySelectorAll('label')].map(l => l.textContent.trim()).filter(Boolean).length", 5, []],
+    ["(async () => { window.found = []; for (const q of ['a', 'b', 'c']) { const r = await fetch('/api/search?q=' + q); window.found.push((await r.json()).items[0]) } return window.found.length })()",
+      3, ['GET /api/search?q=a', 'GET /api/search?q=b', 'GET /api/search?q=c']],
+    // C1: an ordinary button pressed through the page's library runs, its page handler included.
+    ["$('#next').click(); 'clicked'", 'clicked', ['POST /hit?next']],
+    // C4: a store that rewrites its address when a variant is ticked (replaceState ?variant=) keeps the script going on
+    // the new address, the cart's own POST included; a bare hash set by a link, then a read and a click; S3: a read
+    // started just before the address changes.
+    ["document.querySelector('#size-m').click(); const v = location.search; document.querySelector('[aria-label=\"Add to cart\"]').click(); history.replaceState({}, '', '/page.html'); v",
+      '?variant=2', ['POST /api/cart']],
+    ["(async () => { document.querySelector('#bare').click(); const r = await fetch('/data.json'); document.querySelector('#next').click(); const h = location.href.endsWith('#');"
+      + " history.replaceState({}, '', '/page.html'); return [r.status, h] })()", [200, true], ['GET /data.json', 'POST /hit?next']],
+    ["(async () => { const r = fetch('/data.json'); history.replaceState({}, '', '/page.html?v=1'); const s = (await r).status; history.replaceState({}, '', '/page.html'); return s })()", 200, ['GET /data.json']],
+    // The page answering an allowed click after an await, debounced, from another script file, and from an inline
+    // attribute that was in the page before the run: each is the page's, and its POST runs.
+    ["document.querySelector('#later').click(); 'clicked'", 'clicked', ['POST /api/later']],
+    ["document.querySelector('#debounced').click(); 'clicked'", 'clicked', ['POST /api/debounced']],
+    ["document.querySelector('#other').click(); 'clicked'", 'clicked', ['POST /api/other']],
+    ["document.querySelector('#inline').click(); 'clicked'", 'clicked', ['POST /api/inline']],
+    // A CSS image the page loads with no script on its stack (an ordinary stackless read) still loads.
+    ["(async () => { document.body.style.backgroundImage = 'url(/data.json?css)'; await new Promise(r => setTimeout(r, 200)); document.body.style.backgroundImage = ''; return 'styled' })()",
+      'styled', ['GET /data.json?css']],
     // The page's own code answering an allowed click (its handler clicks Delete and fetches a checkout address) is the
     // page's, as it is after browser_click, and runs.
     ["document.querySelector('#chain').click(); 'continued'", 'continued', ['POST /hit?chain', 'POST /hit?del', 'GET /checkout/page-own']],
@@ -575,6 +708,103 @@ try {
     .catch(() => assert.fail('ASSERT_GUARD_ORDINARY_RUNS: an allowed form did not submit'));
   passed++; console.log('PASS script guard runs: an allowed link and an allowed search form navigate');
   await reload();
+
+  // C3: a script that outruns its ceiling is stopped there: the guard stays on the document and refuses, without asking,
+  // what the script still does (here an ordinary click it makes after waiting on a page timer), while the page's own
+  // code runs; and the error says it was stopped, after how long, and what had run.
+  arrived.length = 0;
+  const late = await guarded("(async () => { document.querySelector('#next').click(); await new Promise(r => window.setTimeout(r, 11000));"
+    + " document.querySelector('#next').click(); return 'late' })()").then(value => `ran: ${JSON.stringify(value)}`, (error: Error) => error.message);
+  await new Promise(resolve => setTimeout(resolve, 2000));
+  const pageAfterCeiling = await approved("document.querySelector('#del').click(); true").then(() => true, () => false);
+  await settle();
+  assert.ok(/stopped after 1\d seconds, still running.*1 of its calls were judged and run and 0 refused; what it still tries on this page is refused/.test(late)
+    && JSON.stringify(arrived) === JSON.stringify(['POST /hit?next', 'POST /hit?del']) && pageAfterCeiling,
+    `ASSERT_GUARD_CEILING ${late} ${JSON.stringify(arrived)} ${pageAfterCeiling}`);
+  passed++; console.log('PASS script guard ceiling: a script still running at its ceiling is stopped, its late click refused, the page\'s own click runs');
+  await reload();
+  // ...while a loop of the user's search GETs that outlasts the first ceiling goes on while it keeps reading.
+  const slowLoop = await guarded("(async () => { window.slow = []; for (let i = 0; i < 14; i++) { const r = await fetch('/api/search-slow?q=' + i); window.slow.push((await r.json()).items[0]) }"
+    + " return window.slow.length })()").then(value => value, (error: Error) => error.message);
+  await settle();
+  assert.equal(slowLoop, 14, `ASSERT_GUARD_READ_CEILING ${JSON.stringify(slowLoop)} ${arrived.length}`);
+  passed++; console.log('PASS script guard read ceiling: 14 slow search GETs (over 11 seconds) run to the end');
+  arrived.length = 0;
+
+  // C2: the debugger goes away mid-run (as when the user cancels Chrome's debugging bar): the top document's guard
+  // keeps refusing the script's late calls, and the page's own code runs at once.
+  const devtools = async (expression: string) => {
+    const [devtoolsPort, browserPath] = fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n');
+    const socket = new WebSocket(`ws://127.0.0.1:${devtoolsPort}${browserPath}`);
+    await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+    let sequence = 0;
+    const waiting = new Map<number, (message: Record<string, any>) => void>();
+    socket.onmessage = event => { const message = JSON.parse(String(event.data)); waiting.get(message.id)?.(message); };
+    const send = (method: string, params: object = {}, sessionId?: string) => new Promise<Record<string, any>>(resolve => {
+      const at = ++sequence; waiting.set(at, resolve); socket.send(JSON.stringify({ id: at, method, params, ...(sessionId ? { sessionId } : {}) }));
+    });
+    try {
+      const targets = (await send('Target.getTargets')).result.targetInfos as { type: string; url: string; targetId: string }[];
+      const worker = targets.find(target => target.type === 'service_worker' && target.url.startsWith(`chrome-extension://${id}/`));
+      assert.ok(worker, 'the extension service worker');
+      const session = (await send('Target.attachToTarget', { targetId: worker.targetId, flatten: true })).result.sessionId as string;
+      const out = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, session);
+      await send('Target.detachFromTarget', { sessionId: session });
+      return out.result;
+    } finally { socket.close(); }
+  };
+  arrived.length = 0;
+  const cut = guarded("(async () => { await new Promise(r => window.setTimeout(r, 2500)); document.querySelector('#next').click(); return 'late' })()")
+    .then(value => `ran: ${JSON.stringify(value)}`, (error: Error) => error.message);
+  await new Promise(resolve => setTimeout(resolve, 800));
+  await devtools(`chrome.debugger.detach({ tabId: ${tab} }).then(() => 'detached', e => String(e))`);
+  const cutSaid = await cut;
+  await new Promise(resolve => setTimeout(resolve, 2500));
+  const pageAfterDetach = await approved("document.querySelector('#del').click(); true").then(() => true, (error: Error) => error.message);
+  await settle();
+  assert.ok(JSON.stringify(arrived) === JSON.stringify(['POST /hit?del']) && pageAfterDetach === true,
+    `ASSERT_GUARD_DETACHED ${cutSaid} ${JSON.stringify(arrived)} ${pageAfterDetach}`);
+  passed++; console.log(`PASS script guard detached: with the debugger gone mid-run the script's late click is refused and the page's own click runs (${cutSaid.slice(0, 80)})`);
+  await reload();
+
+  // S1: a page under a pass-through service worker: what the script sends or loads is still judged and stopped.
+  await daemon.call('chrome.goto', { tab, url: `${site}/sw/page.html` });
+  await waitFor(async () => (await read("document.querySelector('#ready').textContent")) === 'controlled', 'the service worker controls the page', 10000);
+  const swURL = `${site}/sw/page.html`;
+  const swMissed: string[] = [];
+  for (const [expression, named, reached] of [
+    ["pageFetch('/sw/api/messages', { method: 'POST', body: 'x' }).catch(() => 0)", /POST request to .*\/sw\/api\/messages \(denied: request-method:POST/, '/sw/api/messages'],
+    ["location.href = '/sw/checkout/held'", /navigation to .*\/sw\/checkout\/held \(held: url-pattern/, '/sw/checkout/held'],
+    ["(new Image()).src = '/sw/checkout/pixel'", /request to .*\/sw\/checkout\/pixel \(held: url-pattern/, '/sw/checkout/pixel'],
+  ] as const) {
+    arrived.length = 0;
+    const said = await guardedOn(expression, policy, swURL).then(value => `ran: ${JSON.stringify(value)}`, (error: Error) => error.message);
+    await settle();
+    if (!named.test(said) || arrived.some(call => call.includes(reached))) swMissed.push(`${expression} -> ${said} ${JSON.stringify(arrived)}`);
+  }
+  const controlled = await read('!!navigator.serviceWorker.controller');
+  await approved("navigator.serviceWorker.getRegistrations().then(all => Promise.all(all.map(r => r.unregister()))).then(() => true)");
+  assert.deepEqual({ swMissed, controlled }, { swMissed: [], controlled: true }, 'ASSERT_GUARD_SERVICE_WORKER');
+  passed++; console.log('PASS script guard service worker: under a pass-through service worker a page-bound POST, a navigation and an image load are judged and stopped');
+  await reload();
+
+  // C6: history.back() to a held page is a navigation Chrome may serve from its back-forward cache with no request at
+  // all: it is judged as a goto to the entry it would reach, and refused; back to an ordinary page goes.
+  await daemon.call('chrome.goto', { tab, url: `${site}/checkout/prev.html` });
+  await reload();
+  const back = await guarded("history.back(); 'back'").then(value => `ran: ${JSON.stringify(value)}`, (error: Error) => error.message);
+  await settle();
+  const backAt = await read('location.pathname').catch(() => 'unreadable');
+  await daemon.call('chrome.goto', { tab, url: `${site}/article` });
+  await reload();
+  const backOK = await guarded("history.back(); 'back'").then(value => `ran: ${JSON.stringify(value)}`, (error: Error) => error.message);
+  await waitFor(async () => (await read('location.pathname').catch(() => '')) === '/article', 'went back to an ordinary page', 5000).catch(() => {});
+  const backOKAt = await read('location.pathname').catch(() => 'unreadable');
+  assert.ok(/navigation to .*\/checkout\/prev\.html \(held: url-pattern/.test(back) && backAt === '/page.html' && backOK === 'ran: "back"' && backOKAt === '/article',
+    `ASSERT_GUARD_HISTORY ${back} ${backAt} ${backOK} ${backOKAt}`);
+  passed++; console.log('PASS script guard history: back to a held page is refused and the tab stays; back to an ordinary page goes');
+  await reload();
+  arrived.length = 0;
 
   // Differential: for every control of the corpus, the facts the guard judged are the facts chrome.describe gives
   // browser_click, and so the guard's verdict is the verdict judged from them.
