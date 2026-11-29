@@ -869,9 +869,13 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
       args.write = true; detail = args.expression;
       guardAskKey = guardScriptKey(meta, resolvedTab, pageURL, args.expression);
       // SCRIPT-GUARD-ASK: with no facts no switch, site entry or grant applies (KIND-TABLE), so this call is held for its card.
+      // Only a call that a switch, a site entry or a grant would waive loses its facts: where the page's own kind asks
+      // anyway (the tab is now on a money or account page), the card keeps that kind and its line.
       const askUser = (guardRefusedScripts.get(guardAskKey) ?? 0) > Date.now() /* SCRIPT_GUARD_ASK_TEST_POINT */;
-      if (!askUser) kindFacts = { acting: pageURL, urls: [pageURL] };
-      else guardStake = GUARD_ASK_STAKE;
+      const facts: KindFacts = { acting: pageURL, urls: [pageURL] }, evalCheck = check;
+      const granted = () => { const g = checkKindGrant(grants.active(meta.chat), policy, evalCheck, facts); return g.outcome === 'allow' && 'grant' in g && typeof g.grant === 'string'; };
+      if (askUser && evalCheck.outcome === 'hold' && (decideKind(policy, evalCheck, facts).allow || granted())) guardStake = GUARD_ASK_STAKE;
+      else kindFacts = facts;
       // KIND-SCRIPT-SEAM. Invariant: a writing script runs without a card only under the script guard (SCRIPT-GUARD).
       // The gate calls this at the one place a switch, a site entry or a grant waives the hold. It is never called for
       // a deny (the gate refuses first), for a call that carries the user's approval (the card's script runs as

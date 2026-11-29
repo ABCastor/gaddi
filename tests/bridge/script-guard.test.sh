@@ -43,6 +43,8 @@ falsify SUBMITS ASSERT_GUARD_REFUSED - "not judging a submit button's click as i
 falsify SOCKET_OPEN ASSERT_GUARD_REFUSED - 'not judging the opening of a WebSocket' 'checkout/socket'
 falsify WHOLE_STACK ASSERT_GUARD_REFUSED - "taking a call through a page library for the page's" "\$('#del').click()"
 falsify PASS_THROUGH ASSERT_GUARD_PAGE_OWN_RUNS refuses "taking the page's answer to an allowed click for the script's"
+falsify DISPATCH ASSERT_GUARD_REFUSED - "taking the page's answer to a dispatch nothing judged for the page's" 'bus-remove'
+falsify TYPED ASSERT_GUARD_ORDINARY_RUNS refuses "taking a search box's own post on typing for the script's" '/api/typed'
 falsify LABEL ASSERT_GUARD_REFUSED - "not judging the control a label clicks" '#label-pay'
 falsify STACKLESS ASSERT_GUARD_DENY_HOST 'same page' 'letting a request with no stack through' 'mail-host.png'
 falsify PARSE_UNSAFE ASSERT_GUARD_REFUSED - 'not judging Document.parseHTMLUnsafe' 'parseHTMLUnsafe'
