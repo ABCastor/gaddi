@@ -6,7 +6,7 @@ mkdir -p "$STATE" "$REPO/app/build/module-cache"
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcrun swiftc -whole-module-optimization -swift-version 5 \
   -module-cache-path "$REPO/app/build/module-cache" -framework AppKit -framework CryptoKit \
   "$REPO/app/Sources/SocketClient.swift" "$REPO/app/Sources/Protocol.swift" \
-  "$REPO/app/Sources/ApprovalCard.swift" "$REPO/tests/app/remember.swift" -o "$STATE/remember"
+  "$REPO/app/Sources/Words.swift" "$REPO/tests/app/remember.swift" -o "$STATE/remember"
 "$STATE/remember" "$STATE/proofs.json"
 cd "$REPO"
 node --input-type=module - "$STATE/proofs.json" <<'NODE'
@@ -67,7 +67,7 @@ for mutant in upload-choice upload-binding upload-revoke; do
   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcrun swiftc -whole-module-optimization -swift-version 5 \
     -module-cache-path "$REPO/app/build/module-cache" -framework AppKit -framework CryptoKit \
     "$REPO/app/Sources/SocketClient.swift" "$STATE/$mutant.swift" \
-    "$REPO/app/Sources/ApprovalCard.swift" "$REPO/tests/app/remember.swift" -o "$STATE/$mutant"
+    "$REPO/app/Sources/Words.swift" "$REPO/tests/app/remember.swift" -o "$STATE/$mutant"
   if "$STATE/$mutant" "$STATE/$mutant.json" > "$STATE/$mutant.log" 2>&1; then
     echo "FAIL Swift upload mutant survived: $mutant"; exit 1
   fi

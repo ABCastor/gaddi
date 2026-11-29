@@ -67,6 +67,7 @@ struct TabButton: View {
 
 struct TabStrip: View {
     @ObservedObject var state: GaddiState
+    var wide = false
     var body: some View {
         let waiting = state.snapshot.approvals.count
         let switches = state.kinds?.switches ?? []
@@ -80,7 +81,9 @@ struct TabStrip: View {
                               : tab == .sites ? (state.snapshot.zones.isEmpty ? 0 : 1, .spare) : nil) { state.choose(tab) }
             }
         }
+        .frame(maxWidth: wide ? 460 : .infinity)
         .padding(.horizontal, 8).padding(.top, 8)
+        .frame(maxWidth: .infinity)
         .frame(height: 58, alignment: .top)
     }
 }
@@ -128,7 +131,8 @@ struct SaveBar: View {
         VStack(alignment: .leading, spacing: 4) {
             if let error = state.saveError { Words(error, size: 11.5, weight: .medium, color: CF.humanText) }
             HStack(spacing: 6) {
-                Words(count == 1 ? "1 change · not saved" : "\(count) changes · not saved", size: 12.5, weight: .semibold, lines: 1, figures: true)
+                Words(count == 1 ? "1 change" : "\(count) changes", size: 12.5, weight: .semibold, lines: 1, figures: true)
+                    .accessibilityLabel(count == 1 ? "1 change, not saved" : "\(count) changes, not saved")
                 Spacer(minLength: 4)
                 GButton("Discard", style: .plain, enabled: !state.busy) { state.discard() }
                 GButton("Save with Touch ID", style: .filled, symbol: "touchid", enabled: state.canDecide, action: state.actions.save)
@@ -164,7 +168,7 @@ struct GaddiView: View {
 
     @ViewBuilder func column(wide: Bool, scrolls: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            TabStrip(state: state)
+            TabStrip(state: state, wide: wide)
             HeaderLine(state: state, surface: surface)
             let body = content(wide: wide)
                 .padding(.horizontal, wide ? 16 : Metrics.edge).padding(.bottom, 12)

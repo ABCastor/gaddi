@@ -60,6 +60,13 @@ final class GaddiState: ObservableObject {
     @Published var drag: GroupDrag?
     @Published var orders: [String: [String]] = [:]
     var store = OrderStore(defaults: nil)
+    /// What each group's layout last measured, so a drag knows the tiles' heights.
+    private var heightProbes: [String: HeightsProbe] = [:]
+    func heightProbe(_ group: String) -> HeightsProbe {
+        if let probe = heightProbes[group] { return probe }
+        let probe = HeightsProbe(); heightProbes[group] = probe
+        return probe
+    }
     var actions = GaddiActions()
     let version: String
 

@@ -50,12 +50,14 @@ struct ZoneTile: View {
         let boxPending = state.staged.sandboxes.contains(site)
         TileChrome(tint: saved && !boxPending ? nil : CF.between.opacity(0.6)) {
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Words(ApprovalWords.site(site), size: 13.5, weight: .semibold, lines: 1)
-                    Flag(text: "test zone", tone: .spare)
-                    if boxed { Flag(text: "sandbox", tone: .hand) }
-                    if !saved || boxPending { Flag(text: "not saved", tone: .hand) }
-                    Spacer(minLength: 0)
+                HStack(alignment: .top, spacing: 6) {
+                    FlowLayout(spacing: 4, rowSpacing: 4) {
+                        Words(ApprovalWords.site(site), size: 13.5, weight: .semibold, lines: 1).frame(height: 20).padding(.trailing, 2)
+                        Flag(text: "test zone", tone: .spare).frame(height: 20)
+                        if boxed { Flag(text: "sandbox", tone: .hand).frame(height: 20) }
+                        if !saved || boxPending { Flag(text: "not saved", tone: .hand).frame(height: 20) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     IconButton(symbol: "minus.circle", label: "Remove the test zone \(ApprovalWords.site(site))", enabled: state.canRemove) { state.removeZone(site) }
                 }
                 HStack(spacing: 6) {
@@ -74,26 +76,12 @@ struct SiteTile: View {
     @ObservedObject var state: GaddiState
 
     var body: some View {
-        TileChrome {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: "line.3.horizontal").font(.system(size: 9, weight: .semibold)).foregroundStyle(CF.faint).accessibilityHidden(true)
-                    Words(ApprovalWords.site(allowance.site), size: 13, weight: .semibold, lines: 1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Menu {
-                        ForEach((state.kinds?.switches ?? []).filter { $0.listed && !$0.sites.contains(allowance.site) && !(state.staged.kinds.added[$0.kind]?.contains(allowance.site) ?? false) }, id: \.kind) { entry in
-                            Button("Allow \(KindWords.short(entry.kind)) here") { state.drop(allowance.site, on: .kind(entry.kind)) }
-                        }
-                        Button("Make it a test zone") { state.drop(allowance.site, on: .zones) }
-                    } label: {
-                        Image(systemName: "plus.circle").font(.system(size: 11, weight: .medium)).foregroundStyle(CF.quiet)
-                            .frame(width: 24, height: 22).contentShape(Rectangle())
-                    }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .accessibilityLabel("Allow more on \(ApprovalWords.site(allowance.site))")
-                    .probe(ProbeTag(role: .button, label: "Allow more on \(ApprovalWords.site(allowance.site))"))
-                }
+        TileChrome(vertical: 8) {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "line.3.horizontal").font(.system(size: 9, weight: .semibold)).foregroundStyle(CF.faint)
+                    .frame(height: 20).accessibilityHidden(true)
                 FlowLayout(spacing: 4, rowSpacing: 4) {
+                    Words(ApprovalWords.site(allowance.site), size: 13, weight: .semibold, lines: 1).frame(height: 20).padding(.trailing, 4)
                     ForEach(Array(allowance.items.enumerated()), id: \.offset) { _, item in
                         RemovableFlag(text: item.pending ? "\(item.text) · not saved" : item.text, tone: item.pending ? .hand : .machine,
                                       label: "Remove \(item.text) on \(ApprovalWords.site(allowance.site))",
@@ -102,6 +90,19 @@ struct SiteTile: View {
                         }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Menu {
+                    ForEach((state.kinds?.switches ?? []).filter { $0.listed && !$0.sites.contains(allowance.site) && !(state.staged.kinds.added[$0.kind]?.contains(allowance.site) ?? false) }, id: \.kind) { entry in
+                        Button("Allow \(KindWords.short(entry.kind)) here") { state.drop(allowance.site, on: .kind(entry.kind)) }
+                    }
+                    Button("Make it a test zone") { state.drop(allowance.site, on: .zones) }
+                } label: {
+                    Image(systemName: "plus.circle").font(.system(size: 11, weight: .medium)).foregroundStyle(CF.quiet)
+                        .frame(width: 24, height: 20).contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("Allow more on \(ApprovalWords.site(allowance.site))")
+                .probe(ProbeTag(role: .button, label: "Allow more on \(ApprovalWords.site(allowance.site))"))
             }
         }
         .draggable(GaddiState.dragPrefix + allowance.site) {
@@ -133,8 +134,10 @@ struct FlowLayout: Layout {
         return (points, CGSize(width: widest, height: y + row))
     }
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let laid = place(proposal.width ?? Metrics.panelWidth, subviews)
-        return CGSize(width: proposal.width ?? laid.size.width, height: laid.size.height)
+        // An unbounded or unknown width asks for the ideal: the flags laid out at the panel's width.
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        let laid = place(width ?? Metrics.panelWidth - 2 * Metrics.edge, subviews)
+        return CGSize(width: width ?? laid.size.width, height: laid.size.height)
     }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let laid = place(bounds.width, subviews)

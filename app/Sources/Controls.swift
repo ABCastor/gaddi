@@ -62,7 +62,11 @@ struct Fact: View {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .textSelection(.enabled)
-            .probe(ProbeTag(role: .text, label: label + "  " + value, font: code ? CF.nsCode(11.5) : CF.nsFace(12)))
+            .probe(ProbeTag(role: .text, label: label + "  " + value, font: code ? CF.nsCode(11.5) : CF.nsFace(12), styled: {
+                let text = NSMutableAttributedString(string: label + "  ", attributes: [.font: CF.nsFace(12, .semibold)])
+                text.append(NSAttributedString(string: value, attributes: [.font: code ? CF.nsCode(11.5) : CF.nsFace(12)]))
+                return text
+            }()))
     }
 }
 
@@ -102,10 +106,12 @@ struct GButton: View {
         Button(action: action) {
             HStack(spacing: 5) {
                 if let symbol { Image(systemName: symbol).font(.system(size: 11, weight: .medium)) }
-                Text(title).font(CF.face(12, style == .filled ? .semibold : .medium)).lineLimit(1)
+                // A quiet choice may name a whole site: it wraps rather than cut the site short.
+                Text(title).font(CF.face(12, style == .filled ? .semibold : .medium)).lineLimit(style == .quiet ? 3 : 1)
+                    .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
             }
             .foregroundStyle(ink)
-            .padding(.horizontal, style == .quiet ? 6 : 10).frame(height: 26)
+            .padding(.horizontal, style == .quiet ? 6 : 10).padding(.vertical, style == .quiet ? 4 : 0).frame(minHeight: 26)
             .background(RoundedRectangle(cornerRadius: 6).fill(fill))
             .contentShape(Rectangle())
             .opacity(enabled ? 1 : 0.45)
@@ -116,7 +122,8 @@ struct GButton: View {
         .help(help ?? "")
         .accessibilityLabel(title)
         .probe(ProbeTag(role: .button, label: title, help: help, enabled: enabled,
-                        font: CF.nsFace(12, style == .filled ? .semibold : .medium), lineLimit: 1, style: style.rawValue, action: action))
+                        font: CF.nsFace(12, style == .filled ? .semibold : .medium), lineLimit: style == .quiet ? nil : 1,
+                        style: style.rawValue, action: action))
     }
 }
 

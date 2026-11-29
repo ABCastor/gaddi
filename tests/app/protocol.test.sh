@@ -27,7 +27,7 @@ start_fake() {
 start_fake normal
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcrun swiftc -whole-module-optimization -swift-version 5 \
   -module-cache-path "$REPO/app/build/module-cache" -framework CryptoKit \
-  "$REPO/app/Sources/SocketClient.swift" "$REPO/app/Sources/Protocol.swift" "$REPO/app/Sources/ApprovalCard.swift" "$REPO/app/Tests/main.swift" \
+  "$REPO/app/Sources/SocketClient.swift" "$REPO/app/Sources/Protocol.swift" "$REPO/app/Sources/Words.swift" "$REPO/app/Tests/main.swift" \
   -o "$STATE/primitives"
 "$STATE/primitives"
 # OWNER-NEEDED: each origin and reason check, removed from a disposable copy, lets a malformed notice through.
@@ -38,7 +38,7 @@ for pair in 'ORIGIN|url.path.isEmpty, url.query == nil,|true,|a URL path' 'REASO
     "$REPO/app/Sources/Protocol.swift" "$STATE/mutant-$mutation/Protocol.swift" "$from" "$to"
   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcrun swiftc -whole-module-optimization -swift-version 5 \
     -module-cache-path "$REPO/app/build/module-cache" -framework CryptoKit \
-    "$REPO/app/Sources/SocketClient.swift" "$STATE/mutant-$mutation/Protocol.swift" "$REPO/app/Sources/ApprovalCard.swift" "$REPO/app/Tests/main.swift" \
+    "$REPO/app/Sources/SocketClient.swift" "$STATE/mutant-$mutation/Protocol.swift" "$REPO/app/Sources/Words.swift" "$REPO/app/Tests/main.swift" \
     -o "$STATE/mutant-$mutation/primitives"
   if "$STATE/mutant-$mutation/primitives" > "$STATE/mutant-$mutation.log" 2>&1; then echo "FAIL owner notice $mutation: mutant passed"; exit 1; fi
   grep -Fq "FAIL owner notice with $label is refused" "$STATE/mutant-$mutation.log" || { cat "$STATE/mutant-$mutation.log"; echo "FAIL owner notice $mutation: unrelated failure"; exit 1; }

@@ -18,6 +18,8 @@ final class ProbeView: NSView {
     var on: Bool?
     /// The face a text is set in, so a check can measure whether its frame holds it.
     var font: NSFont?
+    /// A text set in more than one face (a Fact's label and value), measured as drawn.
+    var styled: NSAttributedString?
     var lineLimit: Int?
     /// "filled", "plain", "quiet": how a button is drawn.
     var style: String?
@@ -31,8 +33,7 @@ final class ProbeView: NSView {
     func press() { if enabled { action?() } }
     /// The height the text needs at the width it was given, set in its own face.
     var needed: NSSize {
-        guard let font else { return .zero }
-        let text = NSAttributedString(string: label, attributes: [.font: font])
+        guard let text = styled ?? font.map({ NSAttributedString(string: label, attributes: [.font: $0]) }) else { return .zero }
         if lineLimit == 1 { return text.size() }
         return text.boundingRect(with: NSSize(width: bounds.width + 0.5, height: 100_000),
                                  options: [.usesLineFragmentOrigin, .usesFontLeading]).size
@@ -52,6 +53,7 @@ struct ProbeTag: NSViewRepresentable {
     var enabled = true
     var on: Bool? = nil
     var font: NSFont? = nil
+    var styled: NSAttributedString? = nil
     var lineLimit: Int? = nil
     var style: String? = nil
     var action: (() -> Void)? = nil
@@ -60,7 +62,7 @@ struct ProbeTag: NSViewRepresentable {
     func makeNSView(context: Context) -> ProbeView { ProbeView() }
     func updateNSView(_ view: ProbeView, context: Context) {
         view.role = role; view.label = label; view.help = help; view.enabled = enabled; view.on = on
-        view.font = font; view.lineLimit = lineLimit; view.style = style
+        view.font = font; view.styled = styled; view.lineLimit = lineLimit; view.style = style
         view.action = action; view.submit = submit; view.drop = drop
     }
 }

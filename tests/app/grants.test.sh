@@ -21,7 +21,7 @@ done
 compile() {
   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcrun swiftc -whole-module-optimization -swift-version 5 \
     -module-cache-path "$REPO/app/build/module-cache" -framework CryptoKit \
-    "$1/SocketClient.swift" "$1/Protocol.swift" "$1/ApprovalCard.swift" "$REPO/app/Tests/main.swift" -o "$2"
+    "$1/SocketClient.swift" "$1/Protocol.swift" "$1/Words.swift" "$REPO/app/Tests/main.swift" -o "$2"
 }
 compile "$REPO/app/Sources" "$STATE/pristine"
 "$STATE/pristine" > "$STATE/pristine.log" 2>&1 || { cat "$STATE/pristine.log"; echo 'FAIL the unmodified app sources must pass every primitive check first'; exit 1; }
@@ -39,21 +39,21 @@ import assert from 'node:assert/strict';
 const [root, name] = process.argv.slice(2);
 // [file, text that must occur exactly once, replacement, the check (by name) that must fail first]
 const table = {
-  REASON: ['ApprovalCard.swift',
+  REASON: ['Words.swift',
     'if reason == "session grant" { return "Payments, purchases, sending messages, sign-in and security changes still ask you every time." }',
     'if reason == "session grant" { return "Held because this action needs your approval." }',
     'the card says what still asks every time'],
   EMPTY_RULES: ['Protocol.swift', 'let rules = object["rules"] as? [String], !rules.isEmpty,', 'let rules = object["rules"] as? [String],',
     'a malformed session grant is rejected, never half-shown'],
-  TITLE: ['ApprovalCard.swift', 'case "grant": return ("work without asking you", ', 'case "grant": return ("click", ',
+  TITLE: ['Words.swift', 'case "grant": return ("work without asking you", ', 'case "grant": return ("click", ',
     'a session grant is worded as working unattended for a time'],
   REMEMBER: ['Protocol.swift', 'var canRemember: Bool { kind == "signin" && site != nil || sendPermission != nil || uploadSite != nil }', 'var canRemember: Bool { true }',
     'a session grant never offers Always allow'],
-  RULE_TEXT: ['ApprovalCard.swift', 'return "\\(parts[0]) on \\(scheme)\\(host)\\(port)\\(url.path == "/" ? "" : url.path)"',
+  RULE_TEXT: ['Words.swift', 'return "\\(parts[0]) on \\(scheme)\\(host)\\(port)\\(url.path == "/" ? "" : url.path)"',
     'return "\\(parts[0]) at \\(scheme)\\(host)\\(port)\\(url.path == "/" ? "" : url.path)"', 'canonical rules read as the card lists them'],
-  DURATION: ['ApprovalCard.swift', 'duration = String(line.dropFirst(4))', 'duration = String(line.dropFirst(5))',
+  DURATION: ['Words.swift', 'duration = String(line.dropFirst(4))', 'duration = String(line.dropFirst(5))',
     'a session grant is worded as working unattended for a time'],
-  LABEL: ['ApprovalCard.swift', 'label = line.trimmingCharacters(in: CharacterSet(charactersIn: "“”"))', 'label = line',
+  LABEL: ['Words.swift', 'label = line.trimmingCharacters(in: CharacterSet(charactersIn: "“”"))', 'label = line',
     "the card lists every rule, then the agent's own words"],
   // The test stops at its first failure, so each mutation below is placed to break its check before any later one.
   DECODE: ['Protocol.swift', 'self.id = id; self.rules = rules; self.expiresAt = expiresAt',
@@ -65,7 +65,7 @@ const table = {
     '$0 == "remote" ? $0 : nil }\n    }\n    var expired: Bool { false }', 'an ended grant reads as expired'],
   BANNER: ['Protocol.swift', 'return "\\(verb) \\(words.object): \\(rules.prefix(2).joined(separator: ", "))\\(more)"', 'return "\\(verb) \\(words.object)"',
     'the banner says the same'],
-  PLAIN: ['ApprovalCard.swift', 'return (rules, duration, label)', 'return (rules, duration, label ?? "")',
+  PLAIN: ['Words.swift', 'return (rules, duration, label)', 'return (rules, duration, label ?? "")',
     'a grant without a description is read back without one'],
   TUPLE: ['Protocol.swift', 'tab = string(object["tab"]) ?? ""', 'tab = string(object["tab"]) ?? (kind == "grant" ? "0" : "")',
     'a session grant signs the ordinary tuple with an empty tab'],

@@ -10,6 +10,7 @@ if (process.argv[2] === 'AUTO_FOCUS') {
 // Comments cannot satisfy a presentation or activation check.
 controller = controller.replace(/^\s*\/\/[^\n]*/gm, '');
 const main = fs.readFileSync(new URL('../../app/Sources/main.swift', import.meta.url), 'utf8');
+const windows = fs.readFileSync(new URL('../../app/Sources/Windows.swift', import.meta.url), 'utf8').replace(/^\s*\/\/[^\n]*/gm, '');
 const body = (start: string, end: string) => controller.slice(controller.indexOf(start), controller.indexOf(end, controller.indexOf(start)));
 const notify = body('private func notify(', 'func userNotificationCenter');
 assert.match(notify, /UNUserNotificationCenter.current\(\).add/);
@@ -23,7 +24,8 @@ assert.doesNotMatch(error, /NSAlert|runModal|openApprovals|activate|makeKeyAndOr
 assert.equal((controller.match(/NSApp.activate\(/g) || []).length, 1);
 assert.match(body('@objc private func openApprovals(', 'private func renderApprovals('), /NSApp.activate/);
 assert.match(body('didReceive response:', 'private func showError('), /self.requestApproval\(id\)/);
-assert.match(controller, /#selector\(openApprovals\)/);
+// The menu bar panel's "Open Gaddi window" is the explicit open (it was a menu item's #selector(openApprovals)).
+assert.match(controller, /a\.openWindow = \{[^\n]*self\?\.openApprovals\(\)/);
 assert.doesNotMatch(body('private func requestApproval(', 'func applicationDidFinishLaunching'), /openApprovals|activate|authenticate/);
 const pending = body('private func presentPendingApprovals()', '@objc private func openApprovals()');
 assert.match(pending, /snapshot.approvals.contains\(where: \{ \$0.id == id && !\$0.expired \}\)/);
@@ -41,8 +43,15 @@ assert.doesNotMatch(show, /NSApp\.activate|makeKey/);
 assert.match(body('@objc private func openApprovals()', 'private func showApprovals()'), /makeKeyAndOrderFront/);
 assert.match(pending.slice(0, pending.indexOf('if visibility.shouldPresent')), /openApprovals\(\)/);
 assert.match(body('model.onSnapshot =', 'model.onPending ='), /presentPendingApprovals\(\)/);
-assert.equal((controller.match(/statusItem.menu =/g) || []).length, 1, 'the tracking menu is installed once');
-assert.doesNotMatch(body('private func render()', '@objc private func quit()'), /statusItem.menu =|NSMenu\(/, 'polls update the existing tracking menu');
+// The status item opens a panel, not a tracking menu: its action is installed once, polls never build or open the
+// panel, and the panel takes the keyboard without activating Gaddi.
+assert.equal((controller.match(/statusItem.button\?\.action = /g) || []).length, 1, 'the status item action is installed once');
+assert.match(controller, /statusItem.button\?\.action = #selector\(togglePanel\)/);
+assert.doesNotMatch(body('private func render()', '@objc private func quit()'), /MenuPanel\(|NSMenu\(|togglePanel|makeKeyAndOrderFront/, 'polls update the existing panel');
+assert.doesNotMatch(body('@objc private func togglePanel()', '\n}\n'), /NSApp\.activate|openApprovals/, 'opening the panel does not activate Gaddi');
+const menuPanel = windows.slice(windows.indexOf('final class MenuPanel'), windows.indexOf('\n}\n', windows.indexOf('final class MenuPanel')));
+assert.match(menuPanel, /styleMask: \[\.borderless, \.nonactivatingPanel\]/, 'the menu bar panel never activates Gaddi');
+assert.match(menuPanel, /hidesOnDeactivate = false/);
 assert.match(pending, /visibility.shouldDismiss\(snapshot.approvals, connected: connected, busy: busy, hasError: errorText != nil\)/);
 assert.match(pending, /approvalsPanel\?\.orderOut\(nil\)/);
 assert.match(body('private func showApprovals()', 'private func renderApprovals()'), /visibility.opened\(snapshot.approvals, preservingCurrentMode: approvalsPanel\?\.isVisible == true\)/);

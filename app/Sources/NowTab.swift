@@ -61,6 +61,7 @@ struct ApprovalTile: View {
                 choices.padding(.top, 10)
             }
         }
+        .probe(ProbeTag(role: .tile, label: approval.id))
     }
 
     @ViewBuilder private var choices: some View {

@@ -20,7 +20,8 @@ struct SiteRow: View {
         HStack(spacing: 6) {
             Image(systemName: "line.3.horizontal").font(.system(size: 9, weight: .semibold)).foregroundStyle(CF.faint)
                 .frame(width: 12).accessibilityHidden(true)
-            Words(ApprovalWords.site(site), size: 12, lines: 1).frame(maxWidth: .infinity, alignment: .leading)
+            // The exact origin, wrapped when long: never cut short, never wider than its tile.
+            Words(ApprovalWords.site(site), size: 12).frame(maxWidth: .infinity, alignment: .leading).layoutPriority(1)
             if let note { Flag(text: note, tone: .hand) }
             if !also.isEmpty {
                 Menu {
@@ -89,22 +90,29 @@ struct SwitchTile: View {
                         HStack(spacing: 6) {
                             Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).foregroundStyle(CF.faint)
                                 .rotationEffect(.degrees(open ? 90 : 0)).frame(width: 10)
-                            Text(KindWords.name(entry.kind)).font(CF.face(13.5, .semibold)).foregroundStyle(CF.ink).lineLimit(1)
+                            Text(KindWords.name(entry.kind)).font(CF.face(13.5, .semibold)).foregroundStyle(CF.ink)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(KindWords.name(entry.kind)), \(open ? "hide" : "show") its sites")
-                    .probe(ProbeTag(role: .button, label: KindWords.name(entry.kind), font: CF.nsFace(13.5, .semibold), lineLimit: 1,
+                    .probe(ProbeTag(role: .button, label: KindWords.name(entry.kind), font: CF.nsFace(13.5, .semibold),
                                     action: { state.toggleOpen(entry.kind) }))
-                    if let asked = KindWords.asked(entry.asked7d) { Flag(text: asked, tone: .hand) }
-                    if !entry.sites.isEmpty { Flag(text: KindWords.sites(entry.sites.count), tone: .machine) }
-                    if pendingOn || !added.isEmpty { Flag(text: "not saved", tone: .hand) }
-                    Spacer(minLength: 0)
                     GSwitch(name: KindWords.name(entry.kind), on: on, pending: pendingOn, enabled: state.canStage) { state.setSwitch(entry.kind, on: $0) }
                         .padding(.trailing, -6)
                 }
-                Words(KindWords.line(entry.kind), size: 12, color: CF.quiet)
+                let asked = KindWords.asked(entry.asked7d)
+                if asked != nil || !entry.sites.isEmpty || pendingOn || !added.isEmpty {
+                    FlowLayout(spacing: 4, rowSpacing: 4) {
+                        if pendingOn || !added.isEmpty { Flag(text: "not saved", tone: .hand) }
+                        if !entry.sites.isEmpty { Flag(text: KindWords.sites(entry.sites.count), tone: .machine) }
+                        if let asked { Flag(text: asked, tone: .hand) }
+                    }
+                    .padding(.leading, 16).padding(.top, -4)
+                }
+                Words(KindWords.line(entry.kind), size: 12, color: CF.quiet).padding(.leading, 16)
                 if open { sites(added: added) }
             }
         }
@@ -113,11 +121,8 @@ struct SwitchTile: View {
 
     @ViewBuilder private func sites(added: Set<String>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            if entry.sites.isEmpty {
-                Words(entry.mode == "allow" ? "Runs without asking on every site." : "No sites yet: it asks everywhere.", size: 11.5, color: CF.faint)
-            } else {
-                Words(entry.mode == "allow" ? "Also listed here:" : "Runs without asking on:", size: 11.5, color: CF.faint)
-            }
+            Words(entry.sites.isEmpty ? "No sites: with the switch off, it asks everywhere."
+                  : "Runs without asking on these sites, even with the switch off:", size: 11.5, color: CF.faint)
             ForEach(entry.sites, id: \.self) { site in
                 SiteRow(site: site, note: added.contains(site) ? "not saved" : nil,
                         removeLabel: "Remove \(ApprovalWords.site(site)) from \(KindWords.name(entry.kind))",
@@ -130,7 +135,7 @@ struct SwitchTile: View {
                 Words(KindWords.sitesNote(entry.kind), size: 11.5, color: CF.faint)
             }
         }
-        .padding(.top, 2)
+        .padding(.top, 2).padding(.leading, 16)
         .transition(.opacity.combined(with: .offset(y: -4)))
     }
 
@@ -155,22 +160,26 @@ struct LockTile: View {
         TileChrome {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .center, spacing: 6) {
-                    Words(KindWords.name(kind), size: 13.5, weight: .semibold, lines: 1)
-                    if let asked = KindWords.asked(state.kinds?.alwaysAsked[kind] ?? 0) { Flag(text: asked, tone: .hand) }
-                    if kind == "send" && !sends.isEmpty { Flag(text: KindWords.sites(Set(sends.map(\.site)).count), tone: .machine) }
-                    if kind == "money" && !state.snapshot.sandbox.isEmpty {
-                        Flag(text: state.snapshot.sandbox.count == 1 ? "1 sandbox" : "\(state.snapshot.sandbox.count) sandboxes", tone: .spare)
-                    }
-                    if kind == "account" && !state.snapshot.zones.isEmpty {
-                        Flag(text: state.snapshot.zones.count == 1 ? "1 test zone" : "\(state.snapshot.zones.count) test zones", tone: .spare)
-                    }
-                    Spacer(minLength: 0)
-                    Image(systemName: "lock.fill").font(.system(size: 11)).foregroundStyle(CF.faint)
-                        .frame(width: 30, height: 22)
+                    // The lock stands where a switch tile has its chevron: no switch, it always asks.
+                    Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(CF.faint)
+                        .frame(width: 10, height: 30)
                         .accessibilityLabel("\(KindWords.name(kind)) always asks")
                         .probe(ProbeTag(role: .text, label: "always asks"))
+                    Words(KindWords.name(kind), size: 13.5, weight: .semibold).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Words(KindWords.line(kind), size: 12, color: CF.quiet)
+                let asked = KindWords.asked(state.kinds?.alwaysAsked[kind] ?? 0)
+                let sandboxes = kind == "money" ? state.snapshot.sandbox.count : 0
+                let zones = kind == "account" ? state.snapshot.zones.count : 0
+                if asked != nil || !sends.isEmpty || sandboxes > 0 || zones > 0 {
+                    FlowLayout(spacing: 4, rowSpacing: 4) {
+                        if !sends.isEmpty { Flag(text: KindWords.sites(Set(sends.map(\.site)).count), tone: .machine) }
+                        if sandboxes > 0 { Flag(text: sandboxes == 1 ? "1 sandbox" : "\(sandboxes) sandboxes", tone: .spare) }
+                        if zones > 0 { Flag(text: zones == 1 ? "1 test zone" : "\(zones) test zones", tone: .spare) }
+                        if let asked { Flag(text: asked, tone: .hand) }
+                    }
+                    .padding(.leading, 16).padding(.top, -4)
+                }
+                Words(KindWords.line(kind), size: 12, color: CF.quiet).padding(.leading, 16)
                 // Remembered sends are this tile's sites; revoking one is signed, as it always was.
                 ForEach(sends, id: \.revokeKey) { rule in
                     SiteRow(site: rule.site, note: nil, removeLabel: "Require approval again for \(rule.label.lowercased()) on \(ApprovalWords.site(rule.site))",
@@ -178,6 +187,7 @@ struct LockTile: View {
                         .overlay(alignment: .trailing) {
                             Words(rule.label, size: 11, color: CF.faint, lines: 1).padding(.trailing, 32).allowsHitTesting(false)
                         }
+                        .padding(.leading, 16)
                 }
             }
         }

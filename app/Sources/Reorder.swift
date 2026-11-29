@@ -86,7 +86,7 @@ struct ReorderLayout: Layout {
         subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
     }
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? Metrics.panelWidth
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? Metrics.panelWidth - 2 * Metrics.edge
         let h = heights(subviews, width: width)
         return CGSize(width: width, height: max(0, h.reduce(0, +) + gap * CGFloat(max(0, h.count - 1))))
     }
@@ -114,7 +114,7 @@ struct ReorderStack: View {
     let group: String
     let items: [ReorderItem]
     @ObservedObject var state: GaddiState
-    @State private var probe = HeightsProbe()
+    private var probe: HeightsProbe { state.heightProbe(group) }
 
     var body: some View {
         let drag = state.drag?.group == group ? state.drag : nil

@@ -167,18 +167,7 @@ check(RemoteDecision(phoneGrant)!.line == "Approved from phone: Marcus work with
 check(try! sandboxAddMessage(site: "https://staging.example.com", timestamp: 1_700_000_000_000) == "sandbox.add|https://staging.example.com|1700000000000",
       "turning a sandbox on signs sandbox.add, never zones.add")
 rejects("a sandbox site with a separator is refused before signing") { _ = try sandboxAddMessage(site: "https://a.example|x", timestamp: 1) }
-func texts(_ view: NSView) -> [String] {
-    let own = (view as? NSButton)?.title ?? (view as? NSTextField)?.stringValue
-    return (own.map { [$0] } ?? []) + view.subviews.flatMap(texts)
-}
-let zoneTexts = texts(ZoneList(["https://staging.example.com", "https://test.example.com"], sandbox: ["https://test.example.com"],
-    canAdd: true, canRemove: true, add: { _ in }, remove: { _ in }))
-check(zoneTexts.filter { $0 == "Make sandbox" }.count == 1 && zoneTexts.filter { $0 == "End sandbox" }.count == 1
-      && zoneTexts.contains("SANDBOX") && zoneTexts.filter { $0 == "Remove" }.count == 2,
-      "a zone offers Make sandbox, a sandbox is marked and offers End sandbox, and both can be removed")
-check(zoneTexts.contains { $0.hasPrefix("On a sandbox, agents also pay") }, "the section warns what a sandbox allows")
-check(!texts(ZoneList(["https://staging.example.com"], canAdd: true, canRemove: true, add: { _ in }, remove: { _ in })).contains("SANDBOX"),
-      "a plain zone is not marked as a sandbox")
+// The Test zones view (its sandbox switch, the mark and the warning) is checked in tests/app/card.swift.
 // OWNER-NEEDED: a notice is an exact origin and a one-line reason; anything else never reaches the screen.
 let ownerRow: JSONObject = ["id": "own-1a2b", "tab": 42, "origin": "https://example.test", "step": "password",
     "reason": "finish signing in (security key, passkey or phone)", "expiresAt": "2099-01-01T00:00:00.000Z"]
