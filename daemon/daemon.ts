@@ -1018,6 +1018,15 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
   // SCRIPT-GUARD-ASK: a script that reaches the page unguarded is the card's (or the gates are off): nothing left to ask.
   if (guardAskKey && !guarded) guardRefusedScripts.delete(guardAskKey);
   const rawResult = guarded ? await runGuardedScript({ request, args, policy, pageURL,
+    // SCRIPT-GUARD invariant 10 (C4): after the page moved under the script (same origin), it goes on only where this
+    // same call would have been waived too: the gate's own decideKind and checkKindGrant on the eval's hold, for the
+    // new address alone. A protected, money, account or deny-rule address, or a checkout page other than the cart, never is.
+    waivedAt: (url: string) => {
+      const facts: KindFacts = { acting: url, urls: [url] };
+      if (decideKind(policy, check, facts).allow) return true;
+      const granted = checkKindGrant(grants.active(meta.chat), policy, check, facts);
+      return granted.outcome === 'allow' && 'grant' in granted && typeof granted.grant === 'string';
+    },
     audit: refused => audit({ ts: new Date().toISOString(), caller: meta.caller, method: 'eval.guard', tab: meta.tab, url: cleanURL(pageURL), outcome: 'deny', refused }) })
     .catch((error: unknown) => {
       if (!(error instanceof GateError) || !error.message.startsWith('SCRIPT_GUARD: ') || !guardAskKey) throw error;

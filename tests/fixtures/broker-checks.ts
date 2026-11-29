@@ -18,7 +18,8 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { createProofVerifier } from '../../daemon/proof.ts';
 import { createApprovals } from '../../daemon/approvals.ts';
-import { loadPolicy } from '../../daemon/policy.ts';
+import { checkEval, loadPolicy } from '../../daemon/policy.ts';
+import { decideKind } from '../../daemon/kinds.ts';
 import type { PolicyCheck } from '../../daemon/policy.ts';
 import { guardAction, judgeGuardAction, runGuardedScript } from '../../daemon/script-guard.ts';
 import type { GuardAction, GuardTarget } from '../../daemon/script-guard.ts';
@@ -3458,8 +3459,9 @@ async function scriptGuard(c: Client, b: Bridge) {
   const markup = ['insertAdjacentHTML', 'innerHTML', 'setAttribute'].map(via => judge({ kind: 'markup', via }));
   if (mode !== 'ungated') assert.deepEqual(markup, markup.map(() => ({ outcome: 'deny', reason: 'script-markup' })), 'ASSERT_GUARD_MARKUP');
   pass('ASSERT_GUARD_MARKUP');
-  // Invariant 10: an action after the page changed under the script (an in-app link, pushState, a new hash) is refused
-  // as a deny, whatever it is; the same action on the judged address runs; an action that names no address is refused.
+  // Invariant 10: without a waivedAt (no switch, site entry or grant to ask again), an action after the page changed
+  // under the script (an in-app link, pushState, a new hash) is refused as a deny, whatever it is; the same action on the
+  // judged address runs; a read is judged by its own address; an action that names no address is refused.
   const movedRun = fake([{ kind: 'click', via: 'click', target: target({ name: 'Next' }), at: page },
     { kind: 'click', via: 'click', target: target({ name: 'Next' }), at: 'https://unseen.example/account/billing' },
     { kind: 'click', via: 'click', target: target({ name: 'Next' }), at: page + '#/billing' },
@@ -3468,11 +3470,51 @@ async function scriptGuard(c: Client, b: Bridge) {
   const movedSaid = await runGuardedScript({ request: movedRun.request as never, args: { tab: 7, expression: '1' }, policy, pageURL: page,
     decide: () => 'run', audit: () => {} }).then(() => 'ran', (error: Error) => error.message);
   if (mode !== 'ungated') {
-    assert.deepEqual((movedRun.given as { run: boolean }[]).map(answer => answer.run), [true, false, false, false, false], `ASSERT_GUARD_MOVED ${movedSaid}`);
-    assert.match(movedSaid, /click “Next” \(denied: script-moved\); nothing was done\. The page changed under the script \(it is now at https:\/\/unseen\.example\/account\/billing\).*look at the page again and continue with the browser tools/, 'ASSERT_GUARD_MOVED');
+    // (A read is judged by its own address wherever the page is on the same origin, so the GET after a new query runs.)
+    assert.deepEqual((movedRun.given as { run: boolean }[]).map(answer => answer.run), [true, false, false, true, false], `ASSERT_GUARD_MOVED ${movedSaid}`);
+    assert.match(movedSaid, /click “Next” \(denied: script-moved\); nothing was done\. The page changed under the script \(its path changed: it is now at https:\/\/unseen\.example\/account\/billing\).*look at the page again and continue with the browser tools/, 'ASSERT_GUARD_MOVED');
     assert.match(movedSaid, /did not say which page the action is on/, 'ASSERT_GUARD_MOVED: an action with no address is refused');
   }
   pass('ASSERT_GUARD_MOVED');
+  // C4, through the broker itself (the waivedAt the eval branch builds from the gate's own decideKind and
+  // checkKindGrant): a store that rewrites its address after a radio tick (replaceState ?variant=) or sets a bare hash
+  // keeps the script going, judged on the new address; a move onto an account, payment or checkout page that is not
+  // the cart, or onto another origin, is refused, and the refusal says what changed without printing a query.
+  const shop = 'https://unseen.example/shop?token=PRIVATE_QUERY';
+  const movesOn = async (label: string, actions: unknown[]) => {
+    b.control.guardAnswers = []; b.control.guardActions = actions;
+    const reply = await c.call('eval', { tab: 7, expression: `/* ${label} */ document.title`, write: true });
+    return { error: reply.error?.message ?? '', runs: (b.control.guardAnswers as { run: boolean }[]).map(answer => answer.run) };
+  };
+  const ticked = await movesOn('radio then add to cart', [{ kind: 'click', via: 'click', target: target({ name: 'M', tag: 'input', role: 'radio', choice: true }), at: shop },
+    { kind: 'click', via: 'click', target: target({ name: 'Add to cart' }), at: 'https://unseen.example/shop?variant=123' }]);
+  const hashed = await movesOn('click then read after a bare hash', [{ kind: 'click', via: 'click', target: target({ name: 'Show reviews' }), at: shop },
+    { kind: 'request', via: 'fetch', url: 'https://unseen.example/api/reviews', method: 'GET', at: shop + '#' },
+    { kind: 'request', via: 'network', url: 'https://unseen.example/data.json', method: 'GET', at: 'https://unseen.example/account/security' }]);
+  const protectedMoves = await movesOn('moves onto protected pages', [
+    { kind: 'click', via: 'click', target: target({ name: 'Next' }), at: 'https://unseen.example/account/security?code=PRIVATE_MOVED' },
+    { kind: 'click', via: 'click', target: target({ name: 'Next' }), at: 'https://unseen.example/payment' },
+    { kind: 'click', via: 'click', target: target({ name: 'Next' }), at: 'https://unseen.example/checkout/shipping' },
+    { kind: 'click', via: 'click', target: target({ name: 'Next' }), at: 'https://other.example/shop' },
+    { kind: 'click', via: 'click', target: target({ name: 'Next' }), at: 'https://unseen.example/shop?variant=7' }]);
+  if (mode !== 'ungated') {
+    assert.deepEqual({ ticked, hashed }, { ticked: { error: '', runs: [true, true] }, hashed: { error: '', runs: [true, true, true] } }, 'ASSERT_GUARD_MOVES_ON');
+    assert.deepEqual(protectedMoves.runs, [false, false, false, false, true], `ASSERT_GUARD_MOVES_ON: protected moves ${protectedMoves.error}`);
+    assert.match(protectedMoves.error, /its path changed: it is now at https:\/\/unseen\.example\/account\/security\)/, 'ASSERT_GUARD_MOVES_ON: says what changed');
+    assert.match(protectedMoves.error, /it is now on another site: it is now at https:\/\/other\.example\/shop\)/, 'ASSERT_GUARD_MOVES_ON: another origin');
+    assert.ok(!protectedMoves.error.includes('PRIVATE_'), 'ASSERT_GUARD_MOVES_ON: no query printed');
+    // Scripts allowed on one site only: a move within it goes on, and nothing goes on on another site, whatever waivedAt says.
+    const siteOnly = { ...policy, kinds: { ...policy.kinds, script: { mode: 'ask', sites: ['https://unseen.example'] } } } as typeof policy;
+    const onA = fake([{ kind: 'click', via: 'click', target: target({ name: 'Next' }), at: 'https://unseen.example/shop?variant=2' },
+      { kind: 'click', via: 'click', target: target({ name: 'Next' }), at: 'https://other.example/shop' }], 'https://unseen.example/shop');
+    await runGuardedScript({ request: onA.request as never, args: { tab: 7, expression: '1' }, policy: siteOnly, pageURL: 'https://unseen.example/shop', audit: () => {},
+      waivedAt: url => decideKind(siteOnly, checkEval(siteOnly, 'x', true), { acting: url, urls: [url] }).allow }).catch(() => {});
+    const anywhere = fake([{ kind: 'click', via: 'click', target: target({ name: 'Next' }), at: 'https://other.example/shop' }], 'https://unseen.example/shop');
+    await runGuardedScript({ request: anywhere.request as never, args: { tab: 7, expression: '1' }, policy, pageURL: 'https://unseen.example/shop', audit: () => {},
+      waivedAt: () => true }).catch(() => {});
+    assert.deepEqual([...onA.given, ...anywhere.given].map(answer => (answer as { run: boolean }).run), [true, false, false], 'ASSERT_GUARD_MOVES_ON: one site only');
+  }
+  pass('ASSERT_GUARD_MOVES_ON');
   // These refusals are denies, a floor: a decide that would run every hold still refuses them, and the agent reads why.
   const floorRun = fake([{ kind: 'request', via: 'fetch', url: 'https://unseen.example/api/messages', method: 'POST' },
     { kind: 'navigate', via: 'open', url: 'https://unseen.example/product/42' }, { kind: 'request', via: 'fetch', url: 'https://mail.google.com/x', method: 'GET' },

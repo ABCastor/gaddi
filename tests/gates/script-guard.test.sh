@@ -71,4 +71,8 @@ mutate worker daemon/script-guard.ts "if (action.kind === 'worker') return polic
 mutate markup daemon/script-guard.ts "if (action.kind === 'markup') return policy.off === true ? ALLOW : REFUSE('script-markup');" \
   "if (action.kind === 'markup') return ALLOW;" ASSERT_GUARD_MARKUP ASSERT_GUARD_WORKER
 # Invariant 10: an action after the page changed under the script is refused.
-mutate moved daemon/script-guard.ts "action.at === pageURL || policy.off === true /* SCRIPT_GUARD_MOVED_TEST_POINT */" "true" ASSERT_GUARD_MOVED ASSERT_GUARD_MARKUP
+mutate moved daemon/script-guard.ts "waived(action.at) /* SCRIPT_GUARD_MOVED_TEST_POINT */" "true" ASSERT_GUARD_MOVED ASSERT_GUARD_MARKUP
+# C4: after a same-origin move the script goes on where this call would have been waived too, judged there.
+mutate moves-on daemon/daemon.ts "      if (decideKind(policy, check, facts).allow) return true;" "      return false;" ASSERT_GUARD_MOVES_ON ASSERT_GUARD_MOVED
+# C4: another origin is always a move, whatever waivedAt says.
+mutate same-origin daemon/script-guard.ts "part !== 'origin' /* SCRIPT_GUARD_SAME_ORIGIN_TEST_POINT */" "true" ASSERT_GUARD_MOVES_ON ASSERT_GUARD_MOVED
