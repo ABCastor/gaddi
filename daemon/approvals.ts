@@ -251,8 +251,10 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
       abort?.then(finish, finish);
     });
   }
-  function hold({ kind, tab = null, caller, url, detail, reason, action, picture, targetSelector, rememberable = false, grant, remoteFacts, extendedWait = false, context, binding, scope, holdKind, choices }: { kind: string; tab?: unknown; caller: string; url: unknown; detail: string; reason?: string; action: ApprovalAction; picture?: unknown; targetSelector?: string; rememberable?: boolean; grant?: GrantSpec; remoteFacts?: RemoteFacts; extendedWait?: boolean; context?: ApprovalContext; binding?: Binding; scope?: CoverView;
-    holdKind?: Kind; choices?: { alwaysKind?: { kind: string; site: string }; grantRules?: string[] } }) {
+  function hold({ kind, tab = null, caller, url, detail, reason, action, picture, targetSelector, rememberable = false, grant, remoteFacts, extendedWait = false, context, binding, scope, holdKind, choices, stake }: { kind: string; tab?: unknown; caller: string; url: unknown; detail: string; reason?: string; action: ApprovalAction; picture?: unknown; targetSelector?: string; rememberable?: boolean; grant?: GrantSpec; remoteFacts?: RemoteFacts; extendedWait?: boolean; context?: ApprovalContext; binding?: Binding; scope?: CoverView;
+    holdKind?: Kind; choices?: { alwaysKind?: { kind: string; site: string }; grantRules?: string[] };
+    // A fixed line from the broker that replaces the kind's at-stake line. Display only.
+    stake?: string }) {
     expire();
     const hash = actionHash(action);
     const existing = pendingFor(action, targetSelector);
@@ -266,7 +268,7 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
       context: Object.freeze({ ...(context ?? { agent: harnessName(caller) }) }),
       // GRANT-ORIGIN: the exact site(s) a grant from this card covers, and a plain line naming siblings it leaves out.
       // Display only, like context: not in the action hash or any signed message.
-      ...(holdKind ? { holdKind, ...(AT_STAKE[holdKind] ? { atStake: AT_STAKE[holdKind] } : {}) } : {}),
+      ...(holdKind ? { holdKind, ...(stake ?? AT_STAKE[holdKind] ? { atStake: stake ?? AT_STAKE[holdKind] } : {}) } : {}),
       ...(choices?.alwaysKind ? { alwaysKind: Object.freeze({ ...choices.alwaysKind }) } : {}),
       ...(choices?.grantRules?.length ? { grantRules: Object.freeze([...choices.grantRules]) } : {}),
       ...(scope ? { scope: Object.freeze({ covers: Object.freeze([...scope.covers]), ...(scope.hint ? { hint: scope.hint } : {}) }) } : {}),

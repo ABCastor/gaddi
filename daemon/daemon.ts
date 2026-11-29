@@ -281,18 +281,23 @@ const grants = createGrants({ minuteMs: GRANT_MINUTE_MS, emit, audit, log });
 // caller asking for the same script on the same tab gets the user's card for that exact script, as with scripts on Ask.
 // It only adds asks. Kept in this process (a restart forgets it, and the script runs guarded and is refused again).
 const GUARD_ASK_MS = 10 * 60_000;
+const GUARD_ASK_LIMIT = 1000;
+// What the card for such a script says, so the user knows it is not a first run.
+const GUARD_ASK_STAKE = 'Gaddi already ran this script once and refused part of it. Approving runs all of it.';
 const guardRefusedScripts = new Map<string, number>();
 const guardScriptKey = (meta: CallMeta, tab: number, expression: string) =>
   crypto.createHash('sha256').update(JSON.stringify([meta.caller, meta.chat ?? null, tab, expression])).digest('hex');
 
-async function gate({ kind, meta, detail, action, check, approval, capture, targetSelector, remoteScope, kindFacts, onWaive }: { kind: string; meta: CallMeta; detail: string; action: ApprovalAction; check: PolicyCheck; approval: unknown; capture?: () => Promise<unknown>; targetSelector?: string;
+async function gate({ kind, meta, detail, action, check, approval, capture, targetSelector, remoteScope, kindFacts, onWaive, stake }: { kind: string; meta: CallMeta; detail: string; action: ApprovalAction; check: PolicyCheck; approval: unknown; capture?: () => Promise<unknown>; targetSelector?: string;
   // The page and the raw name and destination the grant scan reads, kept beside the hold for remote approval.
   remoteScope?: Omit<RemoteFacts, 'reason'>;
   // KIND-TABLE: what the action's kinds are judged from (its names and every address it touches). Without it the kind
   // comes from the reason alone and no switch or kind grant applies (extension operations).
   kindFacts?: KindFacts;
   // KIND-SCRIPT-SEAM: told when a switch or a grant waives a writing script's hold, so that script runs guarded.
-  onWaive?: () => void }) {
+  onWaive?: () => void;
+  // SCRIPT-GUARD-ASK: the one line its card shows instead of the kind's at-stake line.
+  stake?: string }) {
   // Invariant: a held action belongs to the chat that asked. Another chat's identical request gets its own card
   // (with its own who and why) and cannot spend this one's approval. A CLI call has no chat and binds as before.
   if (meta.chat) action = { ...action, chat: meta.chat };
@@ -310,6 +315,7 @@ async function gate({ kind, meta, detail, action, check, approval, capture, targ
   const decision = kindFacts ? decideKind(policy, check, kindFacts) : undefined;
   meta.holdKind = decision?.kind ?? reasonKind(policy, check.reason);
   if (AT_STAKE[meta.holdKind]) meta.atStake = AT_STAKE[meta.holdKind];
+  if (stake) meta.atStake = stake;
   if (decision?.allow) {
     onWaive?.();
     meta.setting = decision.kind;
@@ -341,7 +347,7 @@ async function gate({ kind, meta, detail, action, check, approval, capture, targ
     // GRANT-ORIGIN: the exact site a remembered permission or a test zone from this card would cover. Display only.
     scope: actionCover(meta, meta.chat, remoteScope?.pageURL),
     // KIND-CARD: the kind, and what the card may offer beyond Allow once (Always allow <kind> on <site>, grant rules).
-    holdKind: meta.holdKind, ...(decision ? { choices: cardChoices(policy, decision) } : {}),
+    holdKind: meta.holdKind, ...(decision ? { choices: cardChoices(policy, decision) } : {}), ...(stake ? { stake } : {}),
     // AUTH-WAIT: only the existing grant-safe tier may wait longer, never money, sign-in or sends.
     extendedWait: remoteFacts !== undefined && remoteWaivable(policy, remoteFacts.pageURL, check, remoteFacts.scope) });
   if (existing) approvals.attach(existing, remoteFacts);
@@ -650,7 +656,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
   // KIND-TABLE: what this action's kinds are judged from, set by each branch that can hold; and, for a writing script, how
   // a waiver reaches the script guard (KIND-SCRIPT-SEAM).
   let kindFacts: KindFacts | undefined, onWaive: (() => void) | undefined;
-  let guardAskKey: string | undefined;
+  let guardAskKey: string | undefined, guardStake: string | undefined;
   // Names judged together on the document that acts and on the tab around it; neither's rules can be escaped.
   const judgeNames = (names: string[], control: { choice?: boolean; commit?: boolean }, scopeURL: string) => {
     const own = checkNames(policy, hostOf(scopeURL), names, control);
@@ -863,6 +869,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
       // SCRIPT-GUARD-ASK: with no facts no switch, site entry or grant applies (KIND-TABLE), so this call is held for its card.
       const askUser = (guardRefusedScripts.get(guardAskKey) ?? 0) > Date.now() /* SCRIPT_GUARD_ASK_TEST_POINT */;
       if (!askUser) kindFacts = { acting: pageURL, urls: [pageURL] };
+      else guardStake = GUARD_ASK_STAKE;
       // KIND-SCRIPT-SEAM. Invariant: a writing script runs without a card only under the script guard (SCRIPT-GUARD).
       // The gate calls this at the one place a switch, a site entry or a grant waives the hold. It is never called for
       // a deny (the gate refuses first), for a call that carries the user's approval (the card's script runs as
@@ -942,7 +949,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     delete args._description.transaction;
     if (!Object.keys(args._description).length) delete args._description;
   }
-  await gate({ kind: gateKind, meta, detail, check, approval: params.approval, targetSelector, remoteScope, kindFacts, onWaive,
+  await gate({ kind: gateKind, meta, detail, check, approval: params.approval, targetSelector, remoteScope, kindFacts, onWaive, ...(guardStake ? { stake: guardStake } : {}),
     capture: targetSelector ? () => bridge.request('chrome.approvalCapture', { tab: resolvedTab,
       selector: targetSelector, checkedDescription: args._description, ...(method === 'press' ? { key: args.key } : {}),
       // The picture is of the judged option: the page checks the value's option against it.
@@ -1016,7 +1023,9 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
       if (!(error instanceof GateError) || !error.message.startsWith('SCRIPT_GUARD: ') || !guardAskKey) throw error;
       const now = Date.now();
       for (const [key, until] of guardRefusedScripts) if (until <= now) guardRefusedScripts.delete(key);
-      guardRefusedScripts.set(guardAskKey, now + GUARD_ASK_MS);
+      // Bounded: the oldest entry goes first (a Map keeps insertion order).
+      while (guardRefusedScripts.size >= GUARD_ASK_LIMIT) guardRefusedScripts.delete(guardRefusedScripts.keys().next().value as string);
+      guardRefusedScripts.delete(guardAskKey); guardRefusedScripts.set(guardAskKey, now + GUARD_ASK_MS);
       throw new GateError('denied', `${error.message} To ask the user for this exact script instead, call browser_eval again with the same script and write:true: it is then held for the user's card.`);
     })
     : await request(method === 'look' ? 'read' : method, args);

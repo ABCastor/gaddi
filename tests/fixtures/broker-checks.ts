@@ -3374,6 +3374,7 @@ async function scriptGuard(c: Client, b: Bridge) {
     assert.equal(evals().length, sentBefore, 'ASSERT_GUARD_ASKS_AGAIN: nothing reached the page');
     const card = (await result(c, 'approvals.list')).pending as { detail?: string; choices?: unknown }[];
     assert.equal(card.length, 1, 'ASSERT_GUARD_ASKS_AGAIN: one card');
+    assert.match(String((card[0] as { atStake?: string }).atStake), /already ran this script once and refused part of it/, 'ASSERT_GUARD_ASKS_AGAIN: the card says it is not a first run');
     b.control.guardActions = [{ kind: 'click', via: 'click', target: target({ name: 'Next' }) }];
     const other = await c.call('eval', { tab: 7, expression: "document.querySelector('#next').click() // other", write: true });
     assert.equal(other.error, undefined, `ASSERT_GUARD_ASKS_AGAIN: another script still runs guarded ${JSON.stringify(other.error)}`);
