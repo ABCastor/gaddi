@@ -61,3 +61,14 @@ mutate popup daemon/script-guard.ts "policy.off === true ? ALLOW : REFUSE('scrip
 mutate select daemon/script-guard.ts "  if (action.kind === 'select') return judgeSelect(policy, pageURL, action.target);" "  if (action.kind === 'select') return ALLOW;" \
   ASSERT_GUARD_SELECT ASSERT_GUARD_POPUP
 # ASSERT_GUARD_FLOOR rests on the deny floor above: those refusals are denies, which the deny-floor mutation lets through.
+# Invariant 7, first: the method is judged before the address, so a POST to a blank, about:, blob: or data: address is refused.
+mutate method-first daemon/script-guard.ts "  // Invariant 7, first:" "  if (!/^(?:https?|wss?):/i.test(action.url)) return ALLOW;
+  // Invariant 7, first:" ASSERT_GUARD_READS_ONLY ASSERT_GUARD_DECIDE_SEAM_AND_DENY_FLOOR
+# Invariant 11: a worker is refused.
+mutate worker daemon/script-guard.ts "if (action.kind === 'worker') return policy.off === true ? ALLOW : REFUSE('script-worker');" \
+  "if (action.kind === 'worker') return ALLOW;" ASSERT_GUARD_WORKER ASSERT_GUARD_SELECT
+# Invariant 12: markup the page would run as its own code is refused.
+mutate markup daemon/script-guard.ts "if (action.kind === 'markup') return policy.off === true ? ALLOW : REFUSE('script-markup');" \
+  "if (action.kind === 'markup') return ALLOW;" ASSERT_GUARD_MARKUP ASSERT_GUARD_WORKER
+# Invariant 10: an action after the page changed under the script is refused.
+mutate moved daemon/script-guard.ts "action.at === pageURL || policy.off === true /* SCRIPT_GUARD_MOVED_TEST_POINT */" "true" ASSERT_GUARD_MOVED ASSERT_GUARD_MARKUP

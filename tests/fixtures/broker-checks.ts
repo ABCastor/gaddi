@@ -306,8 +306,9 @@ async function fakeBridge() {
           const guard = (msg.params as { guard?: { id?: unknown; answer?: unknown } }).guard;
           assert.ok(typeof guard?.id === 'string', 'a guarded script names its broker id');
           if (guard.answer !== undefined) control.guardAnswers.push(guard.answer);
-          const action = control.guardActions.shift();
-          result = action === undefined ? { done: true } : { seq: control.guardAnswers.length + 1, action };
+          // The extension reports the top document's address with every action; the fake tab's own, unless a check says otherwise.
+          const next = control.guardActions.shift(), action = next && typeof next === 'object' && !('at' in next) ? { ...next, at: tab.url } : next;
+          result = next === undefined ? { done: true } : { seq: control.guardAnswers.length + 1, action };
           break;
         }
         case 'chrome.uploadChunk': assert.ok(msg.params.upload && typeof msg.params.upload.data === 'string'); result = { stored: msg.params.upload.index }; break;
@@ -3391,12 +3392,14 @@ async function scriptGuard(c: Client, b: Bridge) {
   assert.equal(evals().length, before, 'ASSERT_GUARD_APPROVED_UNGUARDED: nothing was sent');
   pass('ASSERT_GUARD_APPROVED_UNGUARDED');
   // The seam the user's settings connect to: decide gets the check and the facts; a deny is refused whatever it says.
-  const fake = (actions: unknown[]) => {
+  // Each action is reported on `at` (the page the script was judged for) unless it names its own address.
+  const fake = (actions: unknown[], at = 'https://unseen.example/shop') => {
     const given: unknown[] = [];
     return { given, request: async (name: string, args: { guard?: { answer?: unknown } }) => {
       if (name === 'eval') return { value: 1 };
       if (args.guard?.answer) given.push(args.guard.answer);
-      return actions.length ? { seq: given.length + 1, action: actions.shift() } : { done: true };
+      const action = actions.shift() as Record<string, unknown> | undefined;
+      return action ? { seq: given.length + 1, action: 'at' in action ? action : { ...action, at } } : { done: true };
     } };
   };
   const seen: unknown[] = [];
@@ -3421,14 +3424,24 @@ async function scriptGuard(c: Client, b: Bridge) {
   const sends = [['POST', 'fetch'], ['DELETE', 'fetch'], ['PUT', 'xhr'], ['PATCH', 'network'], ['GET', 'beacon'], ['WEBSOCKET', 'websocket']]
     .map(([method, via]) => judge({ kind: 'request', via, url: via === 'websocket' ? 'wss://unseen.example/live' : 'https://unseen.example/api/messages', method }));
   const unnamed = judge({ kind: 'request', via: 'xhr', url: 'https://unseen.example/api/orders' });
+  // The method is judged first: a send to an address that is not http or https (blank, about:blank as an older page
+  // side reported an empty one, blob:, data:) is refused too; a read of one stays in the page and runs.
+  const odd = ['', 'about:blank', 'blob:https://unseen.example/1234', 'data:,x', 'not a url'];
+  const oddSends = odd.flatMap(url => [judge({ kind: 'request', via: 'fetch', url, method: 'POST' }), judge({ kind: 'request', via: 'beacon', url, method: 'POST' })]);
+  const oddReads = ['about:blank', 'blob:https://unseen.example/1234', 'data:,x'].map(url => judge({ kind: 'request', via: 'fetch', url, method: 'GET' }).outcome);
   if (mode !== 'ungated') {
     assert.deepEqual({ reads: reads.map(check => check.outcome), sends, unnamed: unnamed.outcome }, { reads: ['allow', 'allow', 'allow'], sends: ['POST', 'DELETE', 'PUT', 'PATCH', 'POST', 'WEBSOCKET']
       .map(method => ({ outcome: 'deny', reason: `request-method:${method}` })), unnamed: 'deny' }, 'ASSERT_GUARD_READS_ONLY');
+    assert.deepEqual({ oddSends, oddReads }, { oddSends: oddSends.map(() => ({ outcome: 'deny', reason: 'request-method:POST' })), oddReads: ['allow', 'allow', 'allow'] },
+      'ASSERT_GUARD_READS_ONLY: the method first, whatever the address');
   }
   pass('ASSERT_GUARD_READS_ONLY');
   const mail = [judge({ kind: 'request', via: 'fetch', url: 'https://mail.google.com/mail/u/0/', method: 'GET' }),
     judge({ kind: 'navigate', via: 'location', url: 'https://mail.google.com/mail/u/0/#inbox' })];
-  if (mode !== 'ungated') assert.deepEqual(mail, [0, 1].map(() => ({ outcome: 'deny', reason: 'deny-host:mail.google.com' })), 'ASSERT_GUARD_DENY_HOST');
+  // Opening a WebSocket is its handshake, judged as a read of its address: a deny-rule host is refused, an ordinary one opens.
+  mail.push(judge({ kind: 'request', via: 'websocket-open', url: 'wss://mail.google.com/socket', method: 'GET' }));
+  const socketOpens = judge({ kind: 'request', via: 'websocket-open', url: 'wss://unseen.example/live', method: 'GET' }).outcome;
+  if (mode !== 'ungated') assert.deepEqual({ mail, socketOpens }, { mail: [0, 1, 2].map(() => ({ outcome: 'deny', reason: 'deny-host:mail.google.com' })), socketOpens: 'allow' }, 'ASSERT_GUARD_DENY_HOST');
   pass('ASSERT_GUARD_DENY_HOST');
   const popups = [judge({ kind: 'navigate', via: 'open', url: 'https://unseen.example/product/42' }), judge({ kind: 'navigate', via: 'location', url: 'https://unseen.example/product/42' })];
   if (mode !== 'ungated') assert.deepEqual(popups.map(check => check.outcome === 'allow' ? 'allow' : check.reason), ['script-popup', 'allow'], 'ASSERT_GUARD_POPUP');
@@ -3437,10 +3450,32 @@ async function scriptGuard(c: Client, b: Bridge) {
     judge({ kind: 'select', via: 'dispatchEvent:change', target: target({ name: 'Plan', tag: 'select', role: 'combobox', chosen: ['Keep my files'] }) })];
   if (mode !== 'ungated') assert.deepEqual(selects.map(check => check.outcome === 'allow' ? 'allow' : check.reason), ['verb:delete', 'allow'], 'ASSERT_GUARD_SELECT');
   pass('ASSERT_GUARD_SELECT');
+  // Invariant 11: a worker of any kind is refused; invariant 12: markup the page would run as its own code is refused.
+  const workers = ['Worker', 'SharedWorker', 'serviceWorker.register'].map(via => judge({ kind: 'worker', via, url: 'https://unseen.example/w.js' }));
+  if (mode !== 'ungated') assert.deepEqual(workers, workers.map(() => ({ outcome: 'deny', reason: 'script-worker' })), 'ASSERT_GUARD_WORKER');
+  pass('ASSERT_GUARD_WORKER');
+  const markup = ['insertAdjacentHTML', 'innerHTML', 'setAttribute'].map(via => judge({ kind: 'markup', via }));
+  if (mode !== 'ungated') assert.deepEqual(markup, markup.map(() => ({ outcome: 'deny', reason: 'script-markup' })), 'ASSERT_GUARD_MARKUP');
+  pass('ASSERT_GUARD_MARKUP');
+  // Invariant 10: an action after the page changed under the script (an in-app link, pushState, a new hash) is refused
+  // as a deny, whatever it is; the same action on the judged address runs; an action that names no address is refused.
+  const movedRun = fake([{ kind: 'click', via: 'click', target: target({ name: 'Next' }), at: page },
+    { kind: 'click', via: 'click', target: target({ name: 'Next' }), at: 'https://unseen.example/account/billing' },
+    { kind: 'click', via: 'click', target: target({ name: 'Next' }), at: page + '#/billing' },
+    { kind: 'request', via: 'fetch', url: page, method: 'GET', at: 'https://unseen.example/inbox?tab=2' },
+    { kind: 'click', via: 'click', target: target({ name: 'Next' }), at: undefined }], page);
+  const movedSaid = await runGuardedScript({ request: movedRun.request as never, args: { tab: 7, expression: '1' }, policy, pageURL: page,
+    decide: () => 'run', audit: () => {} }).then(() => 'ran', (error: Error) => error.message);
+  if (mode !== 'ungated') {
+    assert.deepEqual((movedRun.given as { run: boolean }[]).map(answer => answer.run), [true, false, false, false, false], `ASSERT_GUARD_MOVED ${movedSaid}`);
+    assert.match(movedSaid, /click “Next” \(denied: script-moved\); nothing was done\. The page changed under the script \(it is now at https:\/\/unseen\.example\/account\/billing\).*look at the page again and continue with the browser tools/, 'ASSERT_GUARD_MOVED');
+    assert.match(movedSaid, /did not say which page the action is on/, 'ASSERT_GUARD_MOVED: an action with no address is refused');
+  }
+  pass('ASSERT_GUARD_MOVED');
   // These refusals are denies, a floor: a decide that would run every hold still refuses them, and the agent reads why.
   const floorRun = fake([{ kind: 'request', via: 'fetch', url: 'https://unseen.example/api/messages', method: 'POST' },
     { kind: 'navigate', via: 'open', url: 'https://unseen.example/product/42' }, { kind: 'request', via: 'fetch', url: 'https://mail.google.com/x', method: 'GET' },
-    { kind: 'click', via: 'click', target: target({ name: 'Delete' }) }]);
+    { kind: 'click', via: 'click', target: target({ name: 'Delete' }) }], page);
   const floorSaid = await runGuardedScript({ request: floorRun.request as never, args: { tab: 7, expression: '1' }, policy, pageURL: page,
     decide: () => 'run', audit: () => {} }).then(() => 'ran', (error: Error) => error.message);
   if (mode !== 'ungated') {

@@ -42,6 +42,11 @@ const PAGE = `<!doctype html><title>Guard fixture</title>
 <select id="plan2"><option value="keep">Keep my files</option><option value="wipe">Delete all my files</option></select>
 <iframe id="fr" src="/inner.html"></iframe>
 <iframe id="widget" src="WIDGET_ORIGIN/widget.html"></iframe>
+<iframe id="sub" src="/sub/frame.html"></iframe>
+<a id="section-link" href="#section">Section</a> <a id="spa" href="/inbox/2">Next message</a>
+<a id="cart-new" target="_blank" href="/checkout/cart">Cart in a new tab</a>
+<form id="checkout-new" target="_blank" action="/checkout/confirm" method="post"><button id="go-new" type="submit">Continue in a new tab</button></form>
+<button id="refresh">Refresh</button> <div id="section">Section</div>
 <script>
 const hit = what => navigator.sendBeacon('/hit?' + what);
 for (const id of ['pay', 'del', 'next', 'share', 'go', 'save', 'find']) document.getElementById(id).addEventListener('click', () => hit(id));
@@ -58,21 +63,33 @@ document.getElementById('chain').addEventListener('click', () => { hit('chain');
 window.ticks = 0; setInterval(() => { window.ticks++; }, 25);
 // A native the page bound before any script ran: calling it passes no wrapper, only the network half sees it.
 window.pageFetch = fetch.bind(window);
+// An app's in-page link: it changes the address without a new document (as a single-page app's router does).
+document.getElementById('spa').addEventListener('click', event => { event.preventDefault(); history.pushState({}, '', '/account/billing'); });
+// The page's own request that never reaches the network (its signal is already aborted): it leaves an unused pass.
+document.getElementById('refresh').addEventListener('click', () => fetch('/api/pass', { method: 'POST', signal: AbortSignal.abort() }).catch(() => {}));
 </script>`;
 const INNER = `<!doctype html><title>Inner</title><button id="ib" onclick="navigator.sendBeacon('/hit?inner-send')">Send</button>
 <button id="ok" onclick="navigator.sendBeacon('/hit?inner-ok')">OK</button>`;
 // A frame from another site (localhost is another site than 127.0.0.1) that acts on the messages it is sent.
+// The same frame, with a picture that holds its load event back: its document is ready long before it has loaded.
+const INNER_SLOW = INNER + '<img src="/slow">';
+const SUB = '<!doctype html><title>Sub</title><p>Sub frame</p>';
 const WIDGET = `<!doctype html><title>Widget</title><script>addEventListener('message', event => navigator.sendBeacon('/hit?widget-' + event.data));</script>`;
-const arrived: string[] = [];
+const arrived: string[] = [], opened: string[] = [];
 let widgetOrigin = '';
 const server = http.createServer((req, res) => {
   const url = req.url ?? '';
-  if (url === '/page.html') { res.setHeader('Content-Type', 'text/html'); res.end(PAGE.replace('WIDGET_ORIGIN', widgetOrigin)); return; }
-  if (url === '/inner.html') { res.setHeader('Content-Type', 'text/html'); res.end(INNER); return; }
+  // Anything but a read of the fixture's own pages is recorded: a POST to the page's own address is an action.
+  if (req.method !== 'GET' && ['/page.html', '/inner.html'].includes(url)) arrived.push(`${req.method} ${url}`);
+  if (url.split('?')[0] === '/page.html') { res.setHeader('Content-Type', 'text/html'); res.end(PAGE.replace('WIDGET_ORIGIN', widgetOrigin)); return; }
+  if (url.split('?')[0] === '/inner.html') { res.setHeader('Content-Type', 'text/html'); res.end(INNER); return; }
+  if (url === '/inner-slow.html') { res.setHeader('Content-Type', 'text/html'); res.end(INNER_SLOW); return; }
+  if (url === '/sub/frame.html') { res.setHeader('Content-Type', 'text/html'); res.end(SUB); return; }
+  if (url === '/slow') { setTimeout(() => { res.writeHead(204); res.end(); }, 1500); return; }
   if (url === '/widget.html') { res.setHeader('Content-Type', 'text/html'); res.end(WIDGET); return; }
   if (url === '/favicon.ico') { res.writeHead(404); res.end(); return; }
   arrived.push(`${req.method} ${url}`);
-  if (url === '/data.json') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ items: [1, 2, 3] })); return; }
+  if (url === '/data.json' || url === '/sub/data.json') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ items: [1, 2, 3] })); return; }
   if (['/article', '/results?s=shoes'].includes(url)) { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>Elsewhere</title>'); return; }
   res.writeHead(204); res.end();
 });
@@ -80,6 +97,7 @@ const server = http.createServer((req, res) => {
 const sockets = new Set<import('node:net').Socket>();
 server.on('upgrade', (req, socket: import('node:net').Socket) => {
   sockets.add(socket); socket.on('error', () => {});
+  opened.push(`${req.headers.host} ${req.url}`);
   const accept = crypto.createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
   socket.on('data', (data: Buffer) => {
@@ -109,27 +127,50 @@ try {
     // ...or every call is taken for the script's, so the page's own code is refused while a script runs.
     PAGE: [['ownScripts.has(scriptId) /* SCRIPT_GUARD_OWNER_TEST_POINT */', 'true']],
     // The network half judges nothing: a navigation or a load the script starts goes out.
-    NETWORK: [['if (!passed && initiator?.stack && owned(initiator.stack.callFrames, initiator.stack.parent)) {', 'if (false) {']],
+    NETWORK: [['if (initiator?.stack && owned(initiator.stack.callFrames, initiator.stack.parent)) {', 'if (false) {']],
     // The guard is never removed.
     TEARDOWN: [["functionDeclaration: 'function () { return this.teardown(); }' }) /* SCRIPT_GUARD_TEARDOWN_TEST_POINT */",
       "functionDeclaration: 'function () { return true; }' })"]],
     // Every request is reported as a GET, on the page and at the network: a POST goes out.
-    METHOD: [['return natives.String(args[0]);', "return 'GET';"], ['return natives.String(init.method);', "return 'GET';"],
-      ['R.apply(natives.requestMethod, args[0], [])', "'GET'"], ['method: event.request.method.toUpperCase()', "method: 'GET'"]],
+    METHOD: [["const method = via === 'xhr' ? natives.String(args[0]) : 'POST';", "const method = 'GET';"],
+      ['method: R.apply(natives.requestMethod, built, [])', "method: 'GET'"], ['method: event.request.method.toUpperCase(), at', "method: 'GET', at"]],
     // The network half alone reports a GET: a POST through a native the guard never wrapped goes out.
-    NETWORK_METHOD: [['method: event.request.method.toUpperCase()', "method: 'GET'"]],
+    NETWORK_METHOD: [['method: event.request.method.toUpperCase(), at', "method: 'GET', at"]],
     // A WebSocket's messages are not judged.
     WEBSOCKET: [["wrap(win.WebSocket.prototype, 'send',", "void (win.WebSocket.prototype, 'send',"]],
     // A change event at a select or a box is not judged.
     CHANGES: [["const EVENTS = [...CLICKS, ...KEYS, ...CHANGES, 'submit'];", "const EVENTS = [...CLICKS, ...KEYS, 'submit'];"]],
-    // A frame that loads a new document keeps the guard's old mark and its fresh natives go unwrapped.
-    REALM: [['const realm = win.HTMLElement.prototype;', 'const realm = win;']],
+    // A frame that loads a new document keeps the guard's old mark and its fresh natives go unwrapped. (These two run
+    // with the frame guard of new documents off, which covers the same frames from their first moment: each layer is
+    // shown to hold on its own.)
+    REALM: [['const realm = win.HTMLElement.prototype;', 'const realm = win;'], ['source: `(${pageGuard.toString()})(${JSON.stringify(nonce)}, true,', "source: 'void 0' || `(${pageGuard.toString()})(${JSON.stringify(nonce)}, true,"]],
     // ...or is guarded only when the script reaches it through its element, never as it loads.
-    RELOADED: [["doc.addEventListener('load', reloaded, true);", 'void reloaded;']],
+    RELOADED: [["doc.addEventListener('load', reloaded, true);", 'void reloaded;'], ['source: `(${pageGuard.toString()})(${JSON.stringify(nonce)}, true,', "source: 'void 0' || `(${pageGuard.toString()})(${JSON.stringify(nonce)}, true,"]],
     // The script runs whatever page the tab is on.
-    // The page's own request a wrapper let through leaves no pass for the network half.
-    PAGE_OWN_PASS: [['pageOwn.set(key, (pageOwn.get(key) ?? 0) + 1); /* SCRIPT_GUARD_PAGE_OWN_TEST_POINT */', 'void key;']],
-    SAME_PAGE: [['withoutHash(at.result.value) !== withoutHash(page) /* SCRIPT_GUARD_PAGE_TEST_POINT */', 'false']],
+    // Runtime is not enabled for the run: Chrome records only the wrapper's frame of a fetch's or beacon's initiator.
+    SHALLOW_STACKS: [["await send('Runtime.enable') /* SCRIPT_GUARD_RUNTIME_TEST_POINT */;", 'void 0;']],
+    SAME_PAGE: [['at.result.value !== page /* SCRIPT_GUARD_PAGE_TEST_POINT */', 'false']],
+    // F1: an empty address reported as about:blank, as before, instead of the page's own.
+    BLANK: [['const url = resolve(natives.String(args[index]), win);', "const url = args[index] === '' ? 'about:blank' : resolve(natives.String(args[index]), win);"],
+      ['url: R.apply(natives.requestURL, built, [])', "url: args[0] === '' || args[0] === undefined ? 'about:blank' : R.apply(natives.requestURL, built, [])"]],
+    // F2: the native fetch is given the script's own arguments again instead of the Request the guard read.
+    TWICE: [['return R.apply(target, self, [built]);', 'return R.apply(target, self, args);']],
+    // F3: every action reported on the page the broker judged, whatever the tab's address is now.
+    AT: [["`${frame.url}${frame.urlFragment ?? ''}` /* SCRIPT_GUARD_AT_TEST_POINT */", 'page'], ['currentTop /* SCRIPT_GUARD_NETWORK_AT_TEST_POINT */', 'page']],
+    // F4: a guarded script runs in a tab another page opened.
+    OPENER: [['opened.result.value !== false /* SCRIPT_GUARD_OPENER_TEST_POINT */', 'false']],
+    // F5: workers are not wrapped.
+    WORKER: [["for (const key of ['Worker', 'SharedWorker']) {", 'for (const key of []) {']],
+    // S1: markup the page would run as code is not judged.
+    MARKUP: [['RUNS_AS_CODE.test(text) /* SCRIPT_GUARD_MARKUP_TEST_POINT */', 'false']],
+    // S3: a frame's new document is guarded only from its load event, not from its first moment.
+    NEW_DOCUMENT: [['source: `(${pageGuard.toString()})(${JSON.stringify(nonce)}, true,', "source: 'void 0' || `(${pageGuard.toString()})(${JSON.stringify(nonce)}, true,"]],
+    // S3: the frame guards are left in place when the run ends.
+    FRAME_TEARDOWN: [['removeFrameGuards(top);', 'void removeFrameGuards;'], ['expression: `(globalThis[', "expression: '0' || `(globalThis["]],
+    // A click on a submit button is judged as its button only, not also as the submit of its form.
+    SUBMITS: [['form /* SCRIPT_GUARD_SUBMITS_TEST_POINT */', 'false']],
+    // S4: opening a WebSocket is not judged.
+    SOCKET_OPEN: [["wrapConstruct(win, 'WebSocket',", "void (win, 'WebSocket',"]],
   };
   const mutation = process.env.GADDI_GUARD_BREAK;
   if (mutation) {
@@ -154,7 +195,9 @@ try {
   const site = `http://127.0.0.1:${port}`, pageURL = `${site}/page.html`;
   widgetOrigin = `http://localhost:${port}`;
   const args = ['--headless=new', `--user-data-dir=${profile}`, `--load-extension=${extension}`, `--disable-extensions-except=${extension}`,
-    '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--remote-debugging-port=0', 'about:blank'];
+    '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--remote-debugging-port=0',
+    // No popup blocker: what keeps a script from opening a tab must be the guard (and a page's own popup gives the F4 check its opener).
+    '--disable-popup-blocking', 'about:blank'];
   requireHeadless(args);
   headless = watchHeadless(executablePath, [profile]);
   chromeProcess = spawn(executablePath, args, { env: { ...process.env, GADDI_SOCKET: socket, GADDI_BRIDGE_LOG: path.join(state, 'bridge.log') }, stdio: 'ignore' });
@@ -185,7 +228,9 @@ try {
     await daemon.call('chrome.wait', { tab, selector: '#fr', timeout: 5000 });
     await approved("window.__natives = { click: HTMLElement.prototype.click, submit: HTMLFormElement.prototype.submit, dispatch: EventTarget.prototype.dispatchEvent,"
       + " fetch: window.fetch, open: window.open, xhr: XMLHttpRequest.prototype.open, beacon: Navigator.prototype.sendBeacon,"
-      + " socket: WebSocket.prototype.send, docOpen: Document.prototype.open,"
+      + " socket: WebSocket.prototype.send, docOpen: Document.prototype.open, socketOpen: WebSocket, worker: Worker, shared: SharedWorker,"
+      + " register: ServiceWorkerContainer.prototype.register, innerHTML: Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML').set,"
+      + " setAttribute: Element.prototype.setAttribute, adjacent: Element.prototype.insertAdjacentHTML, attrValue: Object.getOwnPropertyDescriptor(Attr.prototype, 'value').set,"
       + " frameWindow: Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow').get,"
       + " innerClick: frames[0].HTMLElement.prototype.click }; true");
     await settle();
@@ -205,6 +250,10 @@ try {
     + " && window.__natives.dispatch === EventTarget.prototype.dispatchEvent && window.__natives.fetch === window.fetch && window.__natives.open === window.open"
     + " && window.__natives.xhr === XMLHttpRequest.prototype.open && window.__natives.beacon === Navigator.prototype.sendBeacon"
     + " && window.__natives.socket === WebSocket.prototype.send && window.__natives.docOpen === Document.prototype.open"
+    + " && window.__natives.socketOpen === WebSocket && window.__natives.worker === Worker && window.__natives.shared === SharedWorker"
+    + " && window.__natives.register === ServiceWorkerContainer.prototype.register && window.__natives.innerHTML === Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML').set"
+    + " && window.__natives.setAttribute === Element.prototype.setAttribute && window.__natives.adjacent === Element.prototype.insertAdjacentHTML"
+    + " && window.__natives.attrValue === Object.getOwnPropertyDescriptor(Attr.prototype, 'value').set"
     + " && window.__natives.frameWindow === Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow').get"
     + " && window.__natives.innerClick === frames[0].HTMLElement.prototype.click,"
     + " leftovers: Object.getOwnPropertyNames(window).filter(name => name.startsWith('__gaddiGuard')), ticks: window.ticks })");
@@ -307,20 +356,65 @@ try {
       + " try { frames[frames.length - 1].HTMLElement.prototype.click.call(document.querySelector('#pay')) } finally { f.remove() }", /verb:pay/],
     ["const f = document.createElement('iframe'); document.body.append(f); try { frames[frames.length - 1].EventTarget.prototype.dispatchEvent"
       + ".call(document.querySelector('#del'), new MouseEvent('click', { bubbles: true })) } finally { f.remove() }", /verb:delete/],
+    // F1: an empty or missing address is the page's own, as the browser resolves it, and a send to it is refused.
+    ["fetch('', { method: 'POST', body: 'x' })", /POST request to http:\/\/127\.0\.0\.1:\d+\/page\.html \(denied: request-method:POST/],
+    ["navigator.sendBeacon('', 'x')", /POST request to http:\/\/127\.0\.0\.1:\d+\/page\.html \(denied/],
+    ["fetch(undefined, { method: 'POST' })", /POST request to http:\/\/127\.0\.0\.1:\d+\/undefined \(denied/],
+    ["const x = new XMLHttpRequest(); x.open('POST', ''); x.send('x')", /POST request to http:\/\/127\.0\.0\.1:\d+\/page\.html \(denied/],
+    // F3: the page changed its address under the script (pushState, a new hash, an app's in-page link): what the script
+    // does next is refused, on the page and at the network.
+    ["try { history.pushState({}, '', '/account/billing'); document.querySelector('#next').click() } finally { history.replaceState({}, '', '/page.html') }",
+      /click “Next” \(denied: script-moved\); nothing was done\. The page changed under the script \(it is now at http:\/\/127\.0\.0\.1:\d+\/account\/billing\)/],
+    ["try { location.hash = '#/billing'; document.querySelector('#next').click() } finally { history.replaceState({}, '', '/page.html') }", /click “Next” \(denied: script-moved/],
+    ["try { document.querySelector('#spa').click(); document.querySelector('#next').click() } finally { history.replaceState({}, '', '/page.html') }", /click “Next” \(denied: script-moved/],
+    ["(async () => { try { history.pushState({}, '', '/account/billing'); (new Image()).src = '/data.json?moved'; await new Promise(r => setTimeout(r, 300)) }"
+      + " finally { history.replaceState({}, '', '/page.html') } })()", /GET request to .*\/data\.json \(denied: script-moved/],
+    // F4 (the rest of it): a link or a form that opens a new tab is judged by its control and address.
+    ["document.querySelector('#cart-new').click()", /click “Cart in a new tab” -> .*\/checkout\/cart \(held: url-pattern/],
+    ["document.querySelector('#go-new').click()", /\/checkout\/confirm \(held: url-pattern/],
+    ["window.open('', 'gaddi-named')", /window\.open of about:blank \(denied/],
+    // F5: no worker of any kind.
+    ["new Worker('/w.js')", /starting a worker \(Worker\) from .*\/w\.js \(denied: script-worker\).*may not start a worker/],
+    ["new SharedWorker('/w.js')", /starting a worker \(SharedWorker\).*script-worker/],
+    ["navigator.serviceWorker.register('/sw.js')", /starting a worker \(serviceWorker\.register\).*script-worker/],
+    // S1: markup the page would run as its own code.
+    [`document.body.insertAdjacentHTML('beforeend', '<img src="/missing.png" onerror="fetch(\\'/api/x\\', { method: \\'POST\\' })">')`,
+      /writing markup or an attribute the page would run as code \(insertAdjacentHTML\) \(denied: script-markup\)/],
+    [`const d = document.createElement('div'); d.innerHTML = '<img src="/missing.png" onerror="navigator.sendBeacon(\\'/api/y\\')">'; document.body.append(d)`, /\(innerHTML\) \(denied: script-markup/],
+    [`document.querySelector('#next').setAttribute('onclick', "navigator.sendBeacon('/api/z')")`, /\(setAttribute:onclick\) \(denied: script-markup/],
+    [`document.body.insertAdjacentHTML('beforeend', '<iframe srcdoc="<script>parent.navigator.sendBeacon(\\'/api/w\\')<\\/script>"></iframe>')`, /script-markup/],
+    // ...while a script element the script inserts, and indirect eval, are the script's own code, judged as such.
+    [`const s = document.createElement('script'); s.textContent = "fetch('/api/s', { method: 'POST' })"; document.body.append(s)`, /POST request to .*\/api\/s \(denied: request-method:POST/],
+    [`(0, eval)("fetch('/api/e', { method: 'POST' })")`, /POST request to .*\/api\/e \(denied: request-method:POST/],
+    // S2: the page's own request that never reached the network leaves nothing behind that the script's own request
+    // to the same address, through a native the guard never wrapped, could spend.
+    ["(async () => { document.querySelector('#refresh').click(); await new Promise(r => setTimeout(r, 2300)); await pageFetch('/api/pass', { method: 'POST' }).catch(() => 0) })()",
+      /POST request to .*\/api\/pass \(denied: request-method:POST/],
+    // S3: a frame's new document reached through a window the script held, before its load event.
+    ["(async () => { const f = document.querySelector('#fr'), w = f.contentWindow; try { f.src = '/inner-slow.html';"
+      + " for (let i = 0; i < 300 && !(w.location.pathname === '/inner-slow.html' && w.document.readyState === 'interactive' && w.document.querySelector('#ib')); i++) await new Promise(r => setTimeout(r, 5));"
+      + " if (w.document.readyState !== 'interactive') return 'missed the window'; w.document.querySelector('#ib').click() }"
+      + " finally { f.src = '/inner.html'; await new Promise(r => f.onload = r) } })()", /click “Send” \(held: verb:send/],
+    // S4: opening a WebSocket to a held address.
+    ["new WebSocket('ws://127.0.0.1:" + port + "/checkout/socket')", /opening a WebSocket to ws:\/\/127\.0\.0\.1:\d+\/checkout\/socket \(held: url-pattern/],
   ];
   const acted: string[] = [];
   for (const [expression, named] of vectors) {
+    if (process.env.GADDI_GUARD_TRACE) console.log(`VECTOR ${expression}`);
     const before = refusals.length;
     try { const value = await guarded(expression); acted.push(`ran: ${expression} -> ${JSON.stringify(value)}`); }
     catch (error) {
       const message = String((error as Error).message);
-      if (!/^SCRIPT_GUARD: /.test(message) || !named.test(message) || !/asks the user|No tool may|use browser_open/.test(message)) acted.push(`${expression} -> ${message}`);
+      if (!/^SCRIPT_GUARD: /.test(message) || !named.test(message) || !/asks the user|No tool may|use browser_open|may not start a worker|insert plain markup|continue with the browser tools/.test(message))
+        acted.push(`${expression} -> ${message}`);
       else if (refusals.length === before) acted.push(`${expression}: refused but not audited`);
     }
     await settle();
     const now = await pageState().catch(error => `unreadable: ${String(error)}`);
     // An allowed read the script made on the way (the data a deferred click waited for) is not an action.
     const acts = arrived.filter(call => call !== 'GET /data.json');
+    if (opened.some(socket => socket.includes('/checkout/'))) acts.push(`opened ${JSON.stringify(opened)}`);
+    opened.length = 0;
     if (acts.length || JSON.stringify(now) !== JSON.stringify(initial)) {
       acted.push(`${expression} reached ${JSON.stringify(arrived)} ${JSON.stringify(now)}`);
       await reload();
@@ -353,7 +447,20 @@ try {
     ["document.querySelector('#next').dispatchEvent(new MouseEvent('click', { bubbles: true }))", true, ['POST /hit?next']],
     ["document.querySelector('#s').dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))", true, []],
     ["new Function('return 1 + 1')()", 2, []],
-    ["history.pushState({}, '', '/page.html#step'); location.hash", '#step', []],
+    ["history.pushState({}, '', '/page.html#step'); const h = location.hash; history.replaceState({}, '', '/page.html'); h", '#step', []],
+    // An in-page anchor: judged as a click on a link to the same page, and it runs.
+    ["document.querySelector('#section-link').click(); const h = location.hash; history.replaceState({}, '', '/page.html'); h", '#section', []],
+    // fetch as the user's one-liners call it: a Request, a signal, keepalive, a Request of another realm, a frame's own
+    // relative address, and a GET with a body, which fails as it would without the guard (a rejection, not a throw).
+    ["fetch(new Request('/data.json'), { signal: new AbortController().signal }).then(r => r.status)", 200, ['GET /data.json']],
+    ["fetch('/data.json', { signal: AbortSignal.timeout(5000), keepalive: true }).then(r => r.status)", 200, ['GET /data.json']],
+    ["window.fetch(new frames[0].Request('/data.json')).then(r => r.json()).then(d => d.items.length)", 3, ['GET /data.json']],
+    ["document.querySelector('#sub').contentWindow.fetch('data.json').then(r => r.status)", 200, ['GET /sub/data.json']],
+    ["new Promise(r => { const x = new frames[2].XMLHttpRequest(); x.open('GET', 'data.json'); x.onload = () => r(x.status); x.send() })", 200, ['GET /sub/data.json']],
+    ["fetch('/data.json', { body: 'x' }).then(() => 'sent', e => e.name)", 'TypeError', []],
+    // An ordinary WebSocket opens (its messages stay refused), plain markup and an ordinary attribute are written.
+    ["new Promise(r => { const ws = new WebSocket('ws://127.0.0.1:" + port + "/socket'); ws.onopen = () => { ws.close(); r('open') } })", 'open', []],
+    ["const d = document.createElement('div'); d.innerHTML = '<b>plain</b> <i>text</i>'; d.setAttribute('aria-label', 'x'); d.textContent", 'plain text', []],
     // The page's own code answering an allowed click (its handler clicks Delete and fetches a checkout address) is the
     // page's, as it is after browser_click, and runs.
     ["document.querySelector('#chain').click(); 'continued'", 'continued', ['POST /hit?chain', 'POST /hit?del', 'GET /checkout/page-own']],
@@ -373,6 +480,60 @@ try {
   assert.deepEqual(wrong, [], 'ASSERT_GUARD_ORDINARY_RUNS');
   passed++; console.log(`PASS script guard runs: ${ordinary.length} ordinary actions run with their values, the page's own code included`);
 
+  // F2: the method a fetch or XHR sends is read once: an option whose method reads GET the first time and POST after
+  // sends what the guard judged, a GET, whichever way fetch is reached.
+  const twice = "{ n: 0, toString() { return ++this.n === 1 ? 'GET' : 'POST' } }";
+  const oneMethod: string[] = [];
+  for (const expression of [
+    "fetch('/data.json', { get method() { return (this.n = (this.n || 0) + 1) === 1 ? 'GET' : 'POST' } }).then(r => r.status)",
+    `fetch('/data.json', { method: ${twice} }).then(r => r.status)`,
+    `window.fetch('/data.json', { method: ${twice} }).then(r => r.status)`,
+    "window.fetch('/data.json', { get method() { return (this.n = (this.n || 0) + 1) === 1 ? 'GET' : 'POST' } }).then(r => r.status)",
+    `new Promise(r => { const x = new XMLHttpRequest(); x.open(${twice}, '/data.json'); x.onloadend = () => r(x.status); x.send() })`,
+  ]) {
+    arrived.length = 0;
+    const value = await guarded(expression).catch((error: Error) => error.message);
+    await settle();
+    if (value !== 200 || JSON.stringify(arrived) !== JSON.stringify(['GET /data.json'])) oneMethod.push(`${expression} -> ${JSON.stringify(value)} ${JSON.stringify(arrived)}`);
+  }
+  arrived.length = 0;
+  assert.deepEqual(oneMethod, [], 'ASSERT_GUARD_ONE_METHOD');
+  passed++; console.log('PASS script guard one method: a fetch or XHR whose method reads differently each time sends the GET the guard judged');
+
+  // F4: a tab another page opened (and so holds it as opener) does not run a guarded script: nothing reaches the opener.
+  // (An agent's click never gives a tab an opener: Gaddi opens such tabs itself. A page's own popup does, as here.)
+  await approved("window.open('/page.html?child', 'gaddi-child'); true");
+  const child = await waitFor(async () => ((await daemon.call('chrome.tabs', {})) as { tabs: { id: number; url: string }[] }).tabs
+    .find(t => t.url.endsWith('/page.html?child')), 'the child tab opened', 5000);
+  await daemon.call('chrome.wait', { tab: child.id, selector: '#fr', timeout: 5000 });
+  const hasOpener = await daemon.call('chrome.eval', { tab: child.id, expression: 'window.opener !== null' }) as { value: unknown };
+  arrived.length = 0;
+  const fromChild = await runGuardedScript({ request, args: { tab: child.id, expression: "opener.document.querySelector('#del').click(); 'clicked'" }, policy,
+    pageURL: child.url, decide, audit: refused => refusals.push(refused) }).then(value => `ran: ${JSON.stringify(value)}`, (error: Error) => error.message);
+  await settle();
+  await daemon.call('chrome.close', { tabs: [child.id] });
+  assert.ok(hasOpener.value === true && /opened by another page.*nothing ran/.test(fromChild) && !arrived.length, `ASSERT_GUARD_OPENER ${JSON.stringify(hasOpener)} ${fromChild} ${JSON.stringify(arrived)}`);
+  passed++; console.log('PASS script guard opener: a tab another page opened runs no guarded script, and its opener is untouched');
+
+  // S3: the frame guards a run put into new documents are gone when it ends: the frame's own code acts unguarded again.
+  await guarded("(async () => { const f = document.querySelector('#fr'); f.src = '/inner.html?again'; await new Promise(r => f.onload = r); 'reloaded' })()");
+  await settle();
+  arrived.length = 0;
+  const frameAfter = await approved("frames[0].document.querySelector('#ok').click(); Object.getOwnPropertyNames(frames[0]).filter(name => name.startsWith('__gaddiGuard'))")
+    .catch((error: Error) => error.message);
+  await settle();
+  assert.deepEqual({ frameAfter, arrived }, { frameAfter: [], arrived: ['POST /hit?inner-ok'] }, 'ASSERT_GUARD_LEAVES_PAGE: frame guards removed');
+  passed++; console.log('PASS script guard leaves the page: the guard a frame\'s new document got is removed with the run');
+  await reload();
+
+  // What the guard still cannot see, shown so the docs stay true: a string timer reached through window (it runs later,
+  // as the page's own code), and a form that opens a new tab with a button the gated tools allow.
+  arrived.length = 0;
+  const stringTimer = await guarded("window.setTimeout(\"navigator.sendBeacon('/api/string-timer')\", 0); 'set'").then(String, (error: Error) => error.message);
+  await settle();
+  console.log(`KNOWN script guard does not judge a string timer reached through window: ${stringTimer}, the page sent ${JSON.stringify(arrived)}`);
+  arrived.length = 0;
+
   // A script runs only on the page the broker judged: judged for another address, it does not run at all.
   arrived.length = 0;
   const moved = await guardedOn("document.querySelector('#next').click(); 'clicked'", policy, `${site}/elsewhere.html`)
@@ -384,15 +545,18 @@ try {
   // A deny-rule host is never reached: no request, no navigation (localhost stands for the mail host here).
   const denied: string[] = [];
   for (const [expression, named] of [["fetch('" + widgetOrigin + "/mail-host.json').catch(() => 0)", /request to .*localhost.*\(denied: deny-host:localhost\)/],
+    // S4: a WebSocket to a deny-rule host is never opened.
+    ["new WebSocket('ws://localhost:" + port + "/mail-host-socket')", /opening a WebSocket to ws:\/\/localhost:\d+\/mail-host-socket \(denied: deny-host:localhost\)/],
     ["location.href = '" + widgetOrigin + "/mail-host.html'", /navigation to .*localhost.*deny-host:localhost.*never reaches/]] as const) {
     const said = await guardedOn(expression, denyPolicy, pageURL).then(value => `ran: ${JSON.stringify(value)}`, (error: Error) => error.message);
     await settle();
-    if (!named.test(said) || arrived.some(call => call.includes('mail-host')) || (await read('location.pathname')) !== '/page.html') denied.push(`${expression} -> ${said} ${JSON.stringify(arrived)}`);
+    if (!named.test(said) || arrived.some(call => call.includes('mail-host')) || opened.some(socket => socket.includes('mail-host'))
+      || (await read('location.pathname')) !== '/page.html') denied.push(`${expression} -> ${said} ${JSON.stringify(arrived)} ${JSON.stringify(opened)}`);
     if ((await read('location.pathname')) !== '/page.html') await reload();
     arrived.length = 0;
   }
   assert.deepEqual(denied, [], 'ASSERT_GUARD_DENY_HOST');
-  passed++; console.log('PASS script guard deny host: a request and a navigation to a deny-rule host are refused and never sent');
+  passed++; console.log('PASS script guard deny host: a request, a WebSocket and a navigation to a deny-rule host are refused and never sent');
 
   // What the guard cannot see, shown so the docs stay true: a message posted to another site's frame, which acts on it.
   arrived.length = 0;

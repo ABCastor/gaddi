@@ -28,8 +28,15 @@ export type GuardAction =
   // A change or input event dispatched at a select: judged as `browser_select` judges the option it now shows.
   | { kind: 'select'; via: string; target: GuardTarget }
   | { kind: 'navigate'; via: string; url: string }
-  // The method is what the request would send (a beacon always POSTs; a WebSocket message is `WEBSOCKET`).
-  | { kind: 'request'; via: string; url: string; method: string };
+  // The method is what the request would send (a beacon always POSTs; a WebSocket message is `WEBSOCKET`; opening a
+  // WebSocket, via `websocket-open`, is its handshake, a GET).
+  | { kind: 'request'; via: string; url: string; method: string }
+  // `new Worker`, `new SharedWorker` or `navigator.serviceWorker.register`: refused outright (invariant 11).
+  | { kind: 'worker'; via: string; url: string }
+  // Markup or an attribute the script writes that the page would run as its own code (invariant 12).
+  | { kind: 'markup'; via: string };
+// What the extension reports with every action: the top document's address at that moment, read with a native.
+export type GuardReport = GuardAction & { at?: string };
 // What `decide` is given: the action, the tab's own address and the address of the document that would act.
 export interface GuardFacts { action: GuardAction; pageURL: string; scopeURL: string }
 export type GuardDecision = 'run' | 'refuse';
@@ -146,12 +153,20 @@ export function judgeGuardAction(policy: Policy, pageURL: string, action: GuardA
   // stays as it was. `browser_open` opens one, judged as a goto.
   if (action.kind === 'navigate') return action.via === 'open'
     ? strictest(navigation(policy, action.url), policy.off === true ? ALLOW : REFUSE('script-popup')) : navigation(policy, action.url);
-  // A request leaves the machine only over http, https or a WebSocket; a data: or blob: read stays in the page.
-  if (!/^(?:https?|wss?):/i.test(action.url)) return ALLOW;
-  const reached = navigation(policy, action.url.replace(/^ws/i, 'http'));
-  if (reached.outcome !== 'allow' || policy.off === true) return reached;
+  // SCRIPT-GUARD invariant 11: a worker acts out of the guard's sight (its requests are not tied to the script, and a
+  // service worker outlives the guard), so a guarded script may not start one. No honest one-liner needs one.
+  if (action.kind === 'worker') return policy.off === true ? ALLOW : REFUSE('script-worker');
+  // SCRIPT-GUARD invariant 12: markup with an event-handler attribute or a script element, or an `on…` attribute,
+  // runs later as the page's own code, out of the guard's attribution; a guarded script may not write it.
+  if (action.kind === 'markup') return policy.off === true ? ALLOW : REFUSE('script-markup');
+  if (policy.off === true) return /^(?:https?|wss?):/i.test(action.url) ? navigation(policy, action.url.replace(/^ws/i, 'http')) : ALLOW;
+  // Invariant 7, first: a request that is not a read is refused whatever its address and whatever its scheme (an
+  // empty or unparsable address, about:, blob: and data: included), before the address is looked at.
   const method = action.method.toUpperCase();
-  return READS.includes(method) /* SCRIPT_GUARD_METHOD_TEST_POINT */ ? ALLOW : REFUSE(`request-method:${method}`);
+  if (!READS.includes(method) /* SCRIPT_GUARD_METHOD_TEST_POINT */) return REFUSE(`request-method:${method}`);
+  // A read leaves the machine only over http, https or a WebSocket; a data:, blob: or about: read stays in the page.
+  if (!/^(?:https?|wss?):/i.test(action.url)) return ALLOW;
+  return navigation(policy, action.url.replace(/^ws/i, 'http'));
 }
 // The select branch of daemon.ts: the select's name and the option it now shows, as a choice, on its own document.
 function judgeSelect(policy: Policy, pageURL: string, target: GuardTarget): PolicyCheck {
@@ -178,15 +193,21 @@ function guardTarget(value: unknown): GuardTarget {
     composer: value.composer as string[], ...(value.frameUrl !== undefined ? { frameUrl: value.frameUrl } : {}),
     ...(value.chosen !== undefined ? { chosen: value.chosen as string[] } : {}) };
 }
-export function guardAction(value: unknown): GuardAction {
+export function guardAction(value: unknown): GuardReport {
   if (!isRecord(value) || typeof value.kind !== 'string' || typeof value.via !== 'string') throw new Error('guarded action out of shape');
-  const via = value.via;
+  if (value.at !== undefined && typeof value.at !== 'string') throw new Error('guarded action out of shape');
+  const at = typeof value.at === 'string' ? { at: value.at } : {};
+  return { ...parseAction(value, value.via), ...at };
+}
+function parseAction(value: Record<string, unknown>, via: string): GuardAction {
   if (value.kind === 'click') return { kind: 'click', via, target: guardTarget(value.target) };
   if (value.kind === 'key' && typeof value.key === 'string' && value.key.length <= 64) return { kind: 'key', via, key: value.key, target: guardTarget(value.target) };
   if (value.kind === 'submit' && typeof value.url === 'string' && typeof value.submitter === 'boolean')
     return { kind: 'submit', via, target: guardTarget(value.target), submitter: value.submitter, url: value.url };
   if (value.kind === 'select') { const target = guardTarget(value.target); if (target.chosen) return { kind: 'select', via, target }; }
   if (value.kind === 'navigate' && typeof value.url === 'string') return { kind: 'navigate', via, url: value.url };
+  if (value.kind === 'worker' && typeof value.url === 'string') return { kind: 'worker', via, url: value.url };
+  if (value.kind === 'markup') return { kind: 'markup', via };
   // A request names its method; one that does not is out of shape, and refused. A beacon always POSTs.
   const method = via === 'beacon' ? 'POST' : value.method;
   if (value.kind === 'request' && typeof value.url === 'string' && typeof method === 'string' && /^[A-Za-z]{1,16}$/.test(method))
@@ -195,7 +216,8 @@ export function guardAction(value: unknown): GuardAction {
 }
 
 // What the script and the agent read: the control or address, the gate's reason, and the tool that asks the user.
-function refusal(action: GuardAction | undefined, check: PolicyCheck, pageURL: string): GuardRefusal {
+function refusal(action: GuardReport | undefined, check: PolicyCheck, pageURL: string): GuardRefusal {
+  const moved = action?.at ? cleanURL(action.at) : '';
   const reason = cleanDetail(check.reason ?? 'not judged');
   const outcome = check.outcome === 'deny' ? 'denied' : 'held';
   const destination = (href: string, scope: string) => { try { return cleanURL(new URL(href, scope).href); } catch { return ''; } };
@@ -217,14 +239,24 @@ function refusal(action: GuardAction | undefined, check: PolicyCheck, pageURL: s
     tool = action.via === 'open' ? 'browser_open' : 'browser_goto';
   } else if (action?.kind === 'request') {
     to = cleanURL(action.url);
-    what = action.via === 'websocket' ? `message over a WebSocket to ${to}` : `${action.method} request to ${to}`;
+    what = action.via === 'websocket' ? `message over a WebSocket to ${to}` : action.via === 'websocket-open' ? `opening a WebSocket to ${to}`
+      : `${action.method} request to ${to || 'the page\'s own address'}`;
     tool = 'the browser tools (a click or goto the user approves)';
+  } else if (action?.kind === 'worker') {
+    to = cleanURL(action.url); what = `starting a worker (${action.via})${to ? ` from ${to}` : ''}`;
+  } else if (action?.kind === 'markup') {
+    what = `writing markup or an attribute the page would run as code (${action.via})`;
   }
   const why = check.reason ?? '';
   const advice = why.startsWith('request-method:') ? 'A script run without the user\'s card may only read from the network (GET or HEAD), and none may send this'
       + ' without the user: use the browser tools on the page\'s own control (browser_click asks the user when it must), or a script the user approves on its card.'
     : why.startsWith('deny-host:') ? 'A script run without the user\'s card never reaches a site the user\'s rules protect: use browser_goto, and the browser tools there, which judge each action.'
     : why === 'script-popup' ? 'A script run without the user\'s card may not open a window, because it would act in it out of Gaddi\'s sight: use browser_open.'
+    : why === 'script-worker' ? 'A script run without the user\'s card may not start a worker, which would act out of Gaddi\'s sight: use the browser tools, or a script the user approves on its card.'
+    : why === 'script-markup' ? 'A script run without the user\'s card may not write an event-handler attribute or a script element, which the page would run as its own code out of Gaddi\'s sight:'
+      + ' insert plain markup (or set textContent), or use the browser tools.'
+    : why.startsWith('script-moved') ? `The page changed under the script${moved ? ` (it is now at ${moved})` : ''}, so Gaddi no longer knows what this script may do there:`
+      + ' look at the page again and continue with the browser tools.'
     : check.outcome === 'deny' ? 'No tool may do this.' : `Use ${tool}, which asks the user.`;
   const message = `SCRIPT_GUARD: Gaddi refused ${what} (${outcome}: ${reason}); nothing was done. ${advice}`;
   return { kind: action?.kind ?? 'unknown', via: action?.via ?? 'unknown', reason: `${outcome}: ${reason}`, ...(to ? { to } : {}), message };
@@ -252,9 +284,16 @@ export async function runGuardedScript({ request, args, policy, pageURL, decide 
       .catch(async error => { await run; throw error; });
     if (!isRecord(next) || next.done === true) break;
     if (typeof next.seq !== 'number') throw new Error('the extension asked about a guarded action out of shape');
-    let action: GuardAction | undefined, check: PolicyCheck;
-    try { action = guardAction(next.action); check = judgeGuardAction(policy, pageURL, action); }
-    catch (error) { check = { outcome: 'deny', reason: error instanceof Error ? error.message : 'guarded action out of shape' }; }
+    let action: GuardReport | undefined, check: PolicyCheck;
+    try {
+      action = guardAction(next.action);
+      // SCRIPT-GUARD invariant 10: every action is judged on the page the broker judged the script for. The extension
+      // reports the top document's address at the moment of each action (read with a native, hash included); an
+      // action after the page changed under the script (an in-app link, `pushState`, a new hash) is refused, because
+      // the new address may be a money, account or protected page the script would never have been let run on.
+      if (typeof action.at !== 'string') throw new Error('the extension did not say which page the action is on');
+      check = action.at === pageURL || policy.off === true /* SCRIPT_GUARD_MOVED_TEST_POINT */ ? judgeGuardAction(policy, pageURL, action) : REFUSE('script-moved');
+    } catch (error) { check = { outcome: 'deny', reason: error instanceof Error ? error.message : 'guarded action out of shape' }; }
     const scopeURL = action && 'target' in action ? actingURL(action.target.frameUrl, pageURL) : pageURL;
     const decision = check.outcome === 'deny' || !action ? 'refuse' : decide(check, { action, pageURL, scopeURL });
     if (decision === 'run') { answer = { seq: next.seq, run: true }; continue; }
