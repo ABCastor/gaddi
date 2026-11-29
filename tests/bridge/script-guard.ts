@@ -139,6 +139,8 @@ const server = http.createServer((req, res) => {
   if (url === '/lib.js' || url === '/other.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(url === '/lib.js' ? LIB : OTHER); return; }
   if (url === '/sw/page.html') { res.setHeader('Content-Type', 'text/html'); res.end(SW_PAGE); return; }
   if (url === '/sw/pass.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(SW); return; }
+  // C6: a stylesheet whose image is on the deny-rule host: Chrome records that load with no stack.
+  if (url === '/deny.css') { res.setHeader('Content-Type', 'text/css'); res.end(`body { background-image: url(${widgetOrigin}/mail-host.png) }`); return; }
   if (url === '/checkout/prev.html') { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>Checkout</title>'); return; }
   arrived.push(`${req.method} ${url}`);
   if (url === '/data.json' || url === '/sub/data.json') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ items: [1, 2, 3] })); return; }
@@ -680,7 +682,10 @@ try {
   for (const [expression, named] of [["fetch('" + widgetOrigin + "/mail-host.json').catch(() => 0)", /request to .*localhost.*\(denied: deny-host:localhost\)/],
     // S4: a WebSocket to a deny-rule host is never opened.
     ["new WebSocket('ws://localhost:" + port + "/mail-host-socket')", /opening a WebSocket to ws:\/\/localhost:\d+\/mail-host-socket \(denied: deny-host:localhost\)/],
-    ["location.href = '" + widgetOrigin + "/mail-host.html'", /navigation to .*localhost.*deny-host:localhost.*never reaches/]] as const) {
+    ["location.href = '" + widgetOrigin + "/mail-host.html'", /navigation to .*localhost.*deny-host:localhost.*never reaches/],
+    // C6: an image a stylesheet asks for, with no stack: kept from a deny-rule host all the same.
+    ["(async () => { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/deny.css'; document.head.append(l);"
+      + " await new Promise(r => setTimeout(r, 600)); l.remove() })()", /GET request to .*localhost.*mail-host\.png \(denied: deny-host:localhost\)/]] as const) {
     const said = await guardedOn(expression, denyPolicy, pageURL).then(value => `ran: ${JSON.stringify(value)}`, (error: Error) => error.message);
     await settle();
     if (!named.test(said) || arrived.some(call => call.includes('mail-host')) || opened.some(socket => socket.includes('mail-host'))
