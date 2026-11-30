@@ -1,5 +1,7 @@
 #!/bin/bash
 set -euo pipefail
+# A fake-only run creates no Secure Enclave key and reads no key of the user's, also when this file is run by itself.
+if [[ "${GADDI_TEST_FAKE_ONLY:-0}" == 1 ]]; then echo "SKIP app key store (GADDI_TEST_FAKE_ONLY=1: Secure Enclave execution prohibited)"; exit 77; fi
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 BUNDLE="$(bash "$REPO/app/build.sh")"
 STATE="$REPO/tests/.state/app-key-store-$$"
