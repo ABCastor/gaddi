@@ -58,14 +58,16 @@ try {
   fs.cpSync(path.join(repo, 'extension'), extension, { recursive: true });
   const hostName = 'com.abcastor.gaddi.bridge.test';
   const bg = path.join(extension, 'dist/extension/bg.js');
-  let source = fs.readFileSync(bg, 'utf8').replace("const NATIVE_HOST = 'com.abcastor.gaddi.bridge';", `const NATIVE_HOST = '${hostName}';`);
-  if (process.env.GADDI_EVAL_BREAK === 'READONLY') {
-    // Disposable copy only: the engine's side-effect check is switched off, so scripts act again.
-    const marker = 'throwOnSideEffect: true /* EVAL_READONLY_TEST_POINT */';
-    assert.equal(source.split(marker).length, 2, 'eval read-only mutation point');
-    source = source.replace(marker, 'throwOnSideEffect: false');
-  }
+  const source = fs.readFileSync(bg, 'utf8').replace("const NATIVE_HOST = 'com.abcastor.gaddi.bridge';", `const NATIVE_HOST = '${hostName}';`);
   fs.writeFileSync(bg, source);
+  if (process.env.GADDI_EVAL_BREAK === 'READONLY') {
+    // Disposable copy only: the engine's side-effect check is switched off, so scripts act again. A read's parameters
+    // are made in one place (extension/read.ts readEvaluation).
+    const read = path.join(extension, 'dist/extension/read.js'), marker = 'throwOnSideEffect: true /* EVAL_READONLY_TEST_POINT */';
+    const text = fs.readFileSync(read, 'utf8');
+    assert.equal(text.split(marker).length, 2, 'eval read-only mutation point');
+    fs.writeFileSync(read, text.replace(marker, 'throwOnSideEffect: false'));
+  }
   const manifest = JSON.parse(fs.readFileSync(path.join(extension, 'manifest.json'), 'utf8')) as { key: string };
   const id = [...crypto.createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest('hex').slice(0, 32)]
     .map(c => String.fromCharCode(97 + parseInt(c, 16))).join('');

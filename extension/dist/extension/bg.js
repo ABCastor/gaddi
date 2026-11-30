@@ -4,6 +4,7 @@ function actionErrorMessage(error) {
 import { waitParams, wheelParams, versionParam, hasErrorCode, isRecord } from '../shared/protocol.js';
 import { pageTask } from './content.js';
 import { guardOf, guardNext, guardPageOf, guardedEvaluate } from './script-guard.js';
+import { readEvaluation, rewriteRead } from './read.js';
 import { manageExtensions } from './extensions.js';
 import { createRecovery, RECOVERY_KEY } from './recovery.js';
 import { createAgentWindow } from './windows.js';
@@ -151,11 +152,18 @@ connectNative();
 const tabQueues = new Map(), attached = new Map(), emulations = new Map();
 const PAGE_TASK_TIMEOUT_MS = 25000;
 // What an agent reads when its script would have changed something (EVAL-READONLY). The engine does not say which call.
-const EVAL_READ_ONLY = 'EVAL_READ_ONLY: eval only reads; this script would change the page or reach the network'
+// It names the helpers every read carries (EVAL-READ-HELPERS); it is an error text, not the tool description.
+const EVAL_READ_ONLY = 'EVAL_READ_ONLY: eval only reads, and Chrome stopped this script as a possible change to the page or the network'
     + ' (a click, submit, event, navigation, request, storage, timer, or an assignment outside the script). Nothing ran.'
-    + ' To click, type or select, use the browser tools: ordinary controls need no approval. write:true asks the user to approve this exact script.'
-    + ' Some reads count too: use querySelector for getElementById, and avoid matches, closest, matchMedia, Object.assign,'
-    + ' object spread, Object.fromEntries, new URL, var and function declarations (const and arrow functions are fine).';
+    + ' Some reads count too. Every read has helpers that pass: gaddi.byId(id), gaddi.closest(el, sel), gaddi.matches(el, sel),'
+    + ' gaddi.assign({}, ...objects) for Object.assign or object spread, gaddi.fromEntries(pairs), gaddi.url(href) for new URL,'
+    + ' gaddi.visible(el) for checkVisibility. Use const or let and arrow functions, not var or function declarations;'
+    + ' innerWidth for matchMedia; querySelector for document.evaluate.'
+    + ' To click, type or select, use the browser tools: ordinary controls need no approval.'
+    + ' write:true is only for changing the page, and may ask the user to approve this exact script.';
+// Chrome refused the evaluation as a possible side effect (as opposed to the script failing on its own).
+const sideEffect = (evaluated) => !!evaluated.exceptionDetails
+    && /side-effect/i.test(`${evaluated.exceptionDetails.exception?.description ?? ''} ${evaluated.exceptionDetails.text ?? ''}`);
 const AGENT_GROUP_PREFIX = '● ';
 let browser = { window: 'own', show: 'attention' };
 const agentWindow = createAgentWindow();
@@ -1516,13 +1524,19 @@ async function dispatchAction({ method, params = {} }, scope) {
             return rendered(async (send) => {
                 // Invariant: what password fields hold, before and after the evaluation, never leaves in its result.
                 const before = await onPage(tab, 'evalCheck', {}, check);
-                const evaluated = guard ? await guardedEvaluate(tab, send, params.expression, guard, guardPage, check, scope.end)
+                let evaluated = guard ? await guardedEvaluate(tab, send, params.expression, guard, guardPage, check, scope.end)
                     : await send('Runtime.evaluate', write
                         ? { expression: params.expression, returnByValue: true, awaitPromise: true, timeout: 10000 }
-                        : { expression: `{\n${params.expression}\n}`, returnByValue: true, awaitPromise: true, timeout: 10000,
-                            throwOnSideEffect: true /* EVAL_READONLY_TEST_POINT */ });
-                if (!write && evaluated.exceptionDetails && /side-effect/i.test(`${evaluated.exceptionDetails.exception?.description ?? ''} ${evaluated.exceptionDetails.text ?? ''}`))
-                    throw new Error(EVAL_READ_ONLY);
+                        : readEvaluation(params.expression));
+                if (!write && sideEffect(evaluated)) {
+                    // EVAL-READ-HELPERS: one second try with the read rewritten to use the helpers, again only through
+                    // readEvaluation (throwOnSideEffect). If it fails in any way, the first refusal stands.
+                    const rewritten = rewriteRead(params.expression);
+                    const again = rewritten === undefined ? undefined : await send('Runtime.evaluate', readEvaluation(rewritten) /* EVAL_REWRITE_TEST_POINT */);
+                    if (!again || again.exceptionDetails || again.result?.subtype === 'error')
+                        throw new Error(EVAL_READ_ONLY);
+                    evaluated = again;
+                }
                 if (evaluated.exceptionDetails)
                     throw new Error('Page evaluation failed');
                 if (evaluated.result?.subtype === 'error')
