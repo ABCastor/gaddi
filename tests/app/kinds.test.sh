@@ -29,13 +29,12 @@ start_fake() {
 compile() {
   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcrun swiftc -whole-module-optimization -swift-version 5 \
     -module-cache-path "$REPO/app/build/module-cache" \
-    -framework AppKit -framework CryptoKit -framework LocalAuthentication -framework Security -framework UserNotifications \
-    "$1/SocketClient.swift" "$1/Protocol.swift" "$1/SigningKey.swift" "$1/ApprovalCard.swift" "$1/AppController.swift" \
-    "$REPO/tests/app/kinds.swift" -o "$2"
+    -framework AppKit -framework CryptoKit -framework LocalAuthentication -framework Security -framework UserNotifications -framework SwiftUI \
+    $(ls "$1"/*.swift | grep -v '/main\.swift$') "$REPO/tests/app/shots.swift" "$REPO/tests/app/kinds.swift" -o "$2"
 }
 compile "$REPO/app/Sources" "$STATE/kinds"
 start_fake
-"$STATE/kinds" "$STATE/shots" "$REPO/app/Fonts" "$STATE/vectors.json"
+"$STATE/kinds" "$STATE/shots" "$STATE/vectors.json"
 cleanup
 cd "$REPO"
 node --input-type=module - "$STATE/vectors.json" "$GADDI_FAKE_RECORD" <<'NODE'
@@ -112,7 +111,7 @@ NODE
   compile "$STATE/mutant-$name" "$STATE/mutant-$name/kinds"
   start_fake
   code=0
-  "$STATE/mutant-$name/kinds" "$STATE/mutant-$name" "$REPO/app/Fonts" "$STATE/mutant-$name/vectors.json" > "$STATE/mutant-$name.log" 2>&1 || code=$?
+  "$STATE/mutant-$name/kinds" "$STATE/mutant-$name" "$STATE/mutant-$name/vectors.json" > "$STATE/mutant-$name.log" 2>&1 || code=$?
   cleanup
   if [[ "$code" -eq 0 ]] || ! grep -Fq "FAIL $expect" "$STATE/mutant-$name.log"; then
     tail -n 5 "$STATE/mutant-$name.log"

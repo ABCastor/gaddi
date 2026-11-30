@@ -17,7 +17,7 @@ done
 [[ -S "$GADDI_SOCKET" ]]
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcrun swiftc -whole-module-optimization -swift-version 5 \
   -module-cache-path "$REPO/app/build/module-cache" -framework AppKit -framework CryptoKit \
-  "$REPO/app/Sources/SocketClient.swift" "$REPO/app/Sources/Protocol.swift" "$REPO/app/Sources/ApprovalCard.swift" \
+  "$REPO/app/Sources/SocketClient.swift" "$REPO/app/Sources/Protocol.swift" "$REPO/app/Sources/Words.swift" \
   "$REPO/tests/app/visibility-snapshot.swift" -o "$STATE/visibility"
 "$STATE/visibility"
 node --input-type=module - "$GADDI_FAKE_RECORD" <<'NODE'

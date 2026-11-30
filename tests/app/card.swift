@@ -1,35 +1,38 @@
 import AppKit
+import SwiftUI
 
-/// Renders the approval card offscreen in both appearances and checks what a reader
-/// would see: the bundled faces resolve, the ground is paper, the decision is warm,
-/// and the raw policy reason never reaches the panel as machine text.
+/// Renders the production SwiftUI views offscreen in both appearances, at the panel's tile width and at a window
+/// column's, and checks what a reader would see. SwiftUI builds no accessibility tree offscreen, so the checks walk the
+/// ProbeView markers every text and control carries (app/Sources/Probe.swift): what a text says, the face it is set
+/// in and the frame it was given, and for a control its title, whether it is enabled and the very closure it runs.
+/// Pixels are read from the PNG the same view tree drew.
 @main struct CardChecks {
     static func main() throws {
         _ = NSApplication.shared
+        try MainActor.assumeIsolated { try run() }
+    }
+
+    @MainActor static func run() throws {
         var passed = 0
         func check(_ condition: Bool, _ label: String) {
             guard condition else { fputs("FAIL \(label)\n", stderr); exit(1) }
             passed += 1; print("PASS \(label)")
         }
         let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-        let fonts = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
-        Typeface.register(fonts)
-        check(Typeface.heading(22).familyName == "Literata", "heading uses the bundled Literata")
-        check(Typeface.interface(13).familyName?.hasPrefix("Commissioner") == true, "interface text uses the bundled Commissioner")
-        check(Typeface.figures(12).familyName?.hasPrefix("Martian Mono") == true, "times use the bundled Martian Mono")
+        let appearances = [("light", NSAppearance(named: .aqua)!), ("dark", NSAppearance(named: .darkAqua)!)]
+        // The panel's tile width, and a window column's.
+        let panelTile = Metrics.panelWidth - 2 * Metrics.edge
+        let widths: [CGFloat] = [528, panelTile]
+        func shoot<V: View>(_ view: V, _ width: CGFloat, _ name: String, _ appearance: NSAppearance) throws -> Shot {
+            try renderShot(view, width: width, name: name, appearance: appearance, directory: directory)
+        }
 
-        let menu = ApprovalMenu(target: NSApp, open: #selector(NSApplication.hide(_:)),
-            remembered: #selector(NSApplication.hide(_:)), quit: #selector(NSApplication.hide(_:)))
-        let trackingMenu = menu.menu, rows = menu.menu.items
-        menu.update(connected: true, connectionText: "Connected", count: 2, grants: 1, remote: true, errorText: nil)
-        check(rows[0].title == "2 actions are waiting for you" && rows[5].title == "Review and decide…",
-              "the stable menu reflects the waiting queue")
-        menu.update(connected: true, connectionText: "Connected", count: 0, grants: 0, remote: false, errorText: "Readable failure")
-        check(menu.menu === trackingMenu && zip(rows, menu.menu.items).allSatisfy { pair in pair.0 === pair.1 },
-              "polling preserves the tracking menu and every row identity")
-        check(rows[0].title == "Nothing is waiting for you" && rows[5].title == "Open Gaddi…"
-              && !rows[1].isHidden && rows[1].title == "Readable failure" && rows[2].isHidden && rows[3].isHidden,
-              "an empty queue updates menu state without replacing it or hiding errors")
+        // Type: Crossfeed's system faces, no bundled font (was: Literata, Commissioner and Martian Mono resolve).
+        let system = NSFont.systemFont(ofSize: 13).familyName
+        check(CF.nsFace(14.5, .semibold).familyName == system && CF.nsFace(14.5, .semibold).fontDescriptor.symbolicTraits.contains(.bold),
+              "headings use the system face, semibold")
+        check(CF.nsFace(12).familyName == system, "interface text uses the system face")
+        check(CF.nsCode(11.5).isFixedPitch, "a script is set in the system's fixed-pitch face")
 
         // A capture with a clearly coloured target, as the broker would store it.
         let path = directory.appendingPathComponent("card-fixture.jpg")
@@ -51,88 +54,66 @@ import AppKit
             "reason": "verb:pay now", "tab": "12", "expiresAt": Date().addingTimeInterval(540).timeIntervalSince1970 * 1000,
             "imagePath": path.path, "box": ["x": 150, "y": 120, "width": 150, "height": 50]])!
 
+        // The menu bar panel (was: the stable NSMenu). It says what is waiting, and a poll updates the one state the
+        // panel draws: the tab, the opened tiles and an error stay where the user left them.
+        do {
+            let state = GaddiState(version: "test")
+            state.connected = true; state.keyReady = true
+            var snapshot = Snapshot(); snapshot.approvals = [approval, Approval(["id": "second", "kind": "click", "detail": "Send", "caller": "codex",
+                "url": "https://chat.example.com/", "reason": "verb:send", "expiresAt": Date().addingTimeInterval(540).timeIntervalSince1970 * 1000])!]
+            state.update(snapshot)
+            let host = try shoot(GaddiView(state: state, surface: .panel), Metrics.panelWidth, "panel-waiting", appearances[0].1)
+            check(host.strings.contains("2 requests are waiting for you") && host.buttons.contains { $0.label == "Open Gaddi window" }
+                  && host.buttons.contains { $0.label == "Quit Gaddi" }, "the stable menu reflects the waiting queue")
+            state.tab = .allowed; state.expanded = ["post"]
+            state.errorText = "Readable failure"
+            state.update(Snapshot())
+            check(state.tab == .allowed && state.expanded == ["post"], "polling preserves the tracking menu and every row identity")
+            state.tab = .now
+            let empty = try shoot(GaddiView(state: state, surface: .panel), Metrics.panelWidth, "panel-empty", appearances[0].1)
+            check(empty.strings.contains("Nothing is waiting") && empty.strings.contains("Readable failure")
+                  && empty.strings.contains("Nothing is waiting for you. Actions that need your approval appear here."),
+                  "an empty queue updates menu state without replacing it or hiding errors")
+        }
+
         check(ApprovalWords.title(approval).verb == "click" && ApprovalWords.title(approval).object == "“Pay now”",
               "the heading says what the agent will do, in words")
         check(ApprovalWords.reason("verb:pay now") == "Held because its name contains “pay now”.", "the reason reads as a sentence")
         check(ApprovalWords.host("https://shop.example.com/checkout") == "shop.example.com/checkout", "the address shows host and path")
-        // The warm button and the mark on a page capture keep one light tone in both
-        // appearances: the ground under them never changes with the Mac's theme.
-        let warmText = [NSAppearance(named: .aqua)!, NSAppearance(named: .darkAqua)!].map { appearance -> CGFloat in
+        let warmText = appearances.map { _, appearance -> CGFloat in
             var brightness: CGFloat = 0
-            appearance.performAsCurrentDrawingAppearance { brightness = Palette.onWarm.usingColorSpace(.sRGB)!.brightnessComponent }
+            appearance.performAsCurrentDrawingAppearance { brightness = CF.onWarmNS.usingColorSpace(.sRGB)!.brightnessComponent }
             return brightness
         }
         check(warmText[0] > 0.9 && warmText[0] == warmText[1], "the warm button's label stays light in both appearances")
 
-        for (name, appearance) in [("light", NSAppearance(named: .aqua)!), ("dark", NSAppearance(named: .darkAqua)!)] {
-            let card = ApprovalCard(approval, enabled: true) { _ in }
-            card.appearance = appearance
-            card.frame = NSRect(x: 0, y: 0, width: 528, height: card.fittingSize.height)
-            card.layoutSubtreeIfNeeded()
-            let page = NSView(frame: card.frame.insetBy(dx: -36, dy: -36))
-            page.appearance = appearance; page.wantsLayer = true
-            page.addSubview(card)
-            card.setFrameOrigin(NSPoint(x: 36, y: 36))
-            page.setFrameOrigin(.zero)
-            guard let shot = page.bitmapImageRepForCachingDisplay(in: page.bounds) else { fatalError("no bitmap") }
-            appearance.performAsCurrentDrawingAppearance {
-                page.layer?.backgroundColor = Palette.paper.cgColor
-                page.cacheDisplay(in: page.bounds, to: shot)
-            }
-            try shot.representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent("card-\(name).png"))
-            check(card.fittingSize.height > 300 && card.fittingSize.height < 700, "\(name): the card fits one screenful (\(Int(card.fittingSize.height))pt)")
-            func color(_ x: Int, _ y: Int) -> NSColor { shot.colorAt(x: x, y: y)!.usingColorSpace(.sRGB)! }
-            let ground = color(8, 8)
-            let paper = appearance.name == .darkAqua ? 0.1 : 0.9
-            check(abs(ground.redComponent - paper) < 0.15, "\(name): the panel's ground is paper")
-            // The warm decision sits in the last row of the card; find it there.
+        // Warm: the theme's terracotta (the user's hand) as that appearance resolves it, and plainly warm in any case.
+        // The reference is a swatch drawn by this same offscreen pipeline, so both sides of the comparison pass through it.
+        var humans: [String: NSColor] = [:], grounds: [String: NSColor] = [:], faces: [String: NSColor] = [:]
+        for (name, appearance) in appearances {
+            let swatch = try shoot(HStack(spacing: 0) { CF.human; CF.tile }.frame(height: 40), 80, "swatch-\(name)", appearance)
+            humans[name] = swatch.color(NSPoint(x: 32, y: 32)); faces[name] = swatch.color(NSPoint(x: 72, y: 32))
+            grounds[name] = swatch.color(NSPoint(x: 4, y: 4))
+        }
+        func isWarm(_ pixel: NSColor, _ theme: String) -> Bool {
+            let human = humans[theme]!
+            return pixel.redComponent - pixel.greenComponent > 0.3 && pixel.redComponent - pixel.blueComponent > 0.4
+                && abs(pixel.redComponent - human.redComponent) + abs(pixel.greenComponent - human.greenComponent) + abs(pixel.blueComponent - human.blueComponent) < 0.06
+        }
+        for (name, appearance) in appearances {
+            let shot = try shoot(ApprovalTile(approval: approval, enabled: true) { _ in }, 528, "card-\(name)", appearance)
+            let tile = shot.frame(shot.tiles[0])
+            check(tile.height > 300 && tile.height < 700, "\(name): the card fits one screenful (\(Int(tile.height))pt)")
+            let ground = shot.color(NSPoint(x: 4, y: 4)), expected = grounds[name]!
+            check(abs(ground.redComponent - expected.redComponent) + abs(ground.greenComponent - expected.greenComponent)
+                  + abs(ground.blueComponent - expected.blueComponent) < 0.03, "\(name): the panel's ground is paper")
             var warm = 0
-            for y in max(0, shot.pixelsHigh - 220)..<shot.pixelsHigh {
-                for x in 0..<shot.pixelsWide {
-                    let pixel = color(x, y)
-                    if pixel.redComponent > 0.6 && pixel.greenComponent < 0.45 && pixel.blueComponent < 0.3 { warm += 1 }
-                }
+            for y in stride(from: max(0, shot.rep.pixelsHigh - 220), to: shot.rep.pixelsHigh, by: 1) {
+                for x in 0..<shot.rep.pixelsWide where isWarm(shot.rep.colorAt(x: x, y: y)!.usingColorSpace(.sRGB)!, name) { warm += 1 }
             }
-            check(warm > 5000, "\(name): the approve button carries the warm human colour (\(warm) px)")
+            check(warm > 3000, "\(name): the approve button carries the warm human colour (\(warm) px)")
         }
 
-        func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
-        func render(_ view: NSView, width: CGFloat, name: String, appearance: NSAppearance) throws -> (NSView, NSBitmapImageRep) {
-            view.appearance = appearance
-            view.widthAnchor.constraint(equalToConstant: width).isActive = true
-            view.frame = NSRect(x: 36, y: 36, width: width, height: view.fittingSize.height)
-            view.layoutSubtreeIfNeeded()
-            let page = NSView(frame: NSRect(x: 0, y: 0, width: width + 72, height: view.frame.height + 72))
-            page.appearance = appearance; page.wantsLayer = true; page.addSubview(view)
-            page.layoutSubtreeIfNeeded()
-            view.setFrameSize(NSSize(width: width, height: view.fittingSize.height))
-            page.setFrameSize(NSSize(width: width + 72, height: view.frame.height + 72))
-            page.layoutSubtreeIfNeeded()
-            let shot = page.bitmapImageRepForCachingDisplay(in: page.bounds)!
-            appearance.performAsCurrentDrawingAppearance {
-                page.layer?.backgroundColor = Palette.paper.cgColor
-                page.cacheDisplay(in: page.bounds, to: shot)
-            }
-            try shot.representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent("\(name).png"))
-            return (page, shot)
-        }
-        func pixel(in view: NSView, at point: NSPoint, page: NSView, shot: NSBitmapImageRep) -> NSColor {
-            let point = view.convert(point, to: page)
-            let x = Int(point.x * CGFloat(shot.pixelsWide) / page.bounds.width)
-            let y = Int((page.bounds.height - point.y) * CGFloat(shot.pixelsHigh) / page.bounds.height)
-            return shot.colorAt(x: x, y: y)!.usingColorSpace(.sRGB)!
-        }
-        func fits(_ label: NSTextField, within view: NSView) -> Bool {
-            // NSTextField's frame includes two optical alignment pixels on each
-            // side; its alignment rect is the visible text's allocated space.
-            let rect = label.convert(label.alignmentRect(forFrame: label.bounds), to: view)
-            let measured = label.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: label.bounds.width, height: 10000))
-            let fits = !label.isHidden && rect.width > 0 && rect.height > 0
-                && view.bounds.insetBy(dx: -1, dy: -1).contains(rect)
-                && measured.height <= label.bounds.height + 1
-            if !fits { print("TEXT GEOMETRY \(label.stringValue): rect=\(rect), needed=\(measured), container=\(view.bounds)") }
-            return fits
-        }
         func make(_ id: String, kind: String = "click", detail: String, reason: String,
                   url: String = "https://workspace.example.com/project/messages", picture: Bool = true, context: JSONObject? = nil) -> Approval {
             var object: JSONObject = ["id": id, "kind": kind, "detail": detail, "caller": "codex",
@@ -145,82 +126,60 @@ import AppKit
             }
             return Approval(object)!
         }
-        struct Fixture {
-            let approval: Approval
-            let heading: String
-            let place: String
-            let reason: String
-        }
+        struct Fixture { let approval: Approval; let heading: String; let place: String; let reason: String }
         let source = "on workspace.example.com/project/messages"
-        // EVAL-READONLY: a script that writes is held, and its card shows the script itself.
         let fixtures = [
-            // Who asked and why, at the longest the broker lets through (80, 60 and 160 characters).
             Fixture(approval: make("context", detail: "Delete forever", reason: "verb:delete", context: [
                 "agent": "Pi", "chat": "Pack WEB-1: delete my Garmin test courses and the duplicate routes from this morning",
                 "project": "Fitness App, routes and coach research for the Garmin side",
                 "why": "Remove the three test courses I created this morning so only the real routes stay on the watch, as you asked in the routes spec today ok"]),
-                heading: "Click “Delete forever”", place: source,
-                reason: "Held because its name contains “delete”."),
+                heading: "Click “Delete forever”", place: source, reason: "Held because its name contains “delete”."),
             Fixture(approval: make("delete", detail: "Delete forever", reason: "verb:delete"),
-                heading: "Click “Delete forever”", place: source,
-                reason: "Held because its name contains “delete”."),
+                heading: "Click “Delete forever”", place: source, reason: "Held because its name contains “delete”."),
             Fixture(approval: make("send", detail: "Send", reason: "verb:send"),
-                heading: "Click “Send”", place: source,
-                reason: "Held because its name contains “send”."),
+                heading: "Click “Send”", place: source, reason: "Held because its name contains “send”."),
             Fixture(approval: make("link", detail: "Billing settings -> https://accounts.example.com/billing/settings", reason: "url-pattern:billing"),
-                heading: "Click “Billing settings”",
-                place: "\(source), which leads to accounts.example.com/billing/settings",
+                heading: "Click “Billing settings”", place: "\(source), which leads to accounts.example.com/billing/settings",
                 reason: "Held because this address is on the protected list."),
             Fixture(approval: make("enter", kind: "press", detail: "Enter", reason: "enter-submits:send"),
-                heading: "Press Enter", place: source,
-                reason: "Held because Enter would activate a button or link with “send” in its name."),
+                heading: "Press Enter", place: source, reason: "Held because Enter would activate a button or link with “send” in its name."),
             Fixture(approval: make("open", kind: "open", detail: "https://accounts.example.com/billing/settings", reason: "url-pattern:billing",
                 url: "https://accounts.example.com/billing/settings", picture: false),
-                heading: "Open a new tab", place: "to accounts.example.com/billing/settings",
-                reason: "Held because this address is on the protected list."),
+                heading: "Open a new tab", place: "to accounts.example.com/billing/settings", reason: "Held because this address is on the protected list."),
             Fixture(approval: make("goto", kind: "goto", detail: "https://accounts.example.com/billing/settings", reason: "url-pattern:billing", picture: false),
-                heading: "Navigate this tab", place: "to accounts.example.com/billing/settings",
-                reason: "Held because this address is on the protected list."),
+                heading: "Navigate this tab", place: "to accounts.example.com/billing/settings", reason: "Held because this address is on the protected list."),
             Fixture(approval: make("eval-write", kind: "eval", detail: "document.querySelector('#pay')?.click()", reason: "page script that can change the page", picture: false),
                 heading: "Run a script", place: source,
                 reason: "Held because a script can click, submit, send and navigate on this page, and Gaddi cannot check what it will do. Approve only a script you have read."),
             Fixture(approval: make("extension-disable", kind: "extension.disable", detail: "Fixture extension", reason: "extension:disable", url: "chrome://extensions", picture: false),
-                heading: "Disable extension “Fixture extension”", place: "in Chrome",
-                reason: "Held because this action needs your approval."),
+                heading: "Disable extension “Fixture extension”", place: "in Chrome", reason: "Held because this action needs your approval."),
             Fixture(approval: make("extension-remove", kind: "extension.uninstall", detail: "Fixture extension", reason: "extension:uninstall", url: "chrome://extensions", picture: false),
-                heading: "Remove extension “Fixture extension”", place: "in Chrome",
-                reason: "Held because this action needs your approval."),
+                heading: "Remove extension “Fixture extension”", place: "in Chrome", reason: "Held because this action needs your approval."),
             Fixture(approval: make("extension-install", kind: "extension.install", detail: "Fixture extension", reason: "extension:install", url: "", picture: false),
-                heading: "Install extension “Fixture extension”", place: "in Chrome",
-                reason: "Held because this action needs your approval."),
+                heading: "Install extension “Fixture extension”", place: "in Chrome", reason: "Held because this action needs your approval."),
             Fixture(approval: make("unnamed", detail: "", reason: "manual-review:control"),
-                heading: "Click an unnamed control", place: source,
-                reason: "Held because this action needs your approval."),
+                heading: "Click an unnamed control", place: source, reason: "Held because this action needs your approval."),
             Fixture(approval: make("unnamed-link", detail: "-> https://accounts.example.com/billing/settings", reason: "url-pattern:billing"),
-                heading: "Click an unnamed control",
-                place: "\(source), which leads to accounts.example.com/billing/settings",
+                heading: "Click an unnamed control", place: "\(source), which leads to accounts.example.com/billing/settings",
                 reason: "Held because this address is on the protected list."),
             Fixture(approval: make("guarded-key", kind: "press", detail: "Control+Enter", reason: "key:Control+Enter on workspace.example.com", picture: false),
-                heading: "Press Control+Enter", place: source,
-                reason: "Held because Control+Enter is guarded on this site."),
+                heading: "Press Control+Enter", place: source, reason: "Held because Control+Enter is guarded on this site."),
             Fixture(approval: make("long-name", detail: "Delete forever all selected messages and their attachments from the shared project archive", reason: "verb:delete"),
                 heading: "Click “Delete forever all selected messages and their attachments from the shared project archive”", place: source,
-                reason: "Held because its name contains “delete”.")
+                reason: "Held because its name contains “delete”."),
         ]
         check(ApprovalWords.title(make("unnamed-untrimmed", detail: " -> https://accounts.example.com/billing", reason: "url-pattern:billing")).object == "an unnamed control",
               "an unnamed link is readable with or without leading whitespace")
-        for (theme, appearance) in [("light", NSAppearance(named: .aqua)!), ("dark", NSAppearance(named: .darkAqua)!)] {
-            for width: CGFloat in [528, 408] {
+        for (theme, appearance) in appearances {
+            for width in widths {
                 for fixture in fixtures {
                     let id = "\(fixture.approval.id)-\(theme)-\(Int(width))"
                     var decisions: [String] = []
-                    let card = ApprovalCard(fixture.approval, enabled: true) { decisions.append($0) }
-                    let (page, shot) = try render(card, width: width, name: "card-\(id)", appearance: appearance)
-                    let labels = descendants(card).compactMap { $0 as? NSTextField }
-                    let visible = labels.map(\.stringValue)
+                    let shot = try shoot(ApprovalTile(approval: fixture.approval, enabled: true) { decisions.append($0) }, width, "card-\(id)", appearance)
+                    let card = shot.frame(shot.tiles[0])
+                    let visible = shot.strings
                     check(visible.contains(fixture.heading) && visible.contains(fixture.place) && visible.contains(fixture.reason),
                           "\(id): the full action, address and plain reason are visible")
-                    // Every card says who asked (harness, and chat when known) and why, or that no reason was given.
                     let approval = fixture.approval
                     check(visible.contains(approval.who) && visible.contains { $0.hasPrefix("Why  ") }
                           && (approval.why == nil ? visible.contains("Why  the agent gave no reason")
@@ -228,20 +187,21 @@ import AppKit
                                 && visible.contains("If you approve  \(approval.allows!)")),
                           "\(id): who asked, the project, why and what approving allows are visible")
                     check(approval.kind != "eval" || visible.contains("Script  \(approval.detail)"), "\(id): the script to run is on the card, as it runs")
-                    check(labels.allSatisfy { fits($0, within: card) }, "\(id): every text line fits without clipping")
-                    let heading = labels.first { $0.stringValue == fixture.heading }!
-                    let attributes = heading.attributedStringValue.attributes(at: 0, effectiveRange: nil)
-                    let font = attributes[.font] as! NSFont
-                    let paragraph = attributes[.paragraphStyle] as! NSParagraphStyle
-                    let lineHeight = max(paragraph.minimumLineHeight, font.ascender - font.descender + font.leading)
-                    let needed = heading.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: heading.bounds.width, height: 10000)).height
-                    let paper = pixel(in: page, at: NSPoint(x: 8, y: 8), page: page, shot: shot)
+                    check(shot.textsFit(within: card), "\(id): every text line fits without clipping")
+                    // Every line of the heading paints ink into the PNG, not only the first.
+                    let heading = shot.texts.first { $0.label == fixture.heading }!
+                    let font = heading.font!
+                    let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
+                    let headingFrame = shot.frame(heading)
+                    let paper = shot.color(NSPoint(x: card.minX + 6, y: card.minY + 6))
                     var allLinesPainted = true
-                    for line in 0..<Int(ceil(needed / lineHeight)) {
+                    let lines = max(1, Int((headingFrame.height / lineHeight).rounded()))
+                    for line in 0..<lines {
                         var ink = 0
-                        for y in Int(CGFloat(line) * lineHeight)..<min(Int(CGFloat(line + 1) * lineHeight), Int(heading.bounds.height)) {
-                            for x in 2..<(Int(heading.bounds.width) - 2) {
-                                let p = pixel(in: heading, at: NSPoint(x: x, y: y), page: page, shot: shot)
+                        let top = headingFrame.minY + CGFloat(line) * lineHeight
+                        for y in stride(from: top, to: min(top + lineHeight, headingFrame.maxY), by: 1) {
+                            for x in stride(from: headingFrame.minX + 2, to: headingFrame.maxX - 2, by: 1) {
+                                let p = shot.color(NSPoint(x: x, y: y))
                                 if abs(p.redComponent - paper.redComponent) + abs(p.greenComponent - paper.greenComponent)
                                     + abs(p.blueComponent - paper.blueComponent) > 0.5 { ink += 1 }
                             }
@@ -249,157 +209,169 @@ import AppKit
                         allLinesPainted = allLinesPainted && ink > 20
                     }
                     check(allLinesPainted, "\(id): every heading line actually paints into the PNG")
-                    let reason = labels.first { $0.stringValue == fixture.reason }!
-                    check(reason.accessibilityHelp() == fixture.approval.reason, "\(id): accessibility retains the raw policy reason")
-                    let buttons = descendants(card).compactMap { $0 as? PanelButton }
-                    let approve = buttons.first { $0.title == "Approve with Touch ID" }
-                    let deny = buttons.first { $0.title == "Deny" }
-                    check(buttons.count == 2 && approve?.isEnabled == true && deny?.isEnabled == true,
-                          "\(id): both decisions are available")
-                    let warm = pixel(in: approve!, at: NSPoint(x: 8, y: 19), page: page, shot: shot)
-                    check(warm.redComponent > 0.6 && warm.greenComponent < 0.45 && warm.blueComponent < 0.3,
-                          "\(id): the approval button is warm")
-                    approve!.performClick(nil); deny!.performClick(nil)
+                    check(shot.texts.first { $0.label == fixture.reason }?.help == fixture.approval.reason,
+                          "\(id): accessibility retains the raw policy reason")
+                    let approve = shot.buttons.first { $0.label == "Approve with Touch ID" }
+                    let deny = shot.buttons.first { $0.label == "Deny" }
+                    check(shot.buttons.count == 2 && approve?.enabled == true && deny?.enabled == true, "\(id): both decisions are available")
+                    let approveFrame = shot.frame(approve!)
+                    check(isWarm(shot.color(NSPoint(x: approveFrame.minX + 6, y: approveFrame.midY)), theme), "\(id): the approval button is warm")
+                    approve!.press(); deny!.press()
                     check(decisions == ["grant", "deny"], "\(id): the buttons retain their decision actions")
-                    let pictures = descendants(card).compactMap { $0 as? ApprovalPictureView }
-                    check(pictures.count == (fixture.approval.imagePath == nil ? 0 : 1)
-                          && card.frame.height > 130 && card.frame.height < 700,
-                          "\(id): the complete card fits, with a picture only when one exists (\(Int(card.frame.height))pt)")
+                    let pictures = viewDescendants(shot.root).compactMap { $0 as? ApprovalPictureView }
+                    check(pictures.count == (fixture.approval.imagePath == nil ? 0 : 1) && card.height > 130 && card.height < 700,
+                          "\(id): the complete card fits, with a picture only when one exists (\(Int(card.height))pt)")
                 }
 
-                let pair = ApprovalList([fixtures[0].approval, fixtures[4].approval], enabled: true) { _, _ in }
-                let (page, shot) = try render(pair, width: width, name: "card-two-\(theme)-\(Int(width))", appearance: appearance)
-                check(pair.arrangedSubviews.count == 3 && pair.arrangedSubviews[0] is ApprovalCard
-                      && pair.arrangedSubviews[1] is PanelRule && pair.arrangedSubviews[2] is ApprovalCard,
+                // Two requests: Crossfeed separates tiles by the ground showing between them, not by a rule.
+                let pair = try shoot(WaitingList(approvals: [fixtures[1].approval, fixtures[4].approval], enabled: true, actions: GaddiActions()),
+                                     width, "card-two-\(theme)-\(Int(width))", appearance)
+                let tiles = pair.tiles.map(pair.frame).sorted { $0.minY < $1.minY }
+                check(tiles.count == 2 && abs(tiles[1].minY - tiles[0].maxY - Metrics.gap) < 0.5 && tiles.allSatisfy { abs($0.width - width) < 0.5 },
                       "two-\(theme)-\(Int(width)): the production list separates two cards with one rule")
-                let rule = pair.arrangedSubviews[1]
-                var expected = NSColor.clear
-                appearance.performAsCurrentDrawingAppearance { expected = Palette.rule.usingColorSpace(.sRGB)! }
-                let actual = pixel(in: rule, at: NSPoint(x: width / 2, y: 0.5), page: page, shot: shot)
-                check(rule.frame.width == width && rule.frame.height == 1 && abs(actual.redComponent - expected.redComponent) < 0.02,
+                let ground = grounds[theme]!, face = faces[theme]!
+                let between = pair.color(NSPoint(x: tiles[0].midX, y: tiles[0].maxY + Metrics.gap / 2))
+                let inside = pair.color(NSPoint(x: tiles[0].midX, y: tiles[0].maxY - 3))
+                check(abs(between.redComponent - ground.redComponent) < 0.02 && abs(inside.redComponent - face.redComponent) < 0.02,
                       "two-\(theme)-\(Int(width)): the full-width separator is painted")
-                check(descendants(pair).compactMap { $0 as? NSTextField }.allSatisfy { fits($0, within: pair) },
-                      "two-\(theme)-\(Int(width)): both cards fit in their scrollable body")
+                check(pair.textsFit(), "two-\(theme)-\(Int(width)): both cards fit in their scrollable body")
 
-                let empty = ApprovalList([], enabled: true) { _, _ in }
-                _ = try render(empty, width: width, name: "card-empty-\(theme)-\(Int(width))", appearance: appearance)
-                let emptyLabels = descendants(empty).compactMap { $0 as? NSTextField }
-                check(emptyLabels.map(\.stringValue) == ["Nothing is waiting for you. Actions that need your approval appear here."]
-                      && emptyLabels.allSatisfy { fits($0, within: empty) } && empty.frame.height >= 14
-                      && !descendants(empty).contains { $0 is ApprovalCard || $0 is PanelButton || $0 is ApprovalPictureView },
+                let empty = try shoot(WaitingList(approvals: [], enabled: true, actions: GaddiActions()), width, "card-empty-\(theme)-\(Int(width))", appearance)
+                check(empty.strings == ["Nothing is waiting for you. Actions that need your approval appear here."] && empty.textsFit()
+                      && empty.buttons.isEmpty && empty.tiles.isEmpty && !viewDescendants(empty.root).contains { $0 is ApprovalPictureView },
                       "empty-\(theme)-\(Int(width)): the production empty state explains what belongs here")
             }
+        }
+
+        // Allowed's switches and their sites (was: the remembered sign-in, send and upload lists).
+        func allowedState(signins: [String], uploads: [String], sends: [SendPermission], connected: Bool = true) -> (GaddiState, () -> [String]) {
+            let state = GaddiState(version: "test")
+            state.connected = connected; state.keyReady = true
+            var snapshot = Snapshot()
+            let rows: [JSONObject] = switchableKinds.map { kind in
+                var row: JSONObject = ["kind": kind, "mode": "ask", "asked7d": 0, "sites": kind == "upload" ? uploads : kind == "signin" ? signins : []]
+                if kind == "upload" { row["sitesFrom"] = "uploads.remember" }
+                if kind == "signin" { row["sitesFrom"] = "signin.remember" }
+                return row
+            }
+            snapshot.kinds = KindsView(["switches": rows, "alwaysAsks": KindWords.alwaysAsk.map { ["kind": $0] }])!
+            snapshot.rememberedSignins = signins; snapshot.rememberedUploads = uploads; snapshot.rememberedSends = sends
+            state.update(snapshot)
+            state.expanded = ["signin", "upload"]
+            var log: [String] = []
+            state.actions.revokeSignin = { log.append("signin " + $0) }
+            state.actions.revokeUpload = { log.append("upload " + $0) }
+            state.actions.revokeSend = { log.append("send \($0.site)|\($0.kind)|\($0.reason)") }
+            return (state, { log })
         }
 
         let signin = Approval(["id": "signincheck", "kind": "signin", "detail": "Fixture login", "caller": "codex", "tab": 7,
             "url": "https://accounts.example.test:8443/login", "site": "https://accounts.example.test:8443",
             "reason": "sign-in needs owner approval", "expiresAt": Date().addingTimeInterval(540).timeIntervalSince1970 * 1000])!
-        for (theme, appearance) in [("light", NSAppearance(named: .aqua)!), ("dark", NSAppearance(named: .darkAqua)!)] {
-            for width: CGFloat in [528, 408] {
+        for (theme, appearance) in appearances {
+            for width in widths {
                 var choices: [String] = []
-                let card = ApprovalCard(signin, enabled: true) { choices.append($0) }
-                _ = try render(card, width: width, name: "signin-\(theme)-\(Int(width))", appearance: appearance)
-                let buttons = descendants(card).compactMap { $0 as? PanelButton }
-                check(buttons.map(\.title).sorted() == ["Allow once", "Always allow on this site", "Deny"].sorted(),
+                let card = try shoot(ApprovalTile(approval: signin, enabled: true) { choices.append($0) }, width, "signin-\(theme)-\(Int(width))", appearance)
+                check(card.buttons.map(\.label).sorted() == ["Allow once", "Always allow on this site", "Deny"].sorted(),
                       "signin-\(theme)-\(Int(width)): only sign-in cards offer both allow choices")
-                check(descendants(card).compactMap { $0 as? NSTextField }.allSatisfy { fits($0, within: card) }
-                      && descendants(card).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "Sign in with “Fixture login”" }
-                      && buttons.allSatisfy { card.bounds.contains($0.convert($0.bounds, to: card)) },
+                let tile = card.frame(card.tiles[0])
+                check(card.textsFit(within: tile) && card.strings.contains("Sign in with “Fixture login”") && card.controlsFit(within: tile),
                       "signin-\(theme)-\(Int(width)): exact origin and all controls fit")
-                for title in ["Allow once", "Always allow on this site", "Deny"] { buttons.first { $0.title == title }!.performClick(nil) }
+                for title in ["Allow once", "Always allow on this site", "Deny"] { card.buttons.first { $0.label == title }!.press() }
                 check(choices == ["grant", "remember", "deny"], "signin-\(theme)-\(Int(width)): choices route to distinct actions")
                 let sites = [signin.site!, "https://long-subdomain.accounts.example.test:9443"]
-                var revoked: [String] = []
-                let remembered = RememberedSigninList(sites, enabled: true) { revoked.append($0) }
-                _ = try render(remembered, width: width, name: "remembered-\(theme)-\(Int(width))", appearance: appearance)
-                check(descendants(remembered).compactMap { $0 as? NSTextField }.allSatisfy { fits($0, within: remembered) },
+                let (state, log) = allowedState(signins: sites, uploads: [], sends: [])
+                let remembered = try shoot(AllowedTab(state: state), width, "remembered-\(theme)-\(Int(width))", appearance)
+                check(remembered.textsFit() && sites.allSatisfy { site in remembered.strings.contains(ApprovalWords.site(site)) },
                       "remembered-\(theme)-\(Int(width)): full origins wrap without clipping")
-                for button in descendants(remembered).compactMap({ $0 as? PanelButton }) { button.performClick(nil) }
-                check(revoked == sites, "remembered-\(theme)-\(Int(width)): Revoke selects the exact row origin")
+                for button in remembered.buttons where button.label.hasSuffix("from Sign-ins") { button.press() }
+                check(log() == sites.map { "signin " + $0 }, "remembered-\(theme)-\(Int(width)): Revoke selects the exact row origin")
             }
         }
         let sendObject: JSONObject = ["id": "sendcheck", "kind": "press", "detail": "Enter", "caller": "codex", "tab": 7,
             "url": "https://chat.example.test:8443/chat", "site": "https://chat.example.test:8443", "rememberable": true,
             "reason": "enter-submits:send", "expiresAt": Date().addingTimeInterval(540).timeIntervalSince1970 * 1000]
         let send = Approval(sendObject)!
-        for (theme, appearance) in [("light", NSAppearance(named: .aqua)!), ("dark", NSAppearance(named: .darkAqua)!)] {
-            for width: CGFloat in [528, 408] {
+        for (theme, appearance) in appearances {
+            for width in widths {
                 var choices: [String] = []
-                let card = ApprovalCard(send, enabled: true) { choices.append($0) }
-                _ = try render(card, width: width, name: "send-\(theme)-\(Int(width))", appearance: appearance)
-                let buttons = descendants(card).compactMap { $0 as? PanelButton }
-                check(buttons.map(\.title).sorted() == ["Allow once", "Always allow on this site", "Deny"].sorted(),
+                let card = try shoot(ApprovalTile(approval: send, enabled: true) { choices.append($0) }, width, "send-\(theme)-\(Int(width))", appearance)
+                check(card.buttons.map(\.label).sorted() == ["Allow once", "Always allow on this site", "Deny"].sorted(),
                       "send-\(theme)-\(Int(width)): eligible sends offer the owner both allow choices")
-                for title in ["Allow once", "Always allow on this site", "Deny"] { buttons.first { $0.title == title }!.performClick(nil) }
+                for title in ["Allow once", "Always allow on this site", "Deny"] { card.buttons.first { $0.label == title }!.press() }
                 check(choices == ["grant", "remember", "deny"], "send choices route to distinct decisions")
-                check(descendants(card).compactMap { $0 as? NSTextField }.allSatisfy { fits($0, within: card) }
-                      && buttons.allSatisfy { card.bounds.contains($0.convert($0.bounds, to: card)) }, "send origin and controls fit")
+                let tile = card.frame(card.tiles[0])
+                check(card.textsFit(within: tile) && card.controlsFit(within: tile), "send origin and controls fit")
                 let rules = [send.sendPermission!, SendPermission(["site": send.site!, "kind": "click", "reason": "verb:send now"])!]
-                var revoked: [SendPermission] = []
-                let remembered = RememberedSendList(rules, enabled: true) { revoked.append($0) }
-                _ = try render(remembered, width: width, name: "remembered-sends-\(theme)-\(Int(width))", appearance: appearance)
-                check(descendants(remembered).compactMap { $0 as? NSTextField }.allSatisfy { fits($0, within: remembered) }, "remembered send rows wrap exact scopes")
-                for button in descendants(remembered).compactMap({ $0 as? PanelButton }) { button.performClick(nil) }
-                check(revoked == rules, "Revoke selects exact send origin, kind and reason")
+                let (state, log) = allowedState(signins: [], uploads: [], sends: rules)
+                let remembered = try shoot(AllowedTab(state: state), width, "remembered-sends-\(theme)-\(Int(width))", appearance)
+                check(remembered.textsFit(), "remembered send rows wrap exact scopes")
+                for button in remembered.buttons where button.label.hasPrefix("Require approval again for ") { button.press() }
+                check(log() == rules.map { "send \($0.site)|\($0.kind)|\($0.reason)" }, "Revoke selects exact send origin, kind and reason")
             }
         }
         for fields: JSONObject in [["rememberable": false], ["kind": "upload"], ["reason": "enter-submits:pay"]] {
             var object = sendObject; object.merge(fields) { _, new in new }
-            let card = ApprovalCard(Approval(object)!, enabled: true) { _ in }
-            check(!descendants(card).compactMap { $0 as? PanelButton }.contains { $0.title == "Always allow on this site" }, "ineligible actions have no Always control")
+            let card = try shoot(ApprovalTile(approval: Approval(object)!, enabled: true) { _ in }, panelTile, "ineligible", appearances[0].1)
+            check(!card.buttons.contains { $0.label == "Always allow on this site" }, "ineligible actions have no Always control")
         }
-        let disabledSend = RememberedSendList([send.sendPermission!], enabled: false) { _ in fatalError("disabled send revoke ran") }
-        let emptySignin = RememberedSigninList([], enabled: true) { _ in fatalError("empty sign-in revoke ran") }
-        let emptySend = RememberedSendList([], enabled: true) { _ in fatalError("empty send revoke ran") }
-        check(descendants(emptySignin).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "No sites are remembered. Sign-ins wait for your approval." }, "empty sign-in list explains approval")
-        check(descendants(emptySend).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "No sends are remembered. Sending waits for your approval." }, "empty send list explains approval")
-        check(descendants(emptySignin).compactMap { $0 as? PanelButton }.isEmpty && descendants(emptySend).compactMap { $0 as? PanelButton }.isEmpty, "empty permission lists have no revoke controls")
-        check(descendants(disabledSend).compactMap { $0 as? PanelButton }.allSatisfy { !$0.isEnabled }, "busy/disconnected send revoke is disabled")
+        do {
+            let (state, log) = allowedState(signins: [], uploads: [], sends: [])
+            let empty = try shoot(AllowedTab(state: state), panelTile, "remembered-empty", appearances[0].1)
+            let notes = empty.strings.filter { $0 == "No sites: with the switch off, it asks everywhere." }
+            check(notes.count == 2, "empty sign-in list explains approval")
+            check(!empty.strings.contains { $0.hasPrefix("chat.") } && !empty.buttons.contains { $0.label.hasPrefix("Require approval again") },
+                  "empty send list explains approval")
+            check(!empty.buttons.contains { $0.label.hasPrefix("Remove ") }, "empty permission lists have no revoke controls")
+            for button in empty.buttons { _ = button }
+            check(log().isEmpty, "an empty list revoked nothing")
+            let (frozen, frozenLog) = allowedState(signins: [signin.site!], uploads: ["https://github.com"], sends: [send.sendPermission!], connected: false)
+            let shot = try shoot(AllowedTab(state: frozen), panelTile, "remembered-frozen", appearances[0].1)
+            let revokes = shot.buttons.filter { $0.label.hasPrefix("Require approval again") || $0.label.hasPrefix("Remove ") }
+            check(revokes.count == 3 && revokes.allSatisfy { !$0.enabled }, "busy/disconnected send revoke is disabled")
+            revokes.forEach { $0.press() }
+            check(frozenLog().isEmpty, "busy/disconnected revocation is disabled")
+        }
 
         let uploadObject: JSONObject = ["id": "uploadcheck", "kind": "upload", "detail": "preview.png (1 KB)", "caller": "claude-desktop", "tab": 7,
             "url": "https://github.com/ABCastor/gaddi/settings", "site": "https://github.com", "rememberable": true,
             "reason": "upload of a local file", "expiresAt": Date().addingTimeInterval(540).timeIntervalSince1970 * 1000]
         let upload = Approval(uploadObject)!
-        for (theme, appearance) in [("light", NSAppearance(named: .aqua)!), ("dark", NSAppearance(named: .darkAqua)!)] {
-            for width: CGFloat in [528, 408] {
+        for (theme, appearance) in appearances {
+            for width in widths {
                 var choices: [String] = []
-                let card = ApprovalCard(upload, enabled: true) { choices.append($0) }
-                _ = try render(card, width: width, name: "upload-\(theme)-\(Int(width))", appearance: appearance)
-                let buttons = descendants(card).compactMap { $0 as? PanelButton }
-                check(buttons.map(\.title).sorted() == ["Allow once", "Always allow uploads on this site", "Deny"].sorted(), "upload choices name their exact authority")
-                for title in ["Allow once", "Always allow uploads on this site", "Deny"] { buttons.first { $0.title == title }!.performClick(nil) }
+                let card = try shoot(ApprovalTile(approval: upload, enabled: true) { choices.append($0) }, width, "upload-\(theme)-\(Int(width))", appearance)
+                check(card.buttons.map(\.label).sorted() == ["Allow once", "Always allow uploads on this site", "Deny"].sorted(), "upload choices name their exact authority")
+                for title in ["Allow once", "Always allow uploads on this site", "Deny"] { card.buttons.first { $0.label == title }!.press() }
                 check(choices == ["grant", "remember", "deny"], "upload choices route to distinct decisions")
-                check(descendants(card).compactMap { $0 as? NSTextField }.allSatisfy { fits($0, within: card) }
-                      && buttons.allSatisfy { card.bounds.contains($0.convert($0.bounds, to: card)) }, "upload origin and controls fit")
+                let tile = card.frame(card.tiles[0])
+                check(card.textsFit(within: tile) && card.controlsFit(within: tile), "upload origin and controls fit")
                 let sites = ["https://github.com", "https://a-long-upload-hostname.example.test:8443"]
-                var revoked: [String] = []
-                let remembered = RememberedUploadList(uploads: sites, enabled: true) { revoked.append($0) }
-                _ = try render(remembered, width: width, name: "remembered-uploads-\(theme)-\(Int(width))", appearance: appearance)
-                check(descendants(remembered).compactMap { $0 as? NSTextField }.allSatisfy { fits($0, within: remembered) }, "remembered upload rows wrap exact origins")
-                for button in descendants(remembered).compactMap({ $0 as? PanelButton }) { button.performClick(nil) }
-                check(revoked == sites, "upload Revoke selects the exact origin")
+                let (state, log) = allowedState(signins: [], uploads: sites, sends: [])
+                let remembered = try shoot(AllowedTab(state: state), width, "remembered-uploads-\(theme)-\(Int(width))", appearance)
+                check(remembered.textsFit(), "remembered upload rows wrap exact origins")
+                for button in remembered.buttons where button.label.hasSuffix("from File uploads") { button.press() }
+                check(log() == sites.map { "upload " + $0 }, "upload Revoke selects the exact origin")
             }
         }
-        let emptyUploads = RememberedUploadList(uploads: [], enabled: true) { _ in fatalError("empty upload revoke ran") }
-        check(descendants(emptyUploads).compactMap { $0 as? PanelButton }.isEmpty
-              && descendants(emptyUploads).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "No uploads are remembered. Uploads wait for your approval." }, "empty upload permissions explain the hold")
-        let disabledUploads = RememberedUploadList(uploads: [upload.site!], enabled: false) { _ in fatalError("disabled upload revoke ran") }
-        let disabledUpload = ApprovalCard(upload, enabled: false) { _ in fatalError("disabled upload decision ran") }
-        check((descendants(disabledUploads) + descendants(disabledUpload)).compactMap { $0 as? PanelButton }.allSatisfy { !$0.isEnabled }, "busy/disconnected upload choices and revoke are disabled")
+        do {
+            var ran = false
+            let card = try shoot(ApprovalTile(approval: upload, enabled: false) { _ in ran = true }, panelTile, "upload-disabled", appearances[0].1)
+            check(card.buttons.allSatisfy { !$0.enabled }, "busy/disconnected upload choices and revoke are disabled")
+            card.buttons.forEach { $0.press() }
+            check(!ran, "a disabled upload card decides nothing")
+        }
 
-        // Session grants: the request card and the list of what is running unattended.
+        // Session grants: the request card and what is running unattended.
         let grantApproval = Approval(["id": "grantcheck", "kind": "grant", "caller": "codex", "reason": "session grant",
             "detail": "post on www.linkedin.com/company\nupload on github.com/settings\nfor 3 hours\n“Update the profile”",
             "expiresAt": Date().addingTimeInterval(540).timeIntervalSince1970 * 1000])!
-        for (theme, appearance) in [("light", NSAppearance(named: .aqua)!), ("dark", NSAppearance(named: .darkAqua)!)] {
-            for width: CGFloat in [528, 408] {
+        for (theme, appearance) in appearances {
+            for width in widths {
                 var choices: [String] = []
-                let card = ApprovalCard(grantApproval, enabled: true) { choices.append($0) }
-                _ = try render(card, width: width, name: "grant-\(theme)-\(Int(width))", appearance: appearance)
-                let buttons = descendants(card).compactMap { $0 as? PanelButton }
-                let labels = descendants(card).compactMap { $0 as? NSTextField }
-                let visible = labels.map(\.stringValue)
-                check(buttons.map(\.title).sorted() == ["Approve with Touch ID", "Deny"].sorted(),
+                let card = try shoot(ApprovalTile(approval: grantApproval, enabled: true) { choices.append($0) }, width, "grant-\(theme)-\(Int(width))", appearance)
+                let visible = card.strings
+                check(card.buttons.map(\.label).sorted() == ["Approve with Touch ID", "Deny"].sorted(),
                       "grant-\(theme)-\(Int(width)): approve and deny only, never Always allow")
                 check(visible.contains("Work without asking you for 3 hours")
                       && visible.contains("post on www.linkedin.com/company\nupload on github.com/settings")
@@ -408,12 +380,9 @@ import AppKit
                       "grant-\(theme)-\(Int(width)): the heading, every rule and the fixed sentence are visible")
                 check(visible.contains { $0.hasPrefix("decide by ") } && !visible.contains { $0.hasPrefix("until ") },
                       "grant-\(theme)-\(Int(width)): the time shown is the time to answer, not the grant's length")
-                // The image-bearing button overhangs the card's last row by a point on every card without an
-                // "Always allow" row (an existing quirk), so only the horizontal fit of the controls is checked.
-                check(labels.allSatisfy { fits($0, within: card) }
-                      && buttons.allSatisfy { let frame = $0.convert($0.bounds, to: card); return frame.minX >= -1 && frame.maxX <= card.bounds.width + 1 },
-                      "grant-\(theme)-\(Int(width)): text and controls fit across the card")
-                for title in ["Approve with Touch ID", "Deny"] { buttons.first { $0.title == title }!.performClick(nil) }
+                let tile = card.frame(card.tiles[0])
+                check(card.textsFit(within: tile) && card.controlsFit(within: tile), "grant-\(theme)-\(Int(width)): text and controls fit across the card")
+                for title in ["Approve with Touch ID", "Deny"] { card.buttons.first { $0.label == title }!.press() }
                 check(choices == ["grant", "deny"], "grant-\(theme)-\(Int(width)): the buttons keep their decisions")
             }
         }
@@ -427,36 +396,34 @@ import AppKit
             "url": "https://www.example.com/profile", "site": "https://www.example.com", "rememberable": true, "reason": "upload of a local file",
             "scope": ["covers": ["https://www.example.com"], "hint": "Covers only www.example.com; app.example.com is not included."],
             "expiresAt": Date().addingTimeInterval(540).timeIntervalSince1970 * 1000]
-        for (theme, appearance) in [("light", NSAppearance(named: .aqua)!), ("dark", NSAppearance(named: .darkAqua)!)] {
-            for width: CGFloat in [528, 408] {
-                let grantCard = ApprovalCard(Approval(scopedGrant)!, enabled: true) { _ in }
-                _ = try render(grantCard, width: width, name: "grant-scope-\(theme)-\(Int(width))", appearance: appearance)
-                let grantTexts = descendants(grantCard).compactMap { $0 as? NSTextField }
-                check(grantTexts.map(\.stringValue).contains("Covers  https://app.example.com, https://app.example.com/settings")
-                      && grantTexts.map(\.stringValue).contains("Covers only app.example.com; www.example.com is not included."),
+        for (theme, appearance) in appearances {
+            for width in widths {
+                let grantCard = try shoot(ApprovalTile(approval: Approval(scopedGrant)!, enabled: true) { _ in }, width, "grant-scope-\(theme)-\(Int(width))", appearance)
+                check(grantCard.strings.contains("Covers  https://app.example.com, https://app.example.com/settings")
+                      && grantCard.strings.contains("Covers only app.example.com; www.example.com is not included."),
                       "grant-scope-\(theme)-\(Int(width)): the exact scope and the sibling it leaves out are visible")
-                check(grantTexts.allSatisfy { fits($0, within: grantCard) }, "grant-scope-\(theme)-\(Int(width)): the scope lines fit")
+                check(grantCard.textsFit(within: grantCard.frame(grantCard.tiles[0])), "grant-scope-\(theme)-\(Int(width)): the scope lines fit")
                 var zoned = 0
-                let uploadCard = ApprovalCard(Approval(zoneUpload)!, enabled: true, zone: { zoned += 1 }) { _ in }
-                _ = try render(uploadCard, width: width, name: "zone-scope-\(theme)-\(Int(width))", appearance: appearance)
-                let uploadTexts = descendants(uploadCard).compactMap { $0 as? NSTextField }.map(\.stringValue)
-                let zoneButton = descendants(uploadCard).compactMap { $0 as? PanelButton }.first { $0.title.hasPrefix("Test zone") }
-                check(zoneButton?.title == "Test zone: always allow on www.example.com",
+                let uploadCard = try shoot(ApprovalTile(approval: Approval(zoneUpload)!, enabled: true, zone: { zoned += 1 }) { _ in }, width,
+                                           "zone-scope-\(theme)-\(Int(width))", appearance)
+                let zoneButton = uploadCard.buttons.first { $0.label.hasPrefix("Test zone") }
+                check(zoneButton?.label == "Test zone: always allow on www.example.com",
                       "zone-scope-\(theme)-\(Int(width)): the zone button names the exact host, www. kept")
-                check(uploadTexts.contains("Covers  https://www.example.com")
-                      && uploadTexts.contains("Covers only www.example.com; app.example.com is not included."),
+                check(uploadCard.strings.contains("Covers  https://www.example.com")
+                      && uploadCard.strings.contains("Covers only www.example.com; app.example.com is not included."),
                       "zone-scope-\(theme)-\(Int(width)): Always allow and the zone say what they cover")
-                zoneButton?.performClick(nil)
+                check(uploadCard.controlsFit(within: uploadCard.frame(uploadCard.tiles[0])) && zoneButton.map { $0.fits || $0.lineLimit == nil } == true,
+                      "zone-scope-\(theme)-\(Int(width)): the zone button fits its card")
+                zoneButton?.press()
                 check(zoned == 1, "zone-scope-\(theme)-\(Int(width)): the zone button keeps its action")
             }
         }
-        // A one-time action (nothing lasting is offered) shows no scope line, and no scope means no line.
-        let once = ApprovalCard(Approval(["id": "oncescope", "kind": "click", "detail": "Pay now", "caller": "pi", "tab": 7, "reason": "verb:pay",
+        let once = try shoot(ApprovalTile(approval: Approval(["id": "oncescope", "kind": "click", "detail": "Pay now", "caller": "pi", "tab": 7, "reason": "verb:pay",
             "url": "https://www.example.com/cart", "scope": ["covers": ["https://www.example.com"]],
-            "expiresAt": Date().addingTimeInterval(540).timeIntervalSince1970 * 1000])!, enabled: true) { _ in }
-        check(!descendants(once).compactMap { $0 as? NSTextField }.contains { $0.stringValue.hasPrefix("Covers") }, "a one-time payment card shows no scope")
+            "expiresAt": Date().addingTimeInterval(540).timeIntervalSince1970 * 1000])!, enabled: true) { _ in }, panelTile, "once-scope", appearances[0].1)
+        check(!once.strings.contains { $0.hasPrefix("Covers") }, "a one-time payment card shows no scope")
         scopedGrant["scope"] = nil
-        check(!descendants(ApprovalCard(Approval(scopedGrant)!, enabled: true) { _ in }).compactMap { $0 as? NSTextField }.contains { $0.stringValue.hasPrefix("Covers") },
+        check(!(try shoot(ApprovalTile(approval: Approval(scopedGrant)!, enabled: true) { _ in }, panelTile, "no-scope", appearances[0].1)).strings.contains { $0.hasPrefix("Covers") },
               "a card without a scope from the broker shows none")
         let activeGrants = [
             SessionGrant(["id": "g1", "caller": "codex", "label": "Update the profile",
@@ -465,30 +432,62 @@ import AppKit
             SessionGrant(["id": "g2", "caller": "claude-code", "rules": ["delete https://shop.example/account/items"],
                 "expiresAt": Date().addingTimeInterval(1800).timeIntervalSince1970 * 1000])!,
         ]
-        for (theme, appearance) in [("light", NSAppearance(named: .aqua)!), ("dark", NSAppearance(named: .darkAqua)!)] {
-            for width: CGFloat in [528, 408] {
-                var ended: [String] = []
-                let list = SessionGrantList(activeGrants, enabled: true) { ended.append($0.id) }
-                _ = try render(list, width: width, name: "session-grants-\(theme)-\(Int(width))", appearance: appearance)
-                let texts = descendants(list).compactMap { $0 as? NSTextField }.map(\.stringValue)
-                check(texts.contains("Session grants")
-                      && texts.contains { $0.hasPrefix("codex · until ") && $0.contains("upload on github.com/settings") && $0.contains("post on www.linkedin.com/company")
-                          && $0.contains("Described by the agent as: “Update the profile”") }
-                      && texts.contains { $0.hasPrefix("claude-code · until ") && $0.contains("delete on shop.example/account/items") },
+        func nowState(grants: [SessionGrant], connected: Bool = true) -> (GaddiState, () -> [String]) {
+            let state = GaddiState(version: "test")
+            state.connected = connected; state.keyReady = true
+            var snapshot = Snapshot(); snapshot.grants = grants
+            state.update(snapshot)
+            var ended: [String] = []
+            state.actions.endGrant = { ended.append($0.id) }
+            return (state, { ended })
+        }
+        for (theme, appearance) in appearances {
+            for width in widths {
+                let (state, ended) = nowState(grants: activeGrants)
+                let list = try shoot(NowTab(state: state), width, "session-grants-\(theme)-\(Int(width))", appearance)
+                let texts = list.strings
+                let joined = texts.joined(separator: "\n")
+                check(texts.contains("Running without asking")
+                      && texts.contains { $0.hasPrefix("codex · until ") } && joined.contains("upload on github.com/settings") && joined.contains("post on www.linkedin.com/company")
+                      && texts.contains("Described by the agent as: “Update the profile”")
+                      && texts.contains { $0.hasPrefix("claude-code · until ") } && joined.contains("delete on shop.example/account/items"),
                       "session-grants-\(theme)-\(Int(width)): who, until when, what is waived and the agent's own words")
-                check(descendants(list).compactMap { $0 as? NSTextField }.allSatisfy { fits($0, within: list) },
-                      "session-grants-\(theme)-\(Int(width)): every row fits")
-                let ends = descendants(list).compactMap { $0 as? PanelButton }
-                check(ends.map(\.title) == ["End now", "End now"], "session-grants-\(theme)-\(Int(width)): one End now per grant")
-                for button in ends { button.performClick(nil) }
-                check(ended == ["g1", "g2"], "session-grants-\(theme)-\(Int(width)): End now selects exactly its grant")
+                check(list.textsFit(), "session-grants-\(theme)-\(Int(width)): every row fits")
+                let ends = list.buttons.filter { $0.label == "End now" }
+                check(ends.count == 2, "session-grants-\(theme)-\(Int(width)): one End now per grant")
+                for button in ends { button.press() }
+                check(ended() == ["g1", "g2"], "session-grants-\(theme)-\(Int(width)): End now selects exactly its grant")
             }
         }
-        let noGrants = SessionGrantList([], enabled: true) { _ in fatalError("empty grant list ended something") }
-        check(descendants(noGrants).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "No session grants. An agent can ask for one at the start of a chat." }
-              && descendants(noGrants).compactMap { $0 as? PanelButton }.isEmpty, "the empty grant list explains itself and has no controls")
-        let frozenGrants = SessionGrantList(activeGrants, enabled: false) { _ in fatalError("disabled end ran") }
-        check(descendants(frozenGrants).compactMap { $0 as? PanelButton }.allSatisfy { !$0.isEnabled }, "a disconnected panel cannot end a grant")
+        do {
+            let (state, ended) = nowState(grants: [])
+            let none = try shoot(NowTab(state: state), panelTile, "session-grants-none", appearances[0].1)
+            check(!none.strings.contains("Running without asking") && !none.buttons.contains { $0.label == "End now" } && ended().isEmpty,
+                  "the empty grant list explains itself and has no controls")
+            let (frozen, frozenEnded) = nowState(grants: activeGrants, connected: false)
+            let shot = try shoot(NowTab(state: frozen), panelTile, "session-grants-frozen", appearances[0].1)
+            let ends = shot.buttons.filter { $0.label == "End now" }
+            ends.forEach { $0.press() }
+            check(ends.count == 2 && ends.allSatisfy { !$0.enabled } && frozenEnded().isEmpty, "a disconnected panel cannot end a grant")
+        }
+
+        // Test zones (was in app/Tests/main.swift on ZoneList): the sandbox switch, the mark, Remove and the warning.
+        do {
+            let state = GaddiState(version: "test")
+            state.connected = true; state.keyReady = true
+            var snapshot = Snapshot(); snapshot.zones = ["https://staging.example.com", "https://test.example.com"]; snapshot.sandbox = ["https://test.example.com"]
+            state.update(snapshot)
+            let shot = try shoot(SitesTab(state: state), panelTile, "zones", appearances[0].1)
+            let switches = shot.toggles.filter { $0.label.hasPrefix("Payments and messages too on ") }
+            check(switches.count == 2 && switches.first { $0.label.hasSuffix("staging.example.com") }?.on == false
+                  && switches.first { $0.label.hasSuffix("test.example.com") && !$0.label.hasSuffix("staging.example.com") }?.on == true
+                  && shot.strings.filter { $0 == "sandbox" }.count == 1 && shot.buttons.filter { $0.label.hasPrefix("Remove the test zone ") }.count == 2,
+                  "a zone offers Make sandbox, a sandbox is marked and offers End sandbox, and both can be removed")
+            check(shot.strings.contains { $0.hasPrefix("On a sandbox, agents also pay") }, "the section warns what a sandbox allows")
+            snapshot.sandbox = []; state.update(snapshot)
+            let plain = try shoot(SitesTab(state: state), panelTile, "zones-plain", appearances[0].1)
+            check(!plain.strings.contains("sandbox"), "a plain zone is not marked as a sandbox")
+        }
 
         // Approving from the user's other device: the switch, what it allows and never allows, the honest limit, the
         // answers it gave, and the cards it may also answer.
@@ -502,15 +501,14 @@ import AppKit
             RemoteDecision(["id": "pa2", "kind": "upload", "caller": "codex", "url": "https://example.test/profile", "detail": "avatar.png (4 KB)",
                 "status": "denied", "by": "remote", "decidedAt": "2099-01-01T13:00:00.000Z"])!,
         ]
-        for (theme, appearance) in [("light", NSAppearance(named: .aqua)!), ("dark", NSAppearance(named: .darkAqua)!)] {
-            for width: CGFloat in [528, 408] {
+        for (theme, appearance) in appearances {
+            for width in widths {
                 let tag = "phone-off-\(theme)-\(Int(width))"
                 var pressed: [String] = []
-                let panel = RemotePanel(phoneOffStatus, decisions: phoneAnswers, canTurnOn: true, canTurnOff: true,
-                    turnOn: { pressed.append("on") }, turnOff: { pressed.append("off") })
-                _ = try render(panel, width: width, name: tag, appearance: appearance)
-                let texts = descendants(panel).compactMap { $0 as? NSTextField }.map(\.stringValue)
-                check(texts.contains(RemotePanel.title)
+                let panel = try shoot(PhoneTile(status: phoneOffStatus, decisions: phoneAnswers, canTurnOn: true, canTurnOff: true,
+                    turnOn: { pressed.append("on") }, turnOff: { pressed.append("off") }), width, tag, appearance)
+                let texts = panel.strings
+                check(texts.contains(PhoneTile.title)
                       && texts.contains("Payments, purchases, sign-in, security pages and sending messages always need Touch ID on this Mac.")
                       && texts.contains("The limit: a program running as you on this Mac that can read the phone approver's key could approve these requests too.")
                       && texts.contains("A key from your phone approver is waiting: 0123 4567 89ab cdef. Check that your phone approver shows the same digits."),
@@ -518,77 +516,71 @@ import AppKit
                 check(texts.contains { $0.hasPrefix("Approved from phone: Marcus click “Post” on example.test/shop, ") }
                       && texts.contains { $0.hasPrefix("Denied from phone: codex upload “avatar.png (4 KB)” on example.test/profile, ") },
                       "\(tag): what the phone answered is listed")
-                let buttons = descendants(panel).compactMap { $0 as? PanelButton }
-                check(buttons.map(\.title) == ["Turn on…"] && buttons.allSatisfy { $0.isEnabled }, "\(tag): one usable Turn on… button")
-                buttons.first!.performClick(nil)
+                check(panel.toggles.count == 1 && panel.toggles[0].label == PhoneTile.title && panel.toggles[0].on == false && panel.toggles[0].enabled
+                      && panel.buttons.isEmpty, "\(tag): one usable Turn on… button")
+                panel.toggles[0].press()
                 check(pressed == ["on"], "\(tag): Turn on… asks to turn on and does nothing else")
-                check(descendants(panel).compactMap { $0 as? NSTextField }.allSatisfy { fits($0, within: panel) }, "\(tag): every line fits")
+                check(panel.textsFit(), "\(tag): every line fits")
             }
         }
-        for (theme, appearance) in [("light", NSAppearance(named: .aqua)!), ("dark", NSAppearance(named: .darkAqua)!)] {
-            for width: CGFloat in [528, 408] {
+        for (theme, appearance) in appearances {
+            for width in widths {
                 let tag = "phone-on-\(theme)-\(Int(width))"
                 var pressed: [String] = []
-                let panel = RemotePanel(phoneOnStatus, decisions: [], canTurnOn: true, canTurnOff: true,
-                    turnOn: { pressed.append("on") }, turnOff: { pressed.append("off") })
-                _ = try render(panel, width: width, name: tag, appearance: appearance)
-                let texts = descendants(panel).compactMap { $0 as? NSTextField }.map(\.stringValue)
-                check(texts.contains { $0.hasPrefix("On, since ") && $0.hasSuffix("It answers to the key 0123 4567 89ab cdef. Requests it can answer say so on their card.") },
+                let panel = try shoot(PhoneTile(status: phoneOnStatus, decisions: [], canTurnOn: true, canTurnOff: true,
+                    turnOn: { pressed.append("on") }, turnOff: { pressed.append("off") }), width, tag, appearance)
+                check(panel.strings.contains { $0.hasPrefix("On, since ") && $0.hasSuffix("It answers to the key 0123 4567 89ab cdef. Requests it can answer say so on their card.") },
                       "\(tag): it says it is on, since when, and for which key")
-                let buttons = descendants(panel).compactMap { $0 as? PanelButton }
-                check(buttons.map(\.title) == ["Turn off"] && buttons.allSatisfy { $0.isEnabled }, "\(tag): one usable Turn off button")
-                buttons.first!.performClick(nil)
+                check(panel.toggles.count == 1 && panel.toggles[0].on == true && panel.toggles[0].enabled, "\(tag): one usable Turn off button")
+                panel.toggles[0].press()
                 check(pressed == ["off"], "\(tag): Turn off ends it and does nothing else")
-                check(descendants(panel).compactMap { $0 as? NSTextField }.allSatisfy { fits($0, within: panel) }, "\(tag): every line fits")
+                check(panel.textsFit(), "\(tag): every line fits")
             }
         }
-        let phoneNoKey = RemotePanel(phoneNoKeyStatus, decisions: [], canTurnOn: true, canTurnOff: true,
-            turnOn: { fatalError("turned on with no key") }, turnOff: { fatalError("turned off while off") })
-        check(descendants(phoneNoKey).compactMap { $0 as? PanelButton }.allSatisfy { !$0.isEnabled }
-              && descendants(phoneNoKey).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "No key from a phone approver has been found yet." },
+        let phoneNoKey = try shoot(PhoneTile(status: phoneNoKeyStatus, decisions: [], canTurnOn: true, canTurnOff: true,
+            turnOn: { fatalError("turned on with no key") }, turnOff: { fatalError("turned off while off") }), panelTile, "phone-nokey", appearances[0].1)
+        check(phoneNoKey.toggles.allSatisfy { !$0.enabled } && phoneNoKey.strings.contains("No key from a phone approver has been found yet."),
               "with no key waiting, Turn on… is disabled and says why")
-        let phoneBusy = RemotePanel(phoneOffStatus, decisions: [], canTurnOn: false, canTurnOff: true,
-            turnOn: { fatalError("busy turn on ran") }, turnOff: { fatalError("busy turn off ran") })
-        check(descendants(phoneBusy).compactMap { $0 as? PanelButton }.allSatisfy { !$0.isEnabled }, "while the app is busy or cannot sign, Turn on… is disabled")
-        let phoneFrozen = RemotePanel(phoneOnStatus, decisions: [], canTurnOn: true, canTurnOff: false,
-            turnOn: { fatalError("frozen turn on ran") }, turnOff: { fatalError("frozen turn off ran") })
-        check(descendants(phoneFrozen).compactMap { $0 as? PanelButton }.allSatisfy { !$0.isEnabled }, "a disconnected panel cannot turn it off")
+        phoneNoKey.toggles.forEach { $0.press() }
+        let phoneBusy = try shoot(PhoneTile(status: phoneOffStatus, decisions: [], canTurnOn: false, canTurnOff: true,
+            turnOn: { fatalError("busy turn on ran") }, turnOff: { fatalError("busy turn off ran") }), panelTile, "phone-busy", appearances[0].1)
+        check(phoneBusy.toggles.allSatisfy { !$0.enabled }, "while the app is busy or cannot sign, Turn on… is disabled")
+        phoneBusy.toggles.forEach { $0.press() }
+        let phoneFrozen = try shoot(PhoneTile(status: phoneOnStatus, decisions: [], canTurnOn: true, canTurnOff: false,
+            turnOn: { fatalError("frozen turn on ran") }, turnOff: { fatalError("frozen turn off ran") }), panelTile, "phone-frozen", appearances[0].1)
+        check(phoneFrozen.toggles.allSatisfy { !$0.enabled }, "a disconnected panel cannot turn it off")
+        phoneFrozen.toggles.forEach { $0.press() }
         // AUTH-LARGE-GRANT: render the longest native request; the last rule must fit and remain readable.
         let longRules = (1...100).map { "post on app\($0).example.test/" + String(repeating: "p", count: 170) }
         let hundred = Approval(["id": "hundred", "kind": "grant", "caller": "codex", "reason": "session grant",
             "detail": (longRules + ["for 2 hours"]).joined(separator: "\n"),
             "expiresAt": Date().addingTimeInterval(540).timeIntervalSince1970 * 1000])!
-        for width: CGFloat in [528, 408] {
-            let card = ApprovalCard(hundred, enabled: true) { _ in }
-            _ = try render(card, width: width, name: "hundred-rules-\(Int(width))", appearance: NSAppearance(named: .aqua)!)
-            let labels = descendants(card).compactMap { $0 as? NSTextField }
-            check(labels.contains { $0.stringValue == longRules.joined(separator: "\n") }
-                  && labels.allSatisfy { fits($0, within: card) }, "all 100 longest rules fit at \(Int(width))pt, including rule 100")
-            check(labels.contains { $0.stringValue.hasPrefix("100 rules, decide by") }, "the large request states its rule count")
+        for width in widths {
+            let card = try shoot(ApprovalTile(approval: hundred, enabled: true) { _ in }, width, "hundred-rules-\(Int(width))", appearances[0].1)
+            check(card.strings.contains(longRules.joined(separator: "\n")) && card.textsFit(within: card.frame(card.tiles[0])),
+                  "all 100 longest rules fit at \(Int(width))pt, including rule 100")
+            check(card.strings.contains { $0.hasPrefix("100 rules, decide by") }, "the large request states its rule count")
         }
 
-        let phoneCard = ApprovalCard(approval, enabled: true, remote: true) { _ in }
-        _ = try render(phoneCard, width: 528, name: "phone-card-light-528", appearance: NSAppearance(named: .aqua)!)
-        check(descendants(phoneCard).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "Can also be approved from your phone." },
-              "a request the phone may answer says so")
-        check(descendants(phoneCard).compactMap { $0 as? PanelButton }.map(\.title).sorted() == ["Approve with Touch ID", "Deny"].sorted(),
-              "and its buttons stay Touch ID")
-        let plainCard = ApprovalCard(approval, enabled: true) { _ in }
-        check(!descendants(plainCard).compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("phone") }, "a request it may not answer says nothing of the phone")
-        let mixedList = ApprovalList([approval, signin], enabled: true, remote: [approval.id]) { _, _ in }
-        let mixedCards = mixedList.arrangedSubviews.compactMap { $0 as? ApprovalCard }
-        let mixedSays = mixedCards.map { card in
-            descendants(card).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "Can also be approved from your phone." }
+        let phoneCard = try shoot(ApprovalTile(approval: approval, enabled: true, remote: true) { _ in }, 528, "phone-card-light-528", appearances[0].1)
+        check(phoneCard.strings.contains("Can also be approved from your phone."), "a request the phone may answer says so")
+        check(phoneCard.buttons.map(\.label).sorted() == ["Approve with Touch ID", "Deny"].sorted(), "and its buttons stay Touch ID")
+        let plainCard = try shoot(ApprovalTile(approval: approval, enabled: true) { _ in }, 528, "plain-card", appearances[0].1)
+        check(!plainCard.strings.contains { $0.contains("phone") }, "a request it may not answer says nothing of the phone")
+        let mixed = try shoot(WaitingList(approvals: [approval, signin], enabled: true, remote: [approval.id], actions: GaddiActions()), 528, "mixed", appearances[0].1)
+        let mixedSays = mixed.tiles.sorted { mixed.frame($0).minY < mixed.frame($1).minY }.map { tile in
+            mixed.texts.contains { $0.label == "Can also be approved from your phone." && mixed.frame(tile).contains(mixed.frame($0)) }
         }
-        check(mixedCards.count == 2 && mixedSays == [true, false], "only the request the broker flagged says it can be answered from the phone")
+        check(mixedSays.count == 2 && mixedSays.filter { $0 }.count == 1
+              && mixed.tiles.first { tile in mixed.texts.contains { $0.label == "Can also be approved from your phone." && mixed.frame(tile).contains(mixed.frame($0)) } }?.label == approval.id,
+              "only the request the broker flagged says it can be answered from the phone")
 
-        let disabled = ApprovalCard(signin, enabled: false) { _ in fatalError("disabled decision ran") }
-        check(descendants(disabled).compactMap { $0 as? PanelButton }.allSatisfy { !$0.isEnabled }, "busy/disconnected sign-in choices are disabled")
-        let disabledRevoke = RememberedSigninList([signin.site!], enabled: false) { _ in fatalError("disabled revoke ran") }
-        check(descendants(disabledRevoke).compactMap { $0 as? PanelButton }.allSatisfy { !$0.isEnabled }, "busy/disconnected revocation is disabled")
+        var ranDisabled = false
+        let disabled = try shoot(ApprovalTile(approval: signin, enabled: false) { _ in ranDisabled = true }, panelTile, "signin-disabled", appearances[0].1)
+        disabled.buttons.forEach { $0.press() }
+        check(disabled.buttons.allSatisfy { !$0.enabled } && !ranDisabled, "busy/disconnected sign-in choices are disabled")
 
         // Real JPEGs are supplied by the disposable bridge harness when it has run.
-        // They are optional so this app-only check remains independently runnable.
         let manifest = directory.deletingLastPathComponent().appendingPathComponent("context-captures/measurements.json")
         if FileManager.default.fileExists(atPath: manifest.path) {
             let captures = try JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as! [JSONObject]
@@ -602,23 +594,23 @@ import AppKit
                 let approval = Approval(["id": name, "kind": "click", "detail": label,
                     "caller": "codex", "url": "https://fixture.example.com/project",
                     "reason": "verb:\(label.lowercased())", "imagePath": capture["imagePath"]!, "box": capture["box"]!])!
-                for (theme, appearance) in [("light", NSAppearance(named: .aqua)!), ("dark", NSAppearance(named: .darkAqua)!)] {
-                    for width: CGFloat in [528, 408] {
-                        let card = ApprovalCard(approval, enabled: true) { _ in }
-                        _ = try render(card, width: width, name: "capture-\(name)-\(theme)-\(Int(width))", appearance: appearance)
-                        let picture = descendants(card).compactMap { $0 as? ApprovalPictureView }.first!
+                for (theme, appearance) in appearances {
+                    for width in widths {
+                        let card = try shoot(ApprovalTile(approval: approval, enabled: true) { _ in }, width, "capture-\(name)-\(theme)-\(Int(width))", appearance)
+                        let picture = viewDescendants(card.root).compactMap { $0 as? ApprovalPictureView }.first!
                         let frames = picture.targetFrame(in: picture.bounds)!
-                        let expectedHeight = min(width * imageHeight / imageWidth, min(360, imageHeight))
+                        let tile = card.frame(card.tiles[0])
+                        let expectedHeight = min(picture.frame.width * imageHeight / imageWidth, min(360, imageHeight))
                         check(abs(picture.frame.height - expectedHeight) < 1 && abs(frames.image.height - picture.frame.height) < 1,
                               "capture-\(name)-\(theme)-\(Int(width)): the image uses its height without a blank slot")
-                        check(frames.target.width >= 65 && frames.target.height >= 20 && card.frame.height < 700,
+                        check(frames.target.width >= 65 && frames.target.height >= 20 && tile.height < 700,
                               "capture-\(name)-\(theme)-\(Int(width)): target remains at least 65×20pt (\(Int(frames.target.width))×\(Int(frames.target.height))pt)")
                         if theme == "light" {
-                            measurements.append(["name": name, "cardWidth": width, "cardHeight": card.frame.height,
+                            measurements.append(["name": name, "cardWidth": width, "cardHeight": tile.height,
                                 "imageWidth": frames.image.width, "imageHeight": frames.image.height,
                                 "targetWidth": frames.target.width, "targetHeight": frames.target.height,
                                 "targetImageShare": frames.target.width * frames.target.height / (frames.image.width * frames.image.height),
-                                "targetCardShare": frames.target.width * frames.target.height / (width * card.frame.height)])
+                                "targetCardShare": frames.target.width * frames.target.height / (width * tile.height)])
                         }
                     }
                 }

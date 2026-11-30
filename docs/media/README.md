@@ -1,14 +1,18 @@
 # README visuals
 
-The logo is the shipping Chrome-extension icon. The browser screenshot and GIF run `demo.py` through the installed Gaddi CLI against the committed `demo.html`. The approval screenshot renders the shipping `ApprovalCard` from that demo's real pending action and page capture; it is an offscreen UI capture with a request-expiry annotation, not a simulated authentication result.
-
-On a Mac with a running Gaddi installation, Xcode, Python 3, [VHS](https://github.com/charmbracelet/vhs) and its dependencies:
+The logo is the shipping Chrome-extension icon. The approval picture renders the shipping approval card (`ApprovalTile`, `app/Sources/NowTab.swift`) offscreen from a synthetic request and a synthetic page capture, in the app's light appearance. Nothing is shown on screen and no broker, key or browser is used, so it can be regenerated anywhere with Xcode:
 
 ```sh
-bash docs/media/render.sh
+bash docs/media/render.sh approval
 ```
 
-The script opens and closes its own background demo tabs and cancels the held action. A new hold can bring the native approval panel forward. Nothing is approved, sent or installed. If the optional broker capture is absent, the renderer uses a screenshot and measured button bounds from the same live tab. The screenshot expiry label is fixed for repeatable output. Review the rendered files before committing them. Browser and UI rendering can vary with Chrome, macOS, fonts and display scale.
+The browser screenshot and GIF run `demo.py` through the installed Gaddi CLI against the committed `demo.html`. On a Mac with a running Gaddi installation, Xcode, Python 3, [VHS](https://github.com/charmbracelet/vhs) and its dependencies:
+
+```sh
+bash docs/media/render.sh demo
+```
+
+The demo opens and closes its own background demo tabs and cancels the held action. A new hold can bring the native approval window forward. Nothing is approved, sent or installed. Review the rendered files before committing them. Browser and UI rendering can vary with Chrome, macOS, fonts and display scale; the card's "decide by" time follows the renderer's time zone.
 
 The README uses a separate outlined Literata title and a native text introduction. `readme-header.svg` contains the browser logo and standard signature badge. It adapts to light and dark backgrounds and stops under reduced motion. The two `signature-badge-*.svg` files are exact copies of the identity master's transparent logo/castor.svg; the header generator embeds their paths and attributes unchanged.
 

@@ -170,6 +170,12 @@ const server = net.createServer(socket => {
           reply(socket, id, kindsView());
           kindsChanged();
         }
+      } else if (method === 'zones.add' || method === 'sandbox.add') {
+        // As the broker does, an unsigned zone or sandbox is refused; the signature is checked afterwards by the test.
+        const { site, proof } = request.params as { site?: unknown; proof?: unknown };
+        if (typeof site !== 'string' || proof === undefined) {
+          socket.end(JSON.stringify({ id, error: { code: 'proof-invalid', message: 'signature required' } }) + '\n');
+        } else { reply(socket, id, { sites: [site] }); }
       } else if (method === 'test.kinds-refuse') {
         refuseNext = true; reply(socket, id, {});
       } else if (method === 'test.kinds-lie') {

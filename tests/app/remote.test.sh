@@ -21,21 +21,20 @@ done
 primitives() {
   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcrun swiftc -whole-module-optimization -swift-version 5 \
     -module-cache-path "$REPO/app/build/module-cache" -framework CryptoKit \
-    "$1/SocketClient.swift" "$1/Protocol.swift" "$1/ApprovalCard.swift" "$REPO/app/Tests/main.swift" -o "$2"
+    "$1/SocketClient.swift" "$1/Protocol.swift" "$1/Words.swift" "$REPO/app/Tests/main.swift" -o "$2"
 }
 card() {
   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcrun swiftc -whole-module-optimization -swift-version 5 \
     -module-cache-path "$REPO/app/build/module-cache" \
-    -framework AppKit -framework CryptoKit -framework LocalAuthentication -framework Security -framework UserNotifications \
-    "$1/SocketClient.swift" "$1/Protocol.swift" "$1/SigningKey.swift" "$1/ApprovalCard.swift" "$1/AppController.swift" \
-    "$REPO/tests/app/card.swift" -o "$2"
+    -framework AppKit -framework CryptoKit -framework LocalAuthentication -framework Security -framework UserNotifications -framework SwiftUI \
+    $(ls "$1"/*.swift | grep -v '/main\.swift$') "$REPO/tests/app/shots.swift" "$REPO/tests/app/card.swift" -o "$2"
 }
 primitives "$REPO/app/Sources" "$STATE/pristine"
 "$STATE/pristine" > "$STATE/pristine.log" 2>&1 || { cat "$STATE/pristine.log"; echo 'FAIL the unmodified app sources must pass every primitive check first'; exit 1; }
 grep -Fq 'PASS Touch ID signs the exact fingerprint and the time' "$STATE/pristine.log"
 echo "PASS pristine app primitives: $(grep -c '^PASS ' "$STATE/pristine.log") checks green"
 card "$REPO/app/Sources" "$STATE/card-pristine"
-"$STATE/card-pristine" "$STATE/shots" "$REPO/app/Fonts" > "$STATE/card-pristine.log" 2>&1 || { cat "$STATE/card-pristine.log"; echo 'FAIL the unmodified card harness must pass first'; exit 1; }
+"$STATE/card-pristine" "$STATE/shots" > "$STATE/card-pristine.log" 2>&1 || { cat "$STATE/card-pristine.log"; echo 'FAIL the unmodified card harness must pass first'; exit 1; }
 grep -Fq 'PASS a request the phone may answer says so' "$STATE/card-pristine.log"
 echo "PASS pristine card harness: $(grep -c '^PASS ' "$STATE/card-pristine.log") checks green"
 
@@ -72,7 +71,7 @@ const table = {
     'a grant the phone approved says so, and a Touch ID grant does not'],
   GRANT_UNKNOWN: ['primitives', 'Protocol.swift', 'approver = (object["approver"] as? String).flatMap { $0 == "remote" ? $0 : nil }',
     'approver = object["approver"] as? String', 'an approver the app does not know is not shown'],
-  GRANT_SUMMARY: ['primitives', 'ApprovalCard.swift', 'if approver == "remote" { lines.append("Approved from your phone") }', '',
+  GRANT_SUMMARY: ['primitives', 'Words.swift', 'if approver == "remote" { lines.append("Approved from your phone") }', '',
     'the panel lists who approved a grant only when it was the phone'],
   DECISION_BY: ['primitives', 'Protocol.swift', 'guard object["by"] as? String == "remote", let status = object["status"] as? String,',
     'guard let status = object["status"] as? String,', 'only an answer the phone really gave is listed (by signed-proof)'],
@@ -82,22 +81,22 @@ const table = {
     'let at = instant(object["resolvedAt"]) else { return nil }',
     'an answer from the phone decodes, and its time is when it was decided, not when the agent used it'],
   DECISION_APPROVED: ['primitives', 'Protocol.swift', 'self.approved = status != "denied"', 'self.approved = true', 'a denial reads as one'],
-  LINE: ['primitives', 'ApprovalCard.swift', 'from phone: \\(approval.caller)', 'by phone: \\(approval.caller)', 'it reads as one line: who, what, where, when'],
-  LINE_GRANT: ['primitives', 'ApprovalCard.swift', 'let place = approval.kind == "grant" ? "" : " " + ApprovalWords.place(approval)',
+  LINE: ['primitives', 'Words.swift', 'from phone: \\(approval.caller)', 'by phone: \\(approval.caller)', 'it reads as one line: who, what, where, when'],
+  LINE_GRANT: ['primitives', 'Words.swift', 'let place = approval.kind == "grant" ? "" : " " + ApprovalWords.place(approval)',
     'let place = " " + ApprovalWords.place(approval)', 'a session grant is listed without its rule list'],
-  CARD_LINE: ['card', 'ApprovalCard.swift', 'NSTextField(wrappingLabelWithString: "Can also be approved from your phone.")',
-    'NSTextField(wrappingLabelWithString: "")', 'a request the phone may answer says so'],
-  LIST_REMOTE: ['card', 'ApprovalCard.swift', 'remote: remote.contains(approval.id)', 'remote: !remote.isEmpty',
+  CARD_LINE: ['card', 'NowTab.swift', 'if remote { Words("Can also be approved from your phone."', 'if remote { Words("Approval needed."',
+    'a request the phone may answer says so'],
+  LIST_REMOTE: ['card', 'NowTab.swift', 'remote: remote.contains(approval.id)', 'remote: !remote.isEmpty',
     'only the request the broker flagged says it can be answered from the phone'],
-  PANEL_LIMIT: ['card', 'ApprovalCard.swift', 'addLine("The limit: a program running as you on this Mac that can read the phone approver\'s key could approve these requests too.")', '',
+  PANEL_LIMIT: ['card', 'MoreTab.swift', 'Words("The limit: a program running as you on this Mac that can read the phone approver\'s key could approve these requests too.", size: 12, color: CF.quiet)', '',
     'phone-off-light-528: what it allows, what it never does, the honest limit and the key to compare'],
-  PANEL_ENABLED: ['card', 'ApprovalCard.swift', 'on.isEnabled = canTurnOn && status.candidate != nil', 'on.isEnabled = canTurnOn',
+  PANEL_ENABLED: ['card', 'MoreTab.swift', 'canTurnOn && status.candidate != nil', 'canTurnOn',
     'with no key waiting, Turn on… is disabled and says why'],
-  PANEL_OFF: ['card', 'ApprovalCard.swift', 'let off = PanelButton("Turn off", kind: .secondary) { turnOff() }', 'let off = PanelButton("Turn off", kind: .secondary) { turnOn() }',
+  PANEL_OFF: ['card', 'MoreTab.swift', 'if on { turnOn() } else { turnOff() }', 'if on { turnOn() } else { turnOn() }',
     'phone-on-light-528: Turn off ends it and does nothing else'],
-  PANEL_ANSWERS: ['card', 'ApprovalCard.swift', 'for decision in decisions { addLine(decision.line) }', '',
+  PANEL_ANSWERS: ['card', 'MoreTab.swift', 'Words(decision.line,', 'Words("",',
     'phone-off-light-528: what the phone answered is listed'],
-  PANEL_FROZEN: ['card', 'ApprovalCard.swift', 'off.isEnabled = canTurnOff', 'off.isEnabled = true', 'a disconnected panel cannot turn it off'],
+  PANEL_FROZEN: ['card', 'MoreTab.swift', 'enabled: status.enabled ? canTurnOff :', 'enabled: status.enabled ? true :', 'a disconnected panel cannot turn it off'],
 };
 const [harness, file, before, after, expected] = table[name];
 const target = `${root}/${file}`, source = fs.readFileSync(target, 'utf8');
@@ -113,7 +112,7 @@ NODE
     "$STATE/mutant-$mutation" > "$STATE/mutant-$mutation.log" 2>&1 || code=$?
   else
     card "$STATE/src" "$STATE/mutant-$mutation"
-    "$STATE/mutant-$mutation" "$STATE/shots" "$REPO/app/Fonts" > "$STATE/mutant-$mutation.log" 2>&1 || code=$?
+    "$STATE/mutant-$mutation" "$STATE/shots" > "$STATE/mutant-$mutation.log" 2>&1 || code=$?
   fi
   if [[ "$code" -eq 0 ]] || ! grep -Fq "FAIL $expect" "$STATE/mutant-$mutation.log"; then
     cat "$STATE/mutant-$mutation.log"

@@ -1,78 +1,26 @@
 import AppKit
+import SwiftUI
 import UserNotifications
 import LocalAuthentication
 
-// Keep the same menu and rows while it is tracking. Replacing statusItem.menu on
-// every broker snapshot can dismiss the user's open menu.
-final class ApprovalMenu {
-    let menu = NSMenu()
-    private let waiting = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let error = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let running = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let phone = NSMenuItem(title: "Approving from your phone is on", action: nil, keyEquivalent: "")
-    /// KIND-SETTINGS: says which switches are on Allow. Placed after the existing rows, so none of them moves.
-    private let allowed = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let review: NSMenuItem
-
-    init(target: AnyObject, open: Selector, remembered: Selector, quit: Selector) {
-        review = NSMenuItem(title: "Open Gaddi…", action: open, keyEquivalent: "")
-        // "1 action is waiting for you" is what the user clicks: it opens the review, like the row below it.
-        waiting.action = open; waiting.target = target
-        let signins = NSMenuItem(title: "Remembered sign-ins…", action: remembered, keyEquivalent: "")
-        let exit = NSMenuItem(title: "Quit Gaddi", action: quit, keyEquivalent: "")
-        for item in [review, signins, exit] { item.target = target }
-        allowed.action = open; allowed.target = target; allowed.isHidden = true
-        for item in [waiting, error, running, phone, .separator(), review, signins, allowed, .separator(), exit] { menu.addItem(item) }
-        menu.autoenablesItems = false
-    }
-
-    func update(connected: Bool, connectionText: String, count: Int, grants: Int, remote: Bool, errorText: String?, allowedKinds: [String] = []) {
-        allowed.title = allowedKinds.isEmpty ? "" : KindWords.menu(allowedKinds); allowed.isHidden = allowedKinds.isEmpty
-        waiting.title = !connected ? connectionText : count == 0 ? "Nothing is waiting for you"
-            : count == 1 ? "1 action is waiting for you" : "\(count) actions are waiting for you"
-        error.title = errorText ?? ""; error.isHidden = errorText == nil
-        running.title = grants == 1 ? "1 session grant active" : "\(grants) session grants active"
-        running.isHidden = grants == 0; phone.isHidden = !remote
-        review.title = count == 0 ? "Open Gaddi…" : "Review and decide…"
-        waiting.isEnabled = connected
-    }
-}
-
+/// The AppKit shell around the one view tree (GaddiView): the status item and its panel, the window, notifications,
+/// and every broker call the views ask for. What is signed, and when, is unchanged from the old app: each decision,
+/// zone, sandbox, phone and revoke is signed here exactly as before; the switches' Save signs through Committer.
 final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, NSWindowDelegate {
     private let model = BrowserModel()
     private let keys = SigningKey()
+    private let state = GaddiState()
     private var statusItem: NSStatusItem!
-    private lazy var statusMenu = ApprovalMenu(target: self, open: #selector(openApprovals),
-        remembered: #selector(openRememberedSignins), quit: #selector(quit))
     private var snapshot = Snapshot()
     private var connected = false
     private var busy = false
     private var keyReady = false
     private var errorText: String?
     private var connectionText = "Connecting to daemon…"
-    private struct ApprovalPanelState: Equatable {
-        let approvals: [Approval]
-        let rememberedSignins: [String]
-        let rememberedSends: [SendPermission]
-        let rememberedUploads: [String]
-        let zones: [String]
-        let sandbox: [String]
-        let grants: [SessionGrant]
-        let remote: RemoteStatus
-        let remoteApprovable: Set<String>
-        let remoteDecisions: [RemoteDecision]
-        let kinds: KindsDraft?
-        let kindsLoosens: Bool?
-        let kindsExpanded: Set<String>
-        let kindsError: String?
-        let requestedID: String?
-        let connected: Bool
-        let keyReady: Bool
-        let busy: Bool
-        let errorText: String?
-    }
-    private var panelState: ApprovalPanelState?
-    private var approvalsPanel: NSPanel?
+    /// The window (the review a request opens), and the menu bar panel. Both host GaddiView over `state`.
+    private var approvalsPanel: GaddiWindow?
+    private var menuPanel: MenuPanel?
+    private var alerting = false
     private var reviewFloat = ReviewWindowFloat()
     private var otherAppClicks: Any?
     private var timer: Timer?
@@ -81,13 +29,6 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
     /// The user clicked a banner: whatever is waiting opens, even if that one request has gone since.
     private var ownerAsked = false
     private var visibility = PendingApprovalVisibility()
-    /// KIND-SETTINGS: the pane's pending edits, which sites lists are open, the broker's last preview of the edits
-    /// (keyed by what was previewed, so a stale answer never labels the Save button), and the last refusal.
-    private var kindsEdits = KindsEdits()
-    private var kindsExpanded = Set<String>()
-    private var kindsPreview: (key: String, loosens: Bool)?
-    private var kindsPreviewing: String?
-    private var kindsError: String?
     static let approvalNotification = Notification.Name("com.abcastor.gaddi.show-approval")
 
     init(approvalID: String? = nil) { launchRequestID = approvalID; super.init() }
@@ -103,7 +44,7 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        Typeface.register(Bundle.main.resourceURL?.appendingPathComponent("Fonts"))
+        NSApp.mainMenu = AppMenu.build()
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(requestedApproval(_:)),
             name: Self.approvalNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(otherAppActivated(_:)),
@@ -112,7 +53,12 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
         statusItem.button?.image = StatusMark.image()
         statusItem.button?.imagePosition = .imageLeading
         statusItem.button?.toolTip = "Gaddi"
-        statusItem.menu = statusMenu.menu
+        // A click on the item opens the panel (not an NSMenu): it toggles, as a menu would.
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(togglePanel)
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        state.store = OrderStore(defaults: .standard)
+        state.actions = actions()
         let notifications = UNUserNotificationCenter.current()
         notifications.delegate = self
         notifications.requestAuthorization(options: [.alert, .sound]) { _, error in
@@ -139,6 +85,7 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
                 self.snapshot = snapshot; self.connected = true; self.connectionText = "Connected"
                 self.render()
                 self.presentPendingApprovals()
+                self.readExtension()
             }
         }
         model.onPending = { [weak self] approval in
@@ -149,7 +96,7 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
         }
         model.onEvent = { [weak self] name, data in
             guard let text = browserNotice(name, data) else { return }
-            DispatchQueue.main.async { self?.notifyBrowser(text) }
+            DispatchQueue.main.async { self?.state.chromeNote = text; self?.notifyBrowser(text) }
         }
         model.start()
         DispatchQueue(label: "gaddi.key-setup").async { [weak self] in
@@ -185,18 +132,20 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
     func applicationWillTerminate(_ notification: Notification) { timer?.invalidate(); model.stop() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    /// Pushes what the controller knows into the shared state; SwiftUI redraws only what changed, so a poll never
+    /// resets the reader's scroll, an open tile or a field being typed in.
     private func render() {
-        statusMenu.update(connected: connected, connectionText: connectionText,
-            count: snapshot.approvals.count, grants: snapshot.grants.count,
-            remote: snapshot.remote.enabled, errorText: errorText,
-            allowedKinds: snapshot.kinds?.allowed.map(\.kind) ?? [])
+        if state.snapshot != snapshot { state.update(snapshot) }
+        if state.connected != connected { state.connected = connected }
+        if state.connectionText != connectionText { state.connectionText = connectionText }
+        if state.keyReady != keyReady { state.keyReady = keyReady }
+        if state.busy != busy { state.busy = busy }
+        if state.errorText != errorText { state.errorText = errorText }
         statusItem.button?.title = snapshot.approvals.isEmpty ? "" : " \(snapshot.approvals.count)"
+        statusItem.button?.setAccessibilityLabel(snapshot.approvals.isEmpty ? "Gaddi" : "Gaddi, \(snapshot.approvals.count) waiting")
         if approvalsPanel != nil { renderApprovals() }
     }
     @objc private func quit() { NSApp.terminate(nil) }
-    @objc private func openRememberedSignins() {
-        requestedID = nil; openApprovals(); visibility.opened([])
-    }
     private func presentPendingApprovals() {
         guard connected else { return }
         if visibility.shouldDismiss(snapshot.approvals, connected: connected, busy: busy, hasError: errorText != nil) {
@@ -233,8 +182,9 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
     @objc private func openApprovals() {
         visibility.opened(snapshot.approvals)
         showApprovals()
-        // A user-opened review (menu, banner, Dock) is: a real app window that stays above his other windows until he
-        // closes it, so the activation that macOS hands back to the previous app cannot bury it.
+        // A user-opened window (panel, banner, Dock, Spotlight, `gaddi approve`) is a real app window: Gaddi becomes a
+        // regular app with a Dock icon and a main menu, and the window stays above his other windows until he moves
+        // on, so the activation that macOS hands back to the previous app cannot bury it.
         NSApp.setActivationPolicy(.regular)
         approvalsPanel?.level = .floating
         approvalsPanel?.makeKeyAndOrderFront(nil); NSApp.activate()
@@ -255,7 +205,9 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
         if let monitor = otherAppClicks { NSEvent.removeMonitor(monitor); otherAppClicks = nil }
     }
     func windowWillClose(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === approvalsPanel else { return }
         reviewFloat.closed(); stopFloating()
+        // The last window closed: menu bar only again.
         NSApp.setActivationPolicy(.accessory)
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -264,191 +216,30 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
     private func showApprovals() {
         visibility.opened(snapshot.approvals, preservingCurrentMode: approvalsPanel?.isVisible == true)
         if approvalsPanel == nil {
-            let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 600, height: 620),
-                                styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
+            let panel = GaddiWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 640),
+                                    styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView, .nonactivatingPanel],
+                                    backing: .buffered, defer: false)
             panel.title = "Gaddi"; panel.titlebarAppearsTransparent = true
             panel.hidesOnDeactivate = false
-            panel.backgroundColor = Palette.paper; panel.isReleasedWhenClosed = false
-            panel.minSize = NSSize(width: 480, height: 320); panel.center(); panel.delegate = self; approvalsPanel = panel
+            panel.backgroundColor = CF.sunkNS; panel.isReleasedWhenClosed = false
+            panel.minSize = NSSize(width: Metrics.panelWidth, height: 420)
+            panel.contentView = NSHostingView(rootView: GaddiView(state: state, surface: .window).padding(.top, 24).background(CF.sunk))
+            panel.center()
+            // The window remembers its size and place.
+            panel.setFrameAutosaveName("GaddiWindow")
+            panel.delegate = self; approvalsPanel = panel
         }
+        state.windowShown(wasVisible: approvalsPanel?.isVisible == true)
         renderApprovals()
         approvalsPanel?.orderFrontRegardless()
     }
+    /// What the window shows follows the controller: the request asked for, and Now when one is waiting.
     private func renderApprovals() {
-        guard let panel = approvalsPanel else { return }
-        let state = ApprovalPanelState(approvals: snapshot.approvals,
-            rememberedSignins: snapshot.rememberedSignins,
-            rememberedSends: snapshot.rememberedSends,
-            rememberedUploads: snapshot.rememberedUploads,
-            zones: snapshot.zones,
-            sandbox: snapshot.sandbox,
-            grants: snapshot.grants,
-            remote: snapshot.remote,
-            remoteApprovable: snapshot.remoteApprovable,
-            remoteDecisions: snapshot.remoteDecisions,
-            kinds: kindsDraft, kindsLoosens: kindsLoosens, kindsExpanded: kindsExpanded, kindsError: kindsError,
-            requestedID: requestedID,
-            connected: connected, keyReady: keyReady, busy: busy, errorText: errorText)
-        // Polls must not reset the reader's scroll or selection.
-        guard state != panelState else { return }
-        panelState = state
-        let scroll = NSScrollView(); scroll.hasVerticalScroller = true
-        scroll.drawsBackground = true; scroll.backgroundColor = Palette.paper; scroll.automaticallyAdjustsContentInsets = false
-        let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 28
-        stack.edgeInsets = NSEdgeInsets(top: 48, left: 36, bottom: 32, right: 36)
-        scroll.documentView = stack; panel.contentView = scroll
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: scroll.contentView.topAnchor)
-        ])
-        func add(_ view: NSView) {
-            stack.addArrangedSubview(view)
-            view.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -72).isActive = true
-        }
-        if let errorText { add(PanelNote(errorText)) }
-        if !connected { add(PanelNote("Reconnecting to Gaddi. Decisions wait until it is back.")) }
-        if !keyReady { add(PanelNote("Touch ID approval is unavailable. Quit and reopen Gaddi to retry.")) }
-        let displayed = requestedID.map { id in snapshot.approvals.filter { $0.id == id } } ?? snapshot.approvals
-        if requestedID != nil && displayed.isEmpty {
-            let gone = NSTextField(wrappingLabelWithString: "This request is no longer waiting. It was answered or it expired.")
-            gone.font = Typeface.interface(14); gone.textColor = Palette.inkSoft; add(gone)
-        }
-        if requestedID != nil && snapshot.approvals.count > displayed.count {
-            add(PanelButton("Show all \(snapshot.approvals.count) waiting", kind: .quiet) { [weak self] in
-                self?.requestedID = nil; self?.renderApprovals()
-            })
-        }
-        if !displayed.isEmpty || (snapshot.approvals.isEmpty && requestedID == nil) {
-            add(ReviewList(displayed, enabled: connected && keyReady && !busy, remote: snapshot.remoteApprovable,
-                decide: { [weak self] approval, verb in self?.decide(approval, verb: verb) },
-                decideAll: { [weak self] approvals, verb in self?.decideAll(approvals, verb: verb) },
-                zone: { [weak self] approval in self?.makeZone(approval) }))
-        }
-        add(PanelRule())
-        // KIND-SETTINGS: shown when the broker has switches. Saving that allows more needs Touch ID; asking more needs none.
-        if let draft = kindsDraft {
-            add(KindsPane(draft, loosens: kindsLoosens, expanded: kindsExpanded, error: kindsError,
-                canSave: connected && !busy, canSign: keyReady, canRemove: connected && !busy,
-                setMode: { [weak self] kind, mode in self?.setKindMode(kind, mode) },
-                toggle: { [weak self] kind in self?.toggleKindSites(kind) },
-                remove: { [weak self] entry, site in self?.removeKindSite(entry, site) },
-                reset: { [weak self] in self?.resetKinds() },
-                save: { [weak self] in self?.saveKinds() }))
-            add(PanelRule())
-            requestKindsPreview(draft)
-        }
-        add(ZoneList(snapshot.zones, sandbox: snapshot.sandbox, canAdd: connected && keyReady && !busy, canRemove: connected && !busy,
-            add: { [weak self] site in self?.addZones([site], answering: nil) },
-            remove: { [weak self] site in self?.removeZone(site) },
-            sandboxOn: { [weak self] site in self?.addSandbox(site) },
-            sandboxOff: { [weak self] site in self?.removeSandbox(site) }))
-        add(PanelRule())
-        // Standing authority comes first and is always shown, even empty. Ending a grant needs no
-        // Touch ID (it only removes authority), so this list does not wait for the signing key.
-        add(SessionGrantList(snapshot.grants, enabled: connected && !busy) { [weak self] grant in
-            self?.endGrant(grant)
-        })
-        add(PanelRule())
-        // Also standing authority, so always shown. Turning it on needs Touch ID; turning it off only removes authority.
-        add(RemotePanel(snapshot.remote, decisions: snapshot.remoteDecisions, canTurnOn: connected && keyReady && !busy, canTurnOff: connected && !busy,
-                        turnOn: { [weak self] in self?.turnOnRemote() }, turnOff: { [weak self] in self?.turnOffRemote() }))
-        add(PanelRule())
-        add(RememberedSigninList(snapshot.rememberedSignins, enabled: connected && keyReady && !busy) { [weak self] site in
-            self?.revokeSignin(site)
-        })
-        add(PanelRule())
-        add(RememberedSendList(snapshot.rememberedSends, enabled: connected && keyReady && !busy) { [weak self] rule in
-            self?.revokeSend(rule)
-        })
-        add(PanelRule())
-        add(RememberedUploadList(uploads: snapshot.rememberedUploads, enabled: connected && keyReady && !busy) { [weak self] site in
-            self?.revokeUpload(site)
-        })
-    }
-    // ---------------------------------------------------------------- KIND-SETTINGS
-    private var kindsDraft: KindsDraft? { snapshot.kinds.map { KindsDraft(base: $0, edits: kindsEdits) } }
-    private static func previewKey(_ draft: KindsDraft) -> String { kindsCanonical(draft.base.switches) + "\u{0}" + draft.canonical }
-    private var kindsLoosens: Bool? {
-        guard let draft = kindsDraft, let preview = kindsPreview, preview.key == Self.previewKey(draft) else { return nil }
-        return preview.loosens
-    }
-    private func setKindMode(_ kind: String, _ mode: String) {
-        kindsEdits.modes[kind] = mode; kindsError = nil; renderApprovals()
-    }
-    private func toggleKindSites(_ kind: String) {
-        if kindsExpanded.contains(kind) { kindsExpanded.remove(kind) } else { kindsExpanded.insert(kind) }
-        renderApprovals()
-    }
-    private func resetKinds() {
-        guard let base = snapshot.kinds else { return }
-        kindsEdits = KindsDraft.reset(base); kindsError = nil; renderApprovals()
-    }
-    /// A switch's own site waits for Save; a remembered upload or sign-in site is revoked at once, as its list does.
-    private func removeKindSite(_ entry: KindSwitch, _ site: String) {
-        switch entry.sitesFrom {
-        case nil: kindsEdits.removed[entry.kind, default: []].insert(site); kindsError = nil; renderApprovals()
-        case "uploads.remember": revokeUpload(site)
-        case "signin.remember": revokeSignin(site)
-        default: break
-        }
-    }
-    /// Asks the broker whether the edits on screen let agents do more, once per distinct edit.
-    private func requestKindsPreview(_ draft: KindsDraft) {
-        let key = Self.previewKey(draft)
-        guard draft.changed, connected, kindsPreview?.key != key, kindsPreviewing != key else { return }
-        kindsPreviewing = key
-        model.queue.async { [weak self] in
-            guard let self else { return }
-            let result = Result { try KindsSave.preview(draft, call: { try self.model.client.call($0, $1) }) }
-            DispatchQueue.main.async {
-                if self.kindsPreviewing == key { self.kindsPreviewing = nil }
-                switch result {
-                case .success(let preview): self.kindsPreview = (key, preview.loosens)
-                case .failure(let error): self.kindsError = error.localizedDescription
-                }
-                self.renderApprovals()
-            }
-        }
-    }
-    private func kindsSaved(_ draft: KindsDraft) {
-        if kindsEdits == draft.edits { kindsEdits = KindsEdits() }
-        kindsError = nil; kindsPreview = nil
-    }
-    /// KIND-SIGNED: one Save. Touch ID only when the broker says the change lets agents do more; KindsSave previews
-    /// again and signs exactly the settings shown, or sends none when the change only takes authority away.
-    private func saveKinds() {
-        guard let draft = kindsDraft, draft.changed, let loosens = kindsLoosens, connected, !busy else { return }
-        let call: KindsSave.Call = { [unowned self] in try self.model.client.call($0, $1) }
-        if loosens {
-            authenticated(reason: KindWords.loosened(draft)) { [self] context in
-                do {
-                    _ = try KindsSave.save(draft, call: call, sign: { try self.keys.sign($0, context: context).signature })
-                    DispatchQueue.main.async { self.kindsSaved(draft) }
-                } catch {
-                    // Shown in the pane; the edits stay, nothing is marked saved. The preview is asked again, so a
-                    // refusal caused by settings that changed meanwhile is not repeated from a stale answer.
-                    let message = error.localizedDescription
-                    DispatchQueue.main.async { self.kindsError = message; self.kindsPreview = nil; self.renderApprovals() }
-                }
-            }
-            return
-        }
-        busy = true; errorText = nil; render()
-        model.queue.async { [self] in
-            let result = Result { try KindsSave.save(draft, call: call, sign: nil) }
-            model.refresh()
-            DispatchQueue.main.async {
-                switch result {
-                case .success: self.kindsSaved(draft)
-                case .failure(let error): self.kindsError = error.localizedDescription; self.kindsPreview = nil
-                }
-                self.busy = false; self.render()
-            }
-        }
+        if state.requestedID != requestedID { state.requestedID = requestedID }
+        if requestedID != nil && state.tab(.window) != .now { state.tabs[.window] = .now }
     }
 
+    // ---------------------------------------------------------------- notifications and decisions
     static func bannerID(_ who: String) -> String { "agent:" + who }
     static let chromeBannerID = "gaddi:chrome-recovery"
     static func ownerBannerID(_ id: String) -> String { "owner:" + id }
@@ -524,8 +315,13 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
         render()
     }
 
+    /// SHEET-CLEAR: before macOS draws a Touch ID sheet, or Gaddi an alert, the menu bar panel closes. At its menu level
+    /// it would cover an alert, and kept open behind a sheet it would stay floating, no longer key, with nothing left to
+    /// close it. The window is a normal window and stays.
+    private func clearForSheet() { menuPanel?.dismiss() }
     private func authenticated(reason: String, operation: @escaping (LAContext) throws -> Void) {
         guard connected && keyReady && !busy else { return }
+        clearForSheet()
         errorText = nil
         busy = true; render()
         authenticate(reason: reason) { [weak self] result in
@@ -564,17 +360,8 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
             prompt = "\(action) \(approval.kind): \(approval.detail)"
         }
         authenticated(reason: prompt) { [self] context in
-            let list = try model.client.call("approvals.list")
-            let current = (list["pending"] as? [JSONObject] ?? [])
-                .filter { $0["status"] as? String == "pending" }.compactMap(Approval.init).first { $0.id == approval.id }
-            // The facts approved on screen must still be pending and unchanged after
-            // authentication. No new action may inherit a prompt for an earlier one.
-            guard let current, !current.expired, current == approval else { throw AppError("This approval has expired, changed or already been resolved") }
-            let ts = Int64(Date().timeIntervalSince1970 * 1000)
-            let message = try current.signingMessage(verb: verb, timestamp: ts, remember: remember)
-            let signed = try keys.sign(message, context: context)
-            _ = try model.client.call("approval.\(verb)", ["id": approval.id, "remember": remember,
-                "proof": ["ts": ts, "sig": signed.signature.base64EncodedString()]])
+            try Decider(call: { try self.model.client.call($0, $1) })
+                .decide(approval, verb: verb, remember: remember, sign: { try self.keys.sign($0, context: context).signature })
         }
     }
     /// One Touch ID for a whole group from one agent. Each request is still signed on its own, and only if it is
@@ -690,7 +477,11 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
         alert.informativeText = "The key waiting has the fingerprint \(shortFingerprint(candidate)). Check that your phone approver shows the same digits.\n\nIt will then be able to approve uploads, posts and deletes on the pages an agent names, and session grants of up to 2 hours. Payments, purchases, sign-in, security pages and sending messages stay Touch ID only."
         alert.addButton(withTitle: "Turn on with Touch ID")
         alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        clearForSheet()
+        alerting = true
+        let answer = alert.runModal()
+        alerting = false
+        guard answer == .alertFirstButtonReturn else { return }
         authenticated(reason: "Turn on approving from your phone for the key \(shortFingerprint(candidate))") { [self] context in
             // What he confirmed must still be what is waiting after he authenticates.
             let current = try model.client.call("remote.status")
@@ -753,5 +544,86 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
             _ = try model.client.call("signin.revoke", ["site": site,
                 "proof": ["ts": ts, "sig": signed.signature.base64EncodedString()]])
         }
+    }
+
+    // ---------------------------------------------------------------- what the views ask for
+    private func actions() -> GaddiActions {
+        var a = GaddiActions()
+        a.decide = { [weak self] approval, verb in self?.decide(approval, verb: verb) }
+        a.decideAll = { [weak self] approvals, verb in self?.decideAll(approvals, verb: verb) }
+        a.zone = { [weak self] approval in self?.makeZone(approval) }
+        a.endGrant = { [weak self] grant in self?.endGrant(grant) }
+        a.showNotice = { [weak self] notice in self?.showNoticeTab(notice) }
+        a.revokeSignin = { [weak self] site in self?.revokeSignin(site) }
+        a.revokeUpload = { [weak self] site in self?.revokeUpload(site) }
+        a.revokeSend = { [weak self] rule in self?.revokeSend(rule) }
+        a.removeZone = { [weak self] site in self?.removeZone(site) }
+        a.endSandbox = { [weak self] site in self?.removeSandbox(site) }
+        a.remoteOn = { [weak self] in self?.turnOnRemote() }
+        a.remoteOff = { [weak self] in self?.turnOffRemote() }
+        a.tighten = { [weak self] draft in self?.tighten(draft) }
+        a.save = { [weak self] in self?.saveStaged() }
+        a.openWindow = { [weak self] in self?.menuPanel?.dismiss(); self?.requestedID = nil; self?.openApprovals() }
+        a.quit = { [weak self] in self?.quit() }
+        return a
+    }
+    /// STAGED: the tightenings and Save run in StagedHost, the same code tests/app/staged.swift drives.
+    private lazy var stagedHost = StagedHost(state: state, hooks: StagedHost.Hooks(
+        call: { [unowned self] in try self.model.client.call($0, $1) },
+        work: { [unowned self] block in self.model.queue.async(execute: block) },
+        main: { block in DispatchQueue.main.async(execute: block) },
+        refresh: { [unowned self] in self.model.refresh() },
+        showAll: { [unowned self] in
+            // STAGED-WORDS: the sheet will say "listed in Gaddi", and the panel closes for the sheet (SHEET-CLEAR), so
+            // the list is shown in the window.
+            if self.menuPanel?.isVisible == true { self.menuPanel?.dismiss(); self.requestedID = nil; self.openApprovals() }
+        },
+        authenticated: { [unowned self] reason, operation in
+            self.authenticated(reason: reason) { context in
+                try operation { try self.keys.sign($0, context: context).signature }
+            }
+        }))
+    private func tighten(_ draft: KindsDraft) { stagedHost.tighten(draft) }
+    private func saveStaged() { stagedHost.save() }
+    /// OWNER-NEEDED: shows the tab and nothing else, as a click on its banner does.
+    private func showNoticeTab(_ notice: OwnerNotice) {
+        guard notice.id.hasPrefix("own-"), approvalRequestID(notice.id) != nil else { return }
+        model.queue.async { [weak self] in
+            do { _ = try self?.model.client.call("owner.show", ["id": notice.id]) }
+            catch { diagnostic("Owner notice tab not shown: \(error.localizedDescription)") }
+        }
+    }
+    /// More's About tile: whether the extension is connected (bridge.status, a read the broker does not audit).
+    private func readExtension() {
+        model.queue.async { [weak self] in
+            guard let self else { return }
+            let connected = (try? self.model.client.call("bridge.status"))?["connected"] as? Bool
+            DispatchQueue.main.async { if self.state.extensionConnected != connected { self.state.extensionConnected = connected } }
+        }
+    }
+
+    // ---------------------------------------------------------------- the menu bar panel
+    /// The status item toggles the panel. It takes the keyboard without activating Gaddi and closes on Escape,
+    /// Command-W or a click elsewhere; the window is opened from it, never instead of it.
+    @objc private func togglePanel() {
+        if let panel = menuPanel, panel.isVisible { panel.dismiss(); return }
+        guard let button = statusItem.button, let anchor = button.window else { return }
+        let screen = anchor.screen ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let height = min(visible.height - 24, 640)
+        let host = NSHostingView(rootView: GaddiView(state: state, surface: .panel, height: height))
+        let panel = menuPanel ?? MenuPanel(content: host)
+        if menuPanel == nil {
+            panel.keepOpen = { [weak self] in self?.busy == true || self?.alerting == true }
+            panel.onClose = { [weak self] in self?.state.cancelDrag() }
+            menuPanel = panel
+        } else if let frame = panel.contentView, let old = frame.subviews.first as? NSHostingView<GaddiView> {
+            old.rootView = GaddiView(state: state, surface: .panel, height: height)
+        }
+        state.opened(.panel)
+        let itemFrame = anchor.convertToScreen(button.convert(button.bounds, to: nil))
+        let x = min(max(itemFrame.midX - Metrics.panelWidth / 2, visible.minX + 8), visible.maxX - Metrics.panelWidth - 8)
+        panel.setFrame(NSRect(x: x, y: itemFrame.minY - 6 - height, width: Metrics.panelWidth, height: height), display: true)
+        panel.makeKeyAndOrderFront(nil)
     }
 }

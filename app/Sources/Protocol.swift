@@ -284,6 +284,7 @@ struct KindsView: Equatable {
     let switches: [KindSwitch]
     /// The kinds that always ask and have no setting (money, send, account, extension, custom).
     let alwaysAsks: [String]
+    let alwaysAsked: [String: Int]
     init?(_ object: JSONObject) {
         guard let rows = object["switches"] as? [Any], !rows.isEmpty else { return nil }
         let switches = rows.compactMap(KindSwitch.init)
@@ -291,6 +292,14 @@ struct KindsView: Equatable {
         guard switches.count == rows.count, Set(switches.map(\.kind)).count == switches.count else { return nil }
         let fixed = (object["alwaysAsks"] as? [Any] ?? []).compactMap { ($0 as? JSONObject)?["kind"] as? String }
         self.switches = switches; alwaysAsks = fixed
+        // Display only: how often each of those asked in the last seven days, for its flag.
+        var counts: [String: Int] = [:]
+        for row in object["alwaysAsks"] as? [Any] ?? [] {
+            guard let row = row as? JSONObject, let kind = row["kind"] as? String, let asked = row["asked7d"] as? NSNumber,
+                  CFGetTypeID(asked) != CFBooleanGetTypeID(), asked.intValue >= 0 else { continue }
+            counts[kind] = asked.intValue
+        }
+        alwaysAsked = counts
     }
     var allowed: [KindSwitch] { switches.filter { $0.mode == "allow" } }
 }
@@ -323,7 +332,9 @@ struct KindsEdits: Equatable {
     var modes: [String: String] = [:]
     /// Sites taken off a switch's own list (never the remembered upload and sign-in lists, which have their own revoke).
     var removed: [String: Set<String>] = [:]
-    var isEmpty: Bool { modes.isEmpty && removed.isEmpty }
+    /// Sites put on a switch's own list (staged until Save; never the remembered upload and sign-in lists).
+    var added: [String: Set<String>] = [:]
+    var isEmpty: Bool { modes.isEmpty && removed.isEmpty && added.isEmpty }
 }
 struct KindsDraft: Equatable {
     let base: KindsView
@@ -333,6 +344,7 @@ struct KindsDraft: Equatable {
             var shown = entry
             if let mode = edits.modes[entry.kind] { shown.mode = mode }
             if entry.listed, let gone = edits.removed[entry.kind] { shown.sites = entry.sites.filter { !gone.contains($0) } }
+            if entry.listed, let more = edits.added[entry.kind] { shown.sites += more.subtracting(shown.sites).sorted() }
             return shown
         }
     }
