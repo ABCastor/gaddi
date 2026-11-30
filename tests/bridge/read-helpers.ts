@@ -39,6 +39,7 @@ const PAGE = `<!doctype html><title>Helpers fixture</title>
 <details id="det"><summary id="sum">More</summary><p id="inside">in</p></details>
 <details id="deto" open><summary>Open</summary><p id="insideo">in</p></details>
 <p id="hid" hidden>h</p><div id="host"></div><div id="hosthidden" style="display:none"></div><div id="odd"></div>
+<div id="noslot"><span id="unslotted">not drawn</span></div><div id="slotoff"><span id="slothidden">in a hidden slot</span></div><div id="sloton"><span id="slotted">drawn</span></div>
 </section>
 <form id="f" action="/submitted" method="post"><input id="q" name="q" value="v"><button id="pay" type="submit">Pay now</button></form>
 <a id="link" href="/navigated">Go</a>
@@ -50,6 +51,9 @@ document.getElementById('f').addEventListener('submit', () => hit('submit'));
 for (const id of ${JSON.stringify(ODD)}) { const i = document.createElement('i'); i.id = id; i.textContent = 'odd'; document.getElementById('odd').append(i); }
 document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<p id="in-shadow" class="a"><span id="deep">d</span></p><slot></slot>';
 document.getElementById('hosthidden').attachShadow({ mode: 'open' }).innerHTML = '<span id="hs">hs</span>';
+document.getElementById('noslot').attachShadow({ mode: 'open' }).innerHTML = '<i>shadow only</i>';
+document.getElementById('slotoff').attachShadow({ mode: 'open' }).innerHTML = '<div style="display:none"><slot></slot></div>';
+document.getElementById('sloton').attachShadow({ mode: 'open' }).innerHTML = '<b><slot></slot></b>';
 window.app = { state: { n: 1 }, get armed() { hit('getter'); return true; } };
 window.later = new Promise(resolve => setTimeout(resolve, 50));
 </script>`;
@@ -122,7 +126,7 @@ try {
   const settle = () => new Promise(resolve => setTimeout(resolve, 300));
 
   // Each helper against its native call, over every element of the page (shadow trees included) and every selector.
-  const ALL = "[...document.querySelectorAll('*'), ...document.querySelector('#host').shadowRoot.querySelectorAll('*'), ...document.querySelector('#hosthidden').shadowRoot.querySelectorAll('*')]";
+  const ALL = "[...document.querySelectorAll('*'), ...document.querySelector('#host').shadowRoot.querySelectorAll('*'), ...document.querySelector('#hosthidden').shadowRoot.querySelectorAll('*'), ...['noslot', 'slotoff', 'sloton'].flatMap(id => [...document.querySelector('#' + id).shadowRoot.querySelectorAll('*')])]";
   const SELECTORS = ['li', '.a', 'ul > li', 'section li:first-child', '#items', ':not(li)', '[data-x]', 'p, span', 'li + li', 'body *',
     'html', 'li[', '#dup', 'span:only-child', 'section p', 'p > span', 'details > p', '[id="dup"]', '*'];
   const each = (op: string, body: string) => `const all = ${ALL}; const op = ${op}; ${body}`;
@@ -208,6 +212,7 @@ try {
     ["gaddi.byId('total').textContent", '42.00'],
     ['gaddi.url(location.href).pathname', '/dir/page.html'],
     ["gaddi.visible(gaddi.byId('none'))", false],
+    ["['unslotted', 'slothidden', 'slotted'].map(id => gaddi.visible(gaddi.byId(id)))", [false, false, true]],
     ['const f = () => 1; f()', 1],
     ['window.innerWidth > 0', true],
   ];

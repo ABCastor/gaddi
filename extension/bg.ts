@@ -144,7 +144,7 @@ const PAGE_TASK_TIMEOUT_MS = 25000;
 // What an agent reads when its script would have changed something (EVAL-READONLY). The engine does not say which call.
 // It names the helpers every read carries (EVAL-READ-HELPERS); it is an error text, not the tool description.
 const EVAL_READ_ONLY = 'EVAL_READ_ONLY: eval only reads, and Chrome stopped this script as a possible change to the page or the network'
-  + ' (a click, submit, event, navigation, request, storage, timer, or an assignment outside the script). Nothing ran.'
+  + ' (a click, submit, event, navigation, request, storage, timer, or an assignment outside the script). Nothing changed.'
   + ' Some reads count too. Every read has helpers that pass: gaddi.byId(id), gaddi.closest(el, sel), gaddi.matches(el, sel),'
   + ' gaddi.assign({}, ...objects) for Object.assign or object spread, gaddi.fromEntries(pairs), gaddi.url(href) for new URL,'
   + ' gaddi.visible(el) for checkVisibility. Use const or let and arrow functions, not var or function declarations;'

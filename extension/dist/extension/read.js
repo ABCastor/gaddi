@@ -111,7 +111,10 @@ function readHelpers() {
         if ((options.checkVisibilityCSS || options.visibilityProperty) && own.visibility !== 'visible')
             return false;
         let child = null;
-        for (let at = node; at; child = at, at = at.parentElement ?? (at.parentNode?.host ?? null)) {
+        // (Up the tree as it is drawn: a child of a shadow host is drawn where its slot is, and not at all without one.)
+        for (let at = node; at; child = at, at = at.assignedSlot ?? at.parentElement ?? (at.parentNode?.host ?? null)) {
+            if (at.parentElement?.shadowRoot && !at.assignedSlot)
+                return false;
             const style = getComputedStyle(at);
             if (style.display === 'none')
                 return false;
@@ -125,7 +128,7 @@ function readHelpers() {
         return true;
     };
     // new URL, as plain parts: absolute, or resolved against base (default the document's). Not a full URL parser: no
-    // percent-encoding, IDNA or IPv6 normalisation.
+    // percent-encoding, IDNA or IPv6 normalisation, and it throws on what it could read differently from a browser.
     const DEFAULT_PORTS = { 'http:': '80', 'https:': '443', 'ws:': '80', 'wss:': '443', 'ftp:': '21' };
     const PARTS = /^([a-z][a-z\d+.-]*:)(?:\/\/(?:([^:@/?#]*)(?::([^@/?#]*))?@)?(\[[^\]]*\]|[^:/?#]*)(?::(\d*))?)?([^?#]*)(\?[^#]*)?(#.*)?$/i;
     const dotless = (path) => {
@@ -147,9 +150,44 @@ function readHelpers() {
     catch {
         return text;
     } };
+    // A wrong host is worse than no answer: what a browser reads differently from these plain parts is refused, not
+    // guessed (a backslash, a tab or line break, a web scheme without //, more than one @, a host that is escaped, not
+    // ASCII or a number in any form but a plain dotted address, a port that is not plain digits, an escaped dot in the
+    // path, blob:).
+    const CANONICAL_ADDRESS = /^(?:(?:0|[1-9]\d{0,2})\.){3}(?:0|[1-9]\d{0,2})$/;
+    const plain = (text) => {
+        const no = (why) => { throw new TypeError(`gaddi.url: ${why}; compare the address as text instead`); };
+        if (/[\\\t\n\r]/.test(text))
+            no('a backslash, tab or line break is read differently by browsers');
+        const at = /^([a-z][a-z\d+.-]*:)?(\/\/([^/?#]*))?([^?#]*)/i.exec(text);
+        const scheme = (at[1] ?? '').toLowerCase(), authority = at[3];
+        if (scheme === 'blob:')
+            no('blob: addresses are not supported');
+        if (scheme && (scheme in DEFAULT_PORTS || scheme === 'file:') && at[2] === undefined)
+            no('a web address without // is read differently by browsers');
+        if (/%2e/i.test(at[4] ?? ''))
+            no('an escaped dot in the path is not supported');
+        if (authority === undefined)
+            return;
+        if (/[%\s]|[^\x00-\x7f]/.test(authority))
+            no('an escaped or non-ASCII host is not supported');
+        if (authority.split('@').length > 2)
+            no('more than one @ before the host');
+        const hostPort = authority.slice(authority.lastIndexOf('@') + 1);
+        if (hostPort.startsWith('['))
+            return;
+        const colon = hostPort.indexOf(':'), host = (colon < 0 ? hostPort : hostPort.slice(0, colon)).replace(/\.$/, ''), port = colon < 0 ? '' : hostPort.slice(colon + 1);
+        if (!/^(?:0|[1-9]\d*)?$/.test(port))
+            no('a port that is not plain digits');
+        const last = host.slice(host.lastIndexOf('.') + 1);
+        if (/^(?:\d+|0x[\da-f]*)$/i.test(last) && !CANONICAL_ADDRESS.test(host))
+            no('a numeric host that is not a plain dotted address');
+    }; /* READ_URL_PLAIN_TEST_POINT */
     const url = (href, base = document.baseURI) => {
         let text = String(href).trim();
+        plain(text);
         if (!/^[a-z][a-z\d+.-]*:/i.test(text)) {
+            plain(String(base).trim());
             const at = PARTS.exec(String(base).trim());
             if (!at || at[4] === undefined)
                 throw new TypeError('gaddi.url: invalid base');
@@ -168,6 +206,7 @@ function readHelpers() {
             else
                 text = `${origin}${basePath.slice(0, basePath.lastIndexOf('/') + 1)}${text}`;
         }
+        plain(text);
         const at = PARTS.exec(text);
         if (!at)
             throw new TypeError('gaddi.url: invalid URL');
@@ -218,6 +257,57 @@ const METHOD = new RegExp(`(?<![\\w$])(${RECEIVER})\\.(getElementById|closest|ma
 const OBJECT = /(?<![\w$])Object\.(assign|fromEntries)\(/g;
 const KEYWORDS = new Set(['return', 'typeof', 'void', 'await', 'yield', 'case', 'in', 'of', 'delete', 'throw', 'else', 'do', 'instanceof']);
 const HELPER = { getElementById: 'byId', closest: 'closest', matches: 'matches', assign: 'assign', fromEntries: 'fromEntries' };
+// Which characters of a read are inside a string, a template literal or a comment, and the read with its comments
+// blanked. Undefined when the read holds what plain text cannot tell apart (a regular-expression literal): such a
+// read is not rewritten at all.
+const layout = (code) => {
+    const inside = new Uint8Array(code.length), bare = code.split('');
+    const mark = (from, to, blank) => { for (let k = from; k < to; k++) {
+        inside[k] = 1;
+        if (blank && bare[k] !== '\n')
+            bare[k] = ' ';
+    } };
+    let last = '';
+    for (let i = 0; i < code.length;) {
+        const c = code[i], next = code[i + 1];
+        if (c === '/' && (next === '/' || next === '*')) {
+            let end = next === '/' ? code.indexOf('\n', i) : code.indexOf('*/', i + 2);
+            end = end < 0 ? code.length : next === '/' ? end : end + 2;
+            mark(i, end, true);
+            i = end;
+        }
+        else if (c === '/') {
+            // A slash is a division only after a value: a name that is not a keyword, a number, or a closing ) or ].
+            const before = bare.slice(Math.max(0, i - 40), i).join('').trimEnd(), word = /[\w$]+$/.exec(before)?.[0];
+            if (!(word ? !KEYWORDS.has(word) : last === ')' || last === ']'))
+                return undefined;
+            last = c;
+            i++;
+        }
+        else if (c === "'" || c === '"') {
+            let end = i + 1;
+            while (end < code.length && code[end] !== c && code[end] !== '\n')
+                end += code[end] === '\\' ? 2 : 1;
+            end = Math.min(end + 1, code.length);
+            mark(i, end, false);
+            i = end;
+            last = c;
+        }
+        else if (c === '`') {
+            // From the first backtick to the last: what templates hold between them is not told apart.
+            const end = Math.max(code.lastIndexOf('`'), i) + 1;
+            mark(i, end, false);
+            i = end;
+            last = c;
+        }
+        else {
+            if (!/\s/.test(c))
+                last = c;
+            i++;
+        }
+    }
+    return { inside, bare: bare.join('') };
+};
 // Whether what stands before a match leaves it a whole expression of its own.
 const standsAlone = (before) => {
     const text = before.trimEnd(), last = text.at(-1);
@@ -227,11 +317,13 @@ const standsAlone = (before) => {
         return KEYWORDS.has(/[\w$]+$/.exec(text)[0]);
     return !'.)]}\'"`'.includes(last);
 };
-const lets = (code) => {
+const lets = (code, inside) => {
     const starts = [];
     let depth = 0;
     for (let i = 0; i < code.length; i++) {
         const c = code[i];
+        if (inside[i])
+            continue;
         if (c === '{' || c === '(' || c === '[')
             depth++;
         else if (c === '}' || c === ')' || c === ']')
@@ -245,7 +337,8 @@ const lets = (code) => {
     }
     if (!starts.length || /\bfunction\b|=>/.test(code))
         return undefined;
-    const names = starts.map(at => /^var\s+([A-Za-z_$][\w$]*)\s*(=|;|\n|$)/.exec(code.slice(at))?.[1]);
+    // (With an initialiser only: `var name;` reads a page global of that name, `let name;` would hide it.)
+    const names = starts.map(at => /^var\s+([A-Za-z_$][\w$]*)\s*=(?!=)/.exec(code.slice(at))?.[1]);
     if (names.some(name => !name) || new Set(names).size !== names.length)
         return undefined;
     let out = code;
@@ -256,15 +349,47 @@ const lets = (code) => {
 // The read rewritten to use the helpers, or undefined when no rewrite applies. A receiver can hold another call to
 // rewrite (document.getElementById('a').closest('b')), so the calls are rewritten until nothing changes; a helper
 // call already written (gaddi.closest) is never itself a receiver.
+// Invariant: a rewrite never changes a string, a template, a regular expression or a comment. A read where a
+// rewritable call is written inside one of those (or that holds a regular-expression literal, which plain text
+// cannot delimit) is not rewritten at all: its first refusal stands. Nor is a very long read (the matching is not
+// linear in a long dotted chain).
+export const REWRITE_LIMIT = 20000;
 export function rewriteRead(expression) {
+    if (expression.length > REWRITE_LIMIT)
+        return undefined;
     let out = expression;
     for (let pass = 0; pass < 20; pass++) {
-        const before = out;
-        out = out.replace(METHOD, (match, receiver, method, offset, whole) => receiver === 'gaddi' || !standsAlone(whole.slice(0, offset)) ? match : `gaddi.${HELPER[method]}(${receiver}, `);
-        out = out.replace(OBJECT, (match, method, offset, whole) => !standsAlone(whole.slice(0, offset)) ? match : `gaddi.${HELPER[method]}(`);
+        const before = out, at = layout(out);
+        if (!at)
+            return undefined;
+        let literal = false;
+        out = out.replace(METHOD, (match, receiver, method, offset) => {
+            if (at.inside[offset] || at.inside[offset + receiver.length] /* REWRITE_LITERAL_TEST_POINT */) {
+                literal = true;
+                return match;
+            }
+            return receiver === 'gaddi' || !standsAlone(at.bare.slice(0, offset)) ? match : `gaddi.${HELPER[method]}(${receiver}, `;
+        });
+        if (literal)
+            return undefined;
+        const now = layout(out);
+        if (!now)
+            return undefined;
+        out = out.replace(OBJECT, (match, method, offset) => {
+            if (now.inside[offset] /* REWRITE_LITERAL_TEST_POINT */) {
+                literal = true;
+                return match;
+            }
+            return !standsAlone(now.bare.slice(0, offset)) ? match : `gaddi.${HELPER[method]}(`;
+        });
+        if (literal)
+            return undefined;
         if (out === before)
             break;
     }
-    out = lets(out) ?? out;
+    const at = layout(out);
+    if (!at)
+        return undefined;
+    out = lets(out, at.inside) ?? out;
     return out === expression ? undefined : out;
 }

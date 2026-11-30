@@ -10,7 +10,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/gaddi-read-mutants.XXXXXX")
 trap '/bin/rm -rf "$work"' EXIT # Only this run's disposable mutated copies.
 
 # The rewrite without its "stands alone" test: a receiver that is part of a longer expression is moved.
-sed 's/if (!standsAlone(whole.slice(0, offset))) return match;//; s/receiver === .gaddi. || !standsAlone(whole.slice(0, offset))/receiver === '"'gaddi'"'/' \
+sed 's/return !standsAlone(now.bare.slice(0, offset)) ? match : /return /; s/receiver === .gaddi. || !standsAlone(at.bare.slice(0, offset))/receiver === '"'gaddi'"'/' \
   extension/read.ts >"$work/read.ts"
 if cmp -s extension/read.ts "$work/read.ts"; then echo 'FAIL read rewrite mutation point not found'; exit 1; fi
 log=tests/.state/logs/read-rewrite-falsified.log
@@ -18,6 +18,24 @@ if GADDI_READ_MODULE="$work/read.ts" node tests/bridge/read-rewrite.ts >"$log" 2
   cat "$log"; echo 'FAIL read rewrite mutation did not fail ASSERT_REWRITE_EXACT'; exit 1
 fi
 echo 'FALSIFIED read rewrite: moving a receiver that is part of a longer expression fails ASSERT_REWRITE_EXACT'
+
+# The rewrite without its literal test: a call written inside a string is rewritten, which changes a value.
+sed 's#at.inside\[offset\] || at.inside\[offset + receiver.length\] /\* REWRITE_LITERAL_TEST_POINT \*/#false#; s#now.inside\[offset\] /\* REWRITE_LITERAL_TEST_POINT \*/#false#' extension/read.ts >"$work/read.ts"
+if cmp -s extension/read.ts "$work/read.ts"; then echo 'FAIL read rewrite literal mutation point not found'; exit 1; fi
+log=tests/.state/logs/read-rewrite-literal-falsified.log
+if GADDI_READ_MODULE="$work/read.ts" node tests/bridge/read-rewrite.ts >"$log" 2>&1 || ! rg -q 'AssertionError.*ASSERT_REWRITE_EXACT' "$log"; then
+  cat "$log"; echo 'FAIL read rewrite literal mutation did not fail ASSERT_REWRITE_EXACT'; exit 1
+fi
+echo 'FALSIFIED read rewrite: rewriting a call written inside a string fails ASSERT_REWRITE_EXACT'
+
+# gaddi.url without its refusals: it answers with another host than a browser reads.
+sed 's#^    plain(text);$##; s#^      plain(String(base).trim());$##' extension/read.ts >"$work/read.ts"
+if cmp -s extension/read.ts "$work/read.ts"; then echo 'FAIL read url mutation point not found'; exit 1; fi
+log=tests/.state/logs/read-url-falsified.log
+if GADDI_READ_MODULE="$work/read.ts" node tests/bridge/read-rewrite.ts >"$log" 2>&1 || ! rg -q 'AssertionError.*ASSERT_READ_URL_SURE' "$log"; then
+  cat "$log"; echo 'FAIL read url mutation did not fail ASSERT_READ_URL_SURE'; exit 1
+fi
+echo 'FALSIFIED read url: answering for an address a browser reads differently fails ASSERT_READ_URL_SURE'
 
 # The built extension with a second try evaluated without the check: the path check must see it.
 mkdir -p "$work/dist" && cp extension/dist/extension/bg.js extension/dist/extension/read.js "$work/dist/"

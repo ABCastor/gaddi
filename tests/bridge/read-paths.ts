@@ -21,6 +21,14 @@ for (const call of calls) {
   } else if (!/^readEvaluation\(rewritten\) \/\* EVAL_REWRITE_TEST_POINT \*\/\)/.test(call)) problems.push(`a read evaluated another way: ${call}`);
 }
 if (calls.length !== 2) problems.push(`expected two evaluations in the eval branch, found ${calls.length}`);
+// A tripwire, not a proof (the proof is the real-page check ASSERT_READ_HELPERS_CONFINED): outside comments, the eval
+// branch names no debugger method but those two calls, however it is quoted, and never reaches the debugger directly.
+const code = branch.split('\n').filter(line => !line.trim().startsWith('//')).join('\n');
+const named = [...code.matchAll(/\b(?:Runtime|Debugger|Page|DOM|Target)\.[A-Za-z]+/g)].map(match => match[0]);
+if (named.length !== 2 || named.some(name => name !== 'Runtime.evaluate')) problems.push(`the eval branch names other debugger methods: ${named.join(', ')}`);
+if (/sendCommand|chrome\.debugger/.test(code)) problems.push('the eval branch reaches the debugger directly');
+if (/throwOnSideEffect/.test(code)) problems.push('the eval branch sets throwOnSideEffect itself');
+if (/throwOnSideEffect\s*:(?!\s*true\b)/.test(bg + read)) problems.push('throwOnSideEffect is set to something other than true');
 if (/throwOnSideEffect:\s*false/.test(bg + read)) problems.push('throwOnSideEffect: false appears');
 const made = /export const readEvaluation = \(expression\) => \(\{([^]*?)\}\);/.exec(read)?.[1] ?? '';
 if (!/^ expression: readSource\(expression\), returnByValue: true, awaitPromise: true, timeout: 10000,\s*throwOnSideEffect: true \/\* EVAL_READONLY_TEST_POINT \*\/ $/.test(made))
