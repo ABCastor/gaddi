@@ -249,7 +249,7 @@ struct AlwaysAsksTile: View {
                             Spacer(minLength: 4)
                             LockFlags(kind: kind, state: state)
                         }
-                        .padding(.leading, 16)
+                        // The lock stands in the chevron's column and the name on the kind names' edge.
                         .frame(minHeight: 20)
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel("\(KindWords.name(kind)) always asks")

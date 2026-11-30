@@ -149,6 +149,7 @@ struct SaveBar: View {
                 GButton("Discard", style: .plain, enabled: !state.busy) { state.discard() }
                 GButton("Save with Touch ID", style: .filled, symbol: "touchid", enabled: state.canSave, action: state.actions.save)
             }
+            // A reading measure: in a wide window the list keeps to about 90 characters a line.
             VStack(alignment: .leading, spacing: 3) {
                 ForEach(Array(shown.enumerated()), id: \.offset) { _, change in
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -163,6 +164,7 @@ struct SaveBar: View {
                     .padding(.leading, -6)
                 }
             }
+            .frame(maxWidth: 620, alignment: .leading)
             if state.tightening > 0 { Words("Saving waits until your last removal has reached Gaddi.", size: 11, color: CF.quiet) }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)

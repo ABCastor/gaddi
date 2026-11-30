@@ -1,48 +1,73 @@
+// The README's approval picture: the shipping card (ApprovalTile, app/Sources/NowTab.swift) drawn offscreen from a
+// synthetic request and a synthetic page capture. Nothing is shown on screen, and no broker, key or browser is used.
+//
+//   bash docs/media/render.sh approval
 import AppKit
+import SwiftUI
 
-// Annotate the request expiry on the shipping approval card from the disposable demo's real pending action.
-final class ExpiryAnnotation: NSView {
-    var target = NSPoint.zero
-    override func draw(_ dirtyRect: NSRect) {
-        let labelY = bounds.height - 36
-        ("Request expires at 13:10" as NSString).draw(at: NSPoint(x: 32, y: labelY),
-            withAttributes: [.font: Typeface.interface(14), .foregroundColor: Palette.ink])
-    }
-}
-
-@main struct ReadmeCapture {
+@main struct ReadmeApproval {
     static func main() throws {
-        _ = NSApplication.shared
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
         let args = CommandLine.arguments
-        let data = try Data(contentsOf: URL(fileURLWithPath: args[1]))
-        guard var object = try JSONSerialization.jsonObject(with: data) as? JSONObject else { fatalError("Invalid fixture") }
-        // Fix the expiry label so a regenerated screenshot does not change with the clock.
-        object["expiresAt"] = ISO8601DateFormatter().date(from: "2026-01-01T12:10:00Z")!.timeIntervalSince1970 * 1000
-        guard let approval = Approval(object), approval.imagePath != nil, approval.box != nil else { fatalError("Approval capture missing") }
-        Typeface.register(URL(fileURLWithPath: args[2], isDirectory: true))
-        let appearance = NSAppearance(named: .aqua)!
-        let card = ApprovalCard(approval, enabled: true) { _ in }
-        card.appearance = appearance
-        card.widthAnchor.constraint(equalToConstant: 528).isActive = true
-        card.frame = NSRect(x: 32, y: 32, width: 528, height: card.fittingSize.height)
-        card.layoutSubtreeIfNeeded()
-        let page = NSView(frame: NSRect(x: 0, y: 0, width: 592, height: card.frame.height + 116))
-        page.appearance = appearance; page.wantsLayer = true; page.addSubview(card)
-        page.layoutSubtreeIfNeeded()
-        card.setFrameSize(NSSize(width: 528, height: card.fittingSize.height))
-        page.setFrameSize(NSSize(width: 592, height: card.frame.height + 116))
-        func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
-        if let deadline = descendants(card).compactMap({ $0 as? NSTextField }).first(where: { $0.stringValue.hasPrefix("until ") }) {
-            let overlay = ExpiryAnnotation(frame: page.bounds)
-            overlay.target = deadline.convert(NSPoint(x: deadline.bounds.maxX + 5, y: deadline.bounds.midY), to: page)
-            page.addSubview(overlay)
+        guard args.count == 3 else { fatalError("usage: render <scratch directory> <output png>") }
+        let scratch = URL(fileURLWithPath: args[1], isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+
+        // A page capture as the broker stores it: a JPEG in device pixels, with the target's box in those pixels.
+        let capture = scratch.appendingPathComponent("readme-capture.jpg")
+        let width = 640, height = 300
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
+                                      hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        NSColor(white: 0.98, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: width, height: height).fill()
+        NSAttributedString(string: "Release notes 2.4", attributes: [.font: NSFont.systemFont(ofSize: 22, weight: .semibold),
+                                                                     .foregroundColor: NSColor(white: 0.15, alpha: 1)])
+            .draw(at: NSPoint(x: 40, y: 236))
+        NSColor(white: 0.86, alpha: 1).setFill()
+        for row in 0..<4 { NSRect(x: 40, y: 196 - row * 30, width: 420 - row * 50, height: 11).fill() }
+        NSColor(srgbRed: 0.13, green: 0.36, blue: 0.80, alpha: 1).setFill()
+        NSBezierPath(roundedRect: NSRect(x: 440, y: 40, width: 160, height: 44), xRadius: 8, yRadius: 8).fill()
+        NSAttributedString(string: "Publish", attributes: [.font: NSFont.systemFont(ofSize: 18, weight: .semibold), .foregroundColor: NSColor.white])
+            .draw(at: NSPoint(x: 487, y: 51))
+        NSGraphicsContext.restoreGraphicsState()
+        try bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.9])!.write(to: capture)
+
+        // A synthetic request. The expiry is fixed so the picture does not change with the clock (the time shown
+        // follows the renderer's time zone).
+        let expires = ISO8601DateFormatter().date(from: "2026-01-01T12:10:00Z")!.timeIntervalSince1970 * 1000
+        let request: JSONObject = ["id": "readme1", "kind": "click", "tab": 7, "caller": "codex", "detail": "Publish",
+            "url": "https://docs.example.com/drafts/release-notes", "reason": "verb:publish",
+            "alwaysKind": ["kind": "post", "site": "https://docs.example.com"],
+            "context": ["agent": "Codex", "chat": "Release notes", "why": "Publish the corrected notes"],
+            "allows": "This one action, once, within 10 minutes at most.", "expiresAt": expires,
+            "imagePath": capture.path, "box": ["x": 440, "y": 216, "width": 160, "height": 44]]
+        guard let approval = Approval(request) else { fatalError("Invalid fixture") }
+
+        let (png, size) = MainActor.assumeIsolated { () -> (Data, String) in
+            let appearance = NSAppearance(named: .aqua)!
+            let root = NSHostingView(rootView: ApprovalTile(approval: approval, enabled: true) { _ in }
+                .frame(width: 528).padding(24).background(CF.sunk))
+            root.appearance = appearance
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 576, height: 400), styleMask: .borderless,
+                                  backing: .buffered, defer: false)
+            window.appearance = appearance
+            window.contentView = root
+            for _ in 0..<2 {
+                root.frame = NSRect(origin: .zero, size: root.fittingSize)
+                window.setContentSize(root.fittingSize)
+                root.layoutSubtreeIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            }
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(root.bounds.width * 2), pixelsHigh: Int(root.bounds.height * 2),
+                                       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .calibratedRGB,
+                                       bytesPerRow: 0, bitsPerPixel: 0)!.retagging(with: .sRGB)!
+            rep.size = root.bounds.size
+            root.cacheDisplay(in: root.bounds, to: rep)
+            return (rep.representation(using: .png, properties: [:])!, "\(rep.pixelsWide)x\(rep.pixelsHigh)")
         }
-        let shot = page.bitmapImageRepForCachingDisplay(in: page.bounds)!
-        appearance.performAsCurrentDrawingAppearance {
-            page.layer?.backgroundColor = Palette.paper.cgColor
-            page.cacheDisplay(in: page.bounds, to: shot)
-        }
-        try shot.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: args[3]))
-        print("Rendered the current ApprovalCard, \(shot.pixelsWide)x\(shot.pixelsHigh).")
+        try png.write(to: URL(fileURLWithPath: args[2]))
+        print("Rendered the shipping approval card, \(size).")
     }
 }
