@@ -570,32 +570,19 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
         a.quit = { [weak self] in self?.quit() }
         return a
     }
-    /// STAGED: a switch turned off or a site removed goes to the broker now, with no Touch ID: it only takes authority
-    /// away. KindsSave sends it unsigned, and would refuse to send it at all if the broker said it let agents do more.
-    private func tighten(_ draft: KindsDraft) {
-        guard connected, !busy else { return }
-        let committer = Committer(call: { [unowned self] in try self.model.client.call($0, $1) })
-        model.queue.async { [self] in
-            do { try committer.tighten(draft) }
-            catch { DispatchQueue.main.async { self.state.saveError = "Not changed: \(error.localizedDescription)" } }
-            model.refresh()
-        }
-    }
-    /// STAGED: Save. One Touch ID; then every staged change is signed with the message the broker already checks.
-    private func saveStaged() {
-        let staged = state.staged
-        guard !staged.isEmpty, connected, keyReady, !busy else { return }
-        let base = snapshot.kinds
-        let committer = Committer(call: { [unowned self] in try self.model.client.call($0, $1) })
-        state.saveError = nil
-        authenticated(reason: Staging.prompt(staged)) { [self] context in
-            let refused = try committer.save(staged, base: base, sign: { try self.keys.sign($0, context: context).signature })
-            DispatchQueue.main.async {
-                if self.state.staged == staged { self.state.staged = Staged() }
-                self.state.saveError = refused.isEmpty ? nil : "Not saved: " + refused.joined(separator: "; ")
+    /// STAGED: the tightenings and Save run in StagedHost, the same code tests/app/staged.swift drives.
+    private lazy var stagedHost = StagedHost(state: state, hooks: StagedHost.Hooks(
+        call: { [unowned self] in try self.model.client.call($0, $1) },
+        work: { [unowned self] block in self.model.queue.async(execute: block) },
+        main: { block in DispatchQueue.main.async(execute: block) },
+        refresh: { [unowned self] in self.model.refresh() },
+        authenticated: { [unowned self] reason, operation in
+            self.authenticated(reason: reason) { context in
+                try operation { try self.keys.sign($0, context: context).signature }
             }
-        }
-    }
+        }))
+    private func tighten(_ draft: KindsDraft) { stagedHost.tighten(draft) }
+    private func saveStaged() { stagedHost.save() }
     /// OWNER-NEEDED: shows the tab and nothing else, as a click on its banner does.
     private func showNoticeTab(_ notice: OwnerNotice) {
         guard notice.id.hasPrefix("own-"), approvalRequestID(notice.id) != nil else { return }

@@ -54,6 +54,10 @@ final class GaddiState: ObservableObject {
     @Published var expanded: Set<String> = []
     @Published var staged = Staged()
     @Published var saveError: String?
+    /// STAGED-STALE: tightenings sent and not yet back with the broker's new view. Save waits for them.
+    @Published var tightening = 0
+    /// The Save bar's list of changes, open (it folds after three).
+    @Published var saveListOpen = false
     /// The broker's last note about Chrome (it reopened it, or needs the user), and whether the extension is connected.
     @Published var chromeNote: String?
     @Published var extensionConnected: Bool?
@@ -78,6 +82,8 @@ final class GaddiState: ObservableObject {
     var canDecide: Bool { connected && keyReady && !busy }
     var canRemove: Bool { connected && !busy }
     var canStage: Bool { connected && !busy }
+    /// STAGED-STALE: Save signs the view on screen, so it waits while a removal is on its way to the broker.
+    var canSave: Bool { canDecide && tightening == 0 }
     var kinds: KindsView? { snapshot.kinds }
     var draft: KindsDraft? { kinds.map { KindsDraft(base: $0, edits: staged.kinds) } }
     /// The requests shown on Now: the one asked for, or all of them.
@@ -181,7 +187,7 @@ final class GaddiState: ObservableObject {
         return outcome == .staged
     }
     static let dragPrefix = "gaddi-site:"
-    func discard() { withAnimation(CF.animation) { staged = Staged(); saveError = nil } }
+    func discard() { withAnimation(CF.animation) { staged = Staged(); saveError = nil; saveListOpen = false } }
 
     // ------------------------------------------------------------ order
     func ordered(_ group: String, _ ids: [String]) -> [String] {

@@ -50,11 +50,15 @@ const proofs = createProofVerifier({ publicKeyPath, usedPath: path.join(path.dir
 // What the broker heard, in order: no write of any kind before the tightening, which came unsigned.
 const rows = fs.readFileSync(record, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.method && row.method !== 'kinds.get');
 const methods = rows.map(row => row.method);
-assert.deepEqual(methods, ['kinds.preview', 'kinds.set', 'kinds.preview', 'kinds.set', 'zones.add']);
+// The scripts switch turned off; the checkout site removed; Save; two removals; a change behind the screen's back.
+// The Save after that change signed nothing, so the broker heard no write from it.
+assert.deepEqual(methods, ['kinds.preview', 'kinds.set', 'kinds.preview', 'kinds.set', 'kinds.preview', 'kinds.set', 'zones.add',
+  'kinds.preview', 'kinds.set', 'kinds.preview', 'kinds.set', 'kinds.set']);
 assert.equal(rows[1].params.proof, undefined);
+assert.deepEqual(rows.filter(row => row.method === 'kinds.set' && row.params.proof !== undefined).map(row => rows.indexOf(row)), [5]);
 assert.deepEqual(rows[1].params.kinds, fixture.tightening);
 assert.equal(kindsLoosen({ script: { mode: 'allow' }, checkout: { sites: ['https://shop.example.test'] } }, rows[1].params.kinds), false);
-console.log('PASS the broker heard nothing before the tightening, which only took authority away and came unsigned');
+console.log('PASS the broker heard nothing before the tightening, which only took authority away and came unsigned; only Save was signed');
 assert.equal(canonicalKinds(fixture.set.kinds), fixture.set.canonical);
 proofs.verify(fixture.set.proof, kindsSetMessage(fixture.set.kinds, fixture.set.proof.ts));
 console.log("PASS the Save after a drag verifies in the broker verifier over the broker's own canonical text of what was shown");
@@ -71,6 +75,13 @@ MUTATIONS=(
   'CARRY_STAGED§Staging.swift§        var edits = KindsEdits(); edits.modes[kind] = "ask"§        var edits = staged.kinds; edits.modes[kind] = "ask"§STAGED: a tightening reaches the broker at once, unsigned, and carries none of what is staged'
   'DROP_LOST§Protocol.swift§            if entry.listed, let more = edits.added[entry.kind] { shown.sites += more.subtracting(shown.sites).sorted() }⏎§§after a drag, Save signs the canonical text of what the screen shows, the dropped site included'
   'SAVE_UNSIGNED§Staging.swift§if draft.changed { _ = try KindsSave.save(draft, call: call, sign: sign) }§if draft.changed { _ = try KindsSave.save(draft, call: call, sign: nil) }§Save sends each staged loosening once, signed'
+  'SAVE_WHILE_TIGHTENING§AppState.swift§    var canSave: Bool { canDecide && tightening == 0 }§    var canSave: Bool { canDecide }§STAGED-STALE: Save is unavailable while a removal is on its way'
+  'NO_REREAD§Staging.swift§                guard Staging.sameSigned(fresh, base) else {§                guard fresh == fresh || Staging.sameSigned(fresh, base) else {§STAGED-STALE: after Touch ID, Save re-reads the switches and signs nothing that differs from the screen'
+  'STALE_TIGHTEN§Staging.swift§                let next = KindsDraft(base: fresh, edits: edits)§                let next = KindsDraft(base: draft.base, edits: edits)§STAGED-STALE: two removals in quick succession both apply, unsigned'
+  'LIST_DRIFT§RootView.swift§                ForEach(Array(shown.enumerated()), id: \.offset) { _, change in§                ForEach(Array(shown.filter { if case .zone = $0 { return false } else { return true } }.enumerated()), id: \.offset) { _, change in§STAGED-WORDS: the Save bar lists what Save signs, in the Touch ID sheet'"'"'s words'
+  'CUT_SILENT§Staging.swift§        let more = changes.count > promptNames ? " and \(changes.count - promptNames) more, listed in Gaddi" : ""§        let more = ""§STAGED-WORDS: a sheet that counts what it does not name is shown only while the bar lists every change'
+  'LIST_WRONG_KIND§Staging.swift§out += sites.sorted().map { .site(kind, $0) }§out += sites.sorted().map { .site(kind == "delete" ? "post" : kind, $0) }§STAGED-WORDS: the Save bar lists what Save signs, in the Touch ID sheet'"'"'s words'
+  'FOLDED_SHEET§Staging.swift§        if changes.count > Staging.promptNames { state.saveListOpen = true }⏎§§STAGED-WORDS: the Save bar lists what Save signs, in the Touch ID sheet'"'"'s words'
 )
 FALSIFIED=0
 for entry in "${MUTATIONS[@]}"; do

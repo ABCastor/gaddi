@@ -35,7 +35,6 @@ import SwiftUI
         let key = P256.Signing.PrivateKey()
         var signed: [String] = []
         let sign: (String) throws -> Data = { message in signed.append(message); return try key.signature(for: Data(message.utf8)).derRepresentation }
-        let committer = Committer(call: call)
 
         let state = GaddiState(version: "test")
         state.connected = true; state.keyReady = true
@@ -45,18 +44,28 @@ import SwiftUI
             state.update(snapshot)
         }
         try refresh()
-        // The host's two paths, as AppController wires them: a tightening is sent at once; Save signs what is staged.
+        // The host's two paths run in StagedHost, the code AppController runs. Only the hooks are the test's: the
+        // broker's queue is one the test steps by hand (so a refresh can be held back), Touch ID is a software key.
+        var queued: [() -> Void] = []
+        func pump() { while !queued.isEmpty { queued.removeFirst()() } }
         var errors: [String] = []
-        state.actions.tighten = { draft in
-            do { try committer.tighten(draft); try refresh() } catch { errors.append(error.localizedDescription) }
-        }
-        var saved: [String] = []
-        state.actions.save = {
-            do {
-                saved = try committer.save(state.staged, base: state.kinds, sign: sign)
-                state.discard(); try refresh()
-            } catch { errors.append(error.localizedDescription) }
-        }
+        var prompts: [String] = []
+        let host = StagedHost(state: state, hooks: StagedHost.Hooks(
+            call: call,
+            work: { queued.append($0) },
+            main: { $0() },
+            refresh: { do { try refresh() } catch { errors.append(error.localizedDescription) } },
+            authenticated: { reason, operation in
+                // As AppController.authenticated: only when connected, key ready and not busy; busy until it is done.
+                guard state.canDecide else { return }
+                state.busy = true; prompts.append(reason)
+                queued.append {
+                    do { try operation(sign); try refresh() } catch { errors.append(error.localizedDescription) }
+                    state.busy = false
+                }
+            }))
+        state.actions.tighten = host.tighten
+        state.actions.save = host.save
         state.tab = .allowed
         state.expanded = ["delete"]
         check(state.kinds?.allowed.map(\.kind) == ["script"] && state.kinds?.switches.first { $0.kind == "checkout" }?.sites == ["https://shop.example.test"],
@@ -74,6 +83,7 @@ import SwiftUI
         check(deleting.enabled && zones.enabled, "a switch's tile and Test zones take a dropped site")
         let droppedOnSwitch = deleting.drop!(GaddiState.dragPrefix + "https://shop.example.test")
         let droppedOnZones = zones.drop!(GaddiState.dragPrefix + "https://shop.example.test")
+        pump()
         check(writes().isEmpty && signed.isEmpty, "STAGED: a loosening never reaches the broker before Save, not even as a preview")
         check(droppedOnSwitch && droppedOnZones && state.staged.count == 4
               && state.staged.kinds.modes == ["post": "allow"]
@@ -84,17 +94,19 @@ import SwiftUI
         check(shot.strings.contains("4 changes") && shot.buttons.contains { $0.label == "Save with Touch ID" && $0.enabled && $0.style == "filled" }
               && shot.toggles.first { $0.label == "Posting and publishing" }?.on == true,
               "the Save bar counts what is staged, and the switch shows on")
-        check(Staging.prompt(state.staged).contains("posting") && Staging.prompt(state.staged).contains("deleting on drafts.example.test, shop.example.test")
-              && Staging.prompt(state.staged).contains("make shop.example.test a test zone"),
-              "the Touch ID sheet names every staged change")
+        let words = Staging.changes(state.staged).map(\.words)
+        check(words.count == 4 && words.prefix(3).allSatisfy(shot.strings.contains) && !shot.strings.contains(words[3])
+              && shot.buttons.contains { $0.label == "Show all 4" },
+              "STAGED-WORDS: the Save bar lists what Save signs, in the Touch ID sheet's words")
 
         // ------------------------------------------------------------ tightening: at once, unsigned, alone
         sent.removeAll()
         shot.toggles.first { $0.label == "Page scripts" }!.press()
+        pump()
         let tightening = sent.filter { $0.method == "kinds.set" }
-        check(errors.isEmpty && tightening.count == 1 && tightening[0].params["proof"] == nil
+        check(errors.isEmpty && state.saveError == nil && tightening.count == 1 && tightening[0].params["proof"] == nil
               && (tightening[0].params["kinds"] as? JSONObject).map { ($0 as NSDictionary) == (["checkout": ["sites": ["https://shop.example.test"]]] as NSDictionary) } == true
-              && signed.isEmpty && state.kinds?.allowed.isEmpty == true && state.staged.count == 4,
+              && signed.isEmpty && state.kinds?.allowed.isEmpty == true && state.staged.count == 4 && state.tightening == 0,
               "STAGED: a tightening reaches the broker at once, unsigned, and carries none of what is staged")
 
         // ------------------------------------------------------------ reordering tiles: nothing sent, nothing signed
@@ -106,22 +118,88 @@ import SwiftUI
               && KindsDraft(base: state.kinds!, edits: state.staged.kinds).canonical == before,
               "reordering tiles by drag sends nothing, signs nothing and leaves the signed text as it was")
 
+        // ------------------------------------------------------------ remove, then Save before the refresh (S1)
+        state.expanded = ["checkout", "delete"]
+        shot = try shoot(GaddiView(state: state, surface: .panel), "staged-4a")
+        shot.buttons.first { $0.label == "Remove shop.example.test from Cart and checkout" }!.press()
+        // STAGED-STALE: while the removal is on its way, Save is unavailable on screen and in the host.
+        shot = try shoot(GaddiView(state: state, surface: .panel), "staged-4w")
+        let waiting = shot.buttons.first { $0.label == "Save with Touch ID" }
+        waiting?.press(); host.save()
+        check(state.tightening == 1 && waiting?.enabled == false && prompts.isEmpty && signed.isEmpty && queued.count == 1
+              && shot.strings.contains("Saving waits until your last removal has reached Gaddi."),
+              "STAGED-STALE: Save is unavailable while a removal is on its way")
+        pump()
+        check(state.kinds?.switches.first { $0.kind == "checkout" }?.sites == [] && state.tightening == 0 && state.saveError == nil,
+              "the removal applied, and Save is available again once the screen shows it")
+
         // ------------------------------------------------------------ Save: one press, everything signed
         sent.removeAll()
-        let shown = KindsDraft(base: state.kinds!, edits: state.staged.kinds)
+        let base = state.kinds!
+        let shown = KindsDraft(base: base, edits: state.staged.kinds)
         shot = try shoot(GaddiView(state: state, surface: .panel), "staged-4")
         shot.buttons.first { $0.label == "Save with Touch ID" }!.press()
+        // While Touch ID is up: the sheet's reason, and the bar it points to.
+        let pressed = try shoot(GaddiView(state: state, surface: .panel), "staged-4b")
+        let listed = Staging.changes(state.staged).map(\.words)
+        pump()
         let set = sent.filter { $0.method == "kinds.set" }
         let zoneAdds = sent.filter { $0.method == "zones.add" }
-        check(errors.isEmpty && saved.isEmpty && set.count == 1 && zoneAdds.count == 1 && signed.count == 2,
+        check(errors.isEmpty && state.saveError == nil && set.count == 1 && zoneAdds.count == 1 && signed.count == 2,
               "Save sends each staged loosening once, signed")
-        check(shown.canonical == "checkout@https://shop.example.test\ndelete@https://drafts.example.test\ndelete@https://shop.example.test\npost=allow"
+        check(shown.canonical == "delete@https://drafts.example.test\ndelete@https://shop.example.test\npost=allow"
               && signed.first == "kinds.set|\(kindsDigest(shown.canonical))|\((set.first?.params["proof"] as? JSONObject)?["ts"] as? Int64 ?? -1)",
               "after a drag, Save signs the canonical text of what the screen shows, the dropped site included")
+        check(!shown.canonical.contains("checkout@") && state.kinds?.switches.first { $0.kind == "checkout" }?.sites == [],
+              "STAGED-STALE: a Save after a removal never brings the removed site back")
         check(signed.last?.hasPrefix("zones.add|https://shop.example.test|") == true && (zoneAdds.first?.params["proof"] as? JSONObject)?["sig"] != nil,
               "a site dropped on Test zones is saved with its own zones.add signature")
+        // STAGED-WORDS: what was signed, read back into changes, is exactly what the bar listed in the sheet's words.
+        let baseLines = Set(kindsCanonical(base.switches).split(separator: "\n").map(String.init))
+        var signedLines: [String] = []
+        for (kind, item) in set.first?.params["kinds"] as? JSONObject ?? [:] {
+            let item = item as? JSONObject ?? [:]
+            if item["mode"] as? String == "allow" { signedLines.append("\(kind)=allow") }
+            signedLines += (item["sites"] as? [String] ?? []).map { "\(kind)@\($0)" }
+        }
+        var fromSigned: [String] = Set(signedLines).subtracting(baseLines).sorted().map { line in
+            if line.hasSuffix("=allow") { return Staging.Change.on(String(line.dropLast(6))).words }
+            let parts = line.split(separator: "@", maxSplits: 1).map(String.init)
+            return Staging.Change.site(parts[0], parts[1]).words
+        }
+        fromSigned += zoneAdds.map { Staging.Change.zone($0.params["site"] as! String).words }
+        check(Set(fromSigned) == Set(listed) && fromSigned.count == listed.count && listed.allSatisfy(pressed.strings.contains),
+              "STAGED-WORDS: the Save bar lists what Save signs, in the Touch ID sheet's words")
+        check(prompts == ["Save 4 changes: " + listed.prefix(3).joined(separator: "; ") + " and 1 more, listed in Gaddi"]
+              && pressed.buttons.contains { $0.label == "Show fewer" },
+              "STAGED-WORDS: a sheet that counts what it does not name is shown only while the bar lists every change")
         check(state.staged.isEmpty && state.kinds?.switches.first { $0.kind == "delete" }?.sites == ["https://drafts.example.test", "https://shop.example.test"]
               && state.kinds?.allowed.map(\.kind) == ["post"], "after Save the tabs show what the broker now holds, and nothing is staged")
+
+        // ------------------------------------------------------------ two removals in quick succession (S1)
+        sent.removeAll()
+        state.expanded = ["delete"]
+        shot = try shoot(GaddiView(state: state, surface: .panel), "staged-5")
+        shot.buttons.first { $0.label == "Remove drafts.example.test from Deleting" }!.press()
+        shot.buttons.first { $0.label == "Remove shop.example.test from Deleting" }!.press()
+        check(state.tightening == 2, "two removals pressed before either refresh are both on their way")
+        pump()
+        check(errors.isEmpty && state.saveError == nil && state.kinds?.switches.first { $0.kind == "delete" }?.sites == []
+              && sent.filter { $0.method == "kinds.set" }.allSatisfy { $0.params["proof"] == nil } && signed.count == 2,
+              "STAGED-STALE: two removals in quick succession both apply, unsigned")
+
+        // ------------------------------------------------------------ the re-read after Touch ID (S1)
+        shot = try shoot(GaddiView(state: state, surface: .panel), "staged-6")
+        shot.toggles.first { $0.label == "Deleting" }!.press()
+        // Posting is turned off behind this screen's back (another Gaddi, the command line), and the screen has not
+        // been redrawn: Save must not sign the view from before.
+        _ = try call("kinds.set", ["kinds": [:] as JSONObject])
+        shot = try shoot(GaddiView(state: state, surface: .panel), "staged-7")
+        shot.buttons.first { $0.label == "Save with Touch ID" }!.press()
+        pump()
+        check(signed.count == 2 && sent.filter { $0.method == "kinds.set" && $0.params["proof"] != nil }.isEmpty
+              && state.saveError == StagedHost.lookAgain && state.kinds?.allowed.isEmpty == true && state.staged.kinds.modes == ["delete": "allow"],
+              "STAGED-STALE: after Touch ID, Save re-reads the switches and signs nothing that differs from the screen")
 
         let vectors: JSONObject = [
             "publicKey": key.publicKey.pemRepresentation,

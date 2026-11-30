@@ -126,22 +126,123 @@ enum Staging {
         return zoneOrigin(text.contains("://") ? text : "https://" + text)
     }
 
-    /// What the Touch ID sheet says for a Save: every staged change, named.
-    static func prompt(_ staged: Staged) -> String {
-        var parts: [String] = []
-        let on = staged.kinds.modes.keys.sorted().map(KindWords.short)
-        if !on.isEmpty { parts.append("let agents do these without asking: \(on.joined(separator: ", "))") }
-        for (kind, sites) in staged.kinds.added.sorted(by: { $0.key < $1.key }) {
-            parts.append("allow \(KindWords.short(kind)) on \(sites.sorted().map(ApprovalWords.site).joined(separator: ", "))")
+    /// STAGED-WORDS: one staged change, in the words both the Save bar and the Touch ID sheet use.
+    enum Change: Equatable {
+        case on(String)
+        case site(String, String)
+        case zone(String)
+        case sandbox(String)
+        var words: String {
+            switch self {
+            case .on(let kind): return "\(KindWords.name(kind)) runs without asking on every site"
+            case .site(let kind, let site): return "\(KindWords.name(kind)) runs without asking on \(ApprovalWords.site(site))"
+            case .zone(let site): return "\(ApprovalWords.site(site)) becomes a test zone: sign-in, uploads, posts, deletes and account changes there run without asking"
+            case .sandbox(let site): return "\(ApprovalWords.site(site)) becomes a sandbox: payments, purchases, orders, transfers and messages there run without asking too"
+            }
         }
-        if !staged.zones.isEmpty {
-            parts.append("make \(staged.zones.map(ApprovalWords.site).joined(separator: ", ")) a test zone (sign-in, uploads, posts, deletes and account changes there run without asking)")
+    }
+
+    /// Every staged change, in the order the bar lists them. Built from the same Staged value Committer.save signs.
+    static func changes(_ staged: Staged) -> [Change] {
+        var out: [Change] = staged.kinds.modes.filter { $0.value == "allow" }.keys.sorted().map { .on($0) }
+        for (kind, sites) in staged.kinds.added.sorted(by: { $0.key < $1.key }) { out += sites.sorted().map { .site(kind, $0) } }
+        out += staged.zones.map { .zone($0) }
+        out += staged.sandboxes.map { .sandbox($0) }
+        return out
+    }
+
+    /// How many changes the Touch ID sheet names in full; the rest are counted, and the Save bar lists them all.
+    static let promptNames = 3
+    /// What the Touch ID sheet says for a Save. Invariant (STAGED-WORDS): it names every change, or names the first
+    /// `promptNames` and ends "and N more, listed in Gaddi", which the host may only use while the bar lists them all
+    /// (StagedHost.save opens the list before asking).
+    static func prompt(_ changes: [Change]) -> String {
+        let named = changes.prefix(promptNames).map(\.words)
+        let more = changes.count > promptNames ? " and \(changes.count - promptNames) more, listed in Gaddi" : ""
+        let head = changes.count == 1 ? "Save 1 change: " : "Save \(changes.count) changes: "
+        return head + named.joined(separator: "; ") + more
+    }
+
+    /// STAGED-STALE: whether two views of the switches would sign the same thing: the same switches, each with the same
+    /// list, and the same canonical text. The seven-day counts are display only and may differ.
+    static func sameSigned(_ a: KindsView, _ b: KindsView) -> Bool {
+        a.switches.map { "\($0.kind)|\($0.sitesFrom ?? "")" } == b.switches.map { "\($0.kind)|\($0.sitesFrom ?? "")" }
+            && kindsCanonical(a.switches) == kindsCanonical(b.switches)
+    }
+}
+
+/// STAGED: the host's side of the switches: a tightening sent now, and Save. AppController and tests/app/staged.swift
+/// run this same code; only the hooks differ (the broker's queue and Touch ID in the app, a fake daemon, a queue the
+/// test steps by hand and a software key in the test).
+final class StagedHost {
+    struct Hooks {
+        /// One broker call. Runs on the work queue.
+        var call: KindsSave.Call
+        /// Runs a block on the broker's queue (serial, in order).
+        var work: (@escaping () -> Void) -> Void
+        /// Runs a block on the main thread, after what `work` already queued there.
+        var main: (@escaping () -> Void) -> Void
+        /// Reads the broker again and publishes the snapshot. Runs on the work queue.
+        var refresh: () -> Void
+        /// One Touch ID with this reason, then `operation` on the work queue with a signer bound to it. The host's
+        /// own rules (connected, key ready, not busy) apply; a thrown error is shown to the user.
+        var authenticated: (String, @escaping (_ sign: @escaping (String) throws -> Data) throws -> Void) -> Void
+    }
+    let state: GaddiState
+    let hooks: Hooks
+    init(state: GaddiState, hooks: Hooks) { self.state = state; self.hooks = hooks }
+
+    static let lookAgain = "Not saved: your settings changed since this screen was drawn. Look at them again, then press Save."
+
+    /// STAGED: a switch turned off or a site removed goes to the broker now, with no Touch ID: it only takes authority
+    /// away. Invariant (STAGED-STALE): it is built on the broker's own view read just before sending, never on what
+    /// the screen last drew, so a second removal pressed before the first one's refresh keeps the first; and while it
+    /// is on its way Save is unavailable (GaddiState.canSave), so no Save can sign the view from before it.
+    func tighten(_ draft: KindsDraft) {
+        guard state.canRemove else { return }
+        let edits = draft.edits
+        state.tightening += 1
+        hooks.work { [hooks, state] in
+            var failure: Error?
+            do {
+                guard let fresh = KindsView(try hooks.call("kinds.get", [:])) else { throw AppError("Gaddi returned invalid settings") }
+                let next = KindsDraft(base: fresh, edits: edits)
+                if next.changed { try Committer(call: hooks.call).tighten(next) }
+            } catch { failure = error }
+            hooks.refresh()
+            let message = failure.map { "Not changed: \($0.localizedDescription)" }
+            hooks.main {
+                state.tightening -= 1
+                if let message { state.saveError = message }
+            }
         }
-        if !staged.sandboxes.isEmpty {
-            parts.append("make \(staged.sandboxes.map(ApprovalWords.site).joined(separator: ", ")) a sandbox (payments and messages there run without asking too)")
+    }
+
+    /// STAGED: Save. One Touch ID; then every staged change is signed with the message the broker already checks.
+    /// Invariant (STAGED-STALE): after Touch ID the switches are read again, and nothing is signed unless they are
+    /// still the ones the screen was drawn from (as a decision re-reads its pending action).
+    func save() {
+        let staged = state.staged
+        guard !staged.isEmpty, state.canSave else { return }
+        let base = state.kinds
+        let changes = Staging.changes(staged)
+        state.saveError = nil
+        // STAGED-WORDS: a sheet that counts what it does not name is only shown while the bar lists every change.
+        if changes.count > Staging.promptNames { state.saveListOpen = true }
+        hooks.authenticated(Staging.prompt(changes)) { [hooks, state] sign in
+            if !staged.kinds.isEmpty, let base {
+                guard let fresh = KindsView(try hooks.call("kinds.get", [:])) else { throw AppError("Gaddi returned invalid settings") }
+                guard Staging.sameSigned(fresh, base) else {
+                    hooks.main { state.saveError = Self.lookAgain }
+                    return
+                }
+            }
+            let refused = try Committer(call: hooks.call).save(staged, base: base, sign: sign)
+            hooks.main {
+                if state.staged == staged { state.staged = Staged(); state.saveListOpen = false }
+                state.saveError = refused.isEmpty ? nil : "Not saved: " + refused.joined(separator: "; ")
+            }
         }
-        let sentence = parts.joined(separator: "; ")
-        return sentence.prefix(1).uppercased() + sentence.dropFirst()
     }
 }
 

@@ -124,19 +124,40 @@ struct HeaderLine: View {
 }
 
 /// STAGED: one bar for everything turned on and not saved. One Touch ID saves all of it.
+/// STAGED-WORDS: the bar lists every staged change in the words the Touch ID sheet uses, from the same Staged value
+/// Save signs; past three the list folds, and Save opens it before the sheet counts what it does not name.
 struct SaveBar: View {
     @ObservedObject var state: GaddiState
     var body: some View {
-        let count = state.staged.count
-        VStack(alignment: .leading, spacing: 4) {
+        let changes = Staging.changes(state.staged)
+        let count = changes.count
+        let folds = count > Staging.promptNames
+        let shown = folds && !state.saveListOpen ? Array(changes.prefix(Staging.promptNames)) : changes
+        VStack(alignment: .leading, spacing: 6) {
             if let error = state.saveError { Words(error, size: 11.5, weight: .medium, color: CF.humanText) }
             HStack(spacing: 6) {
                 Words(count == 1 ? "1 change" : "\(count) changes", size: 12.5, weight: .semibold, lines: 1, figures: true)
                     .accessibilityLabel(count == 1 ? "1 change, not saved" : "\(count) changes, not saved")
+                Flag(text: "not saved", tone: .hand)
                 Spacer(minLength: 4)
                 GButton("Discard", style: .plain, enabled: !state.busy) { state.discard() }
-                GButton("Save with Touch ID", style: .filled, symbol: "touchid", enabled: state.canDecide, action: state.actions.save)
+                GButton("Save with Touch ID", style: .filled, symbol: "touchid", enabled: state.canSave, action: state.actions.save)
             }
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(Array(shown.enumerated()), id: \.offset) { _, change in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Circle().fill(CF.human).frame(width: 4, height: 4).offset(y: -2).accessibilityHidden(true)
+                        Words(change.words, size: 11.5)
+                    }
+                }
+                if folds {
+                    GButton(state.saveListOpen ? "Show fewer" : "Show all \(count)", style: .quiet) {
+                        withAnimation(CF.animation) { state.saveListOpen.toggle() }
+                    }
+                    .padding(.leading, -6)
+                }
+            }
+            if state.tightening > 0 { Words("Saving waits until your last removal has reached Gaddi.", size: 11, color: CF.quiet) }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(CF.tile)
