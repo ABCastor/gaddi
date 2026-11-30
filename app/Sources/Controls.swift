@@ -44,7 +44,11 @@ struct Words: View {
         .fixedSize(horizontal: lines == 1, vertical: true)
         .textSelection(.enabled)
         .accessibilityHint(help.map { Text($0) } ?? Text(""))
-        .probe(ProbeTag(role: .text, label: text, help: help, font: code ? CF.nsCode(size) : CF.nsFace(size, weight), lineLimit: lines))
+        // The probe measures in the face as drawn: tabular figures are wider or narrower than the proportional ones,
+        // so a time such as 04:48 would otherwise be measured on a different width than it was laid out on.
+        .probe(ProbeTag(role: .text, label: text, help: help,
+                        font: code ? CF.nsCode(size) : figures ? NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight.ns) : CF.nsFace(size, weight),
+                        lineLimit: lines))
     }
 }
 

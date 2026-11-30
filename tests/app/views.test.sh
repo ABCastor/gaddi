@@ -22,6 +22,7 @@ MUTATIONS=(
   'SANDBOX_SHORT§Staging.swift§a sandbox: agents may also pay, buy, order, transfer and send messages there without asking, until you turn it off§a sandbox (payments and messages there run without asking too)§the sandbox'"'"'s Touch ID sheet says in full what a sandbox lets agents do, until it is turned off'
   'RISK_HIDDEN§AllowedTab.swift§        let sentence = surface == .window && !carrying || open || pendingOn§        let sentence = surface == .window && !carrying || open§DENSITY: a switch turned on and not saved shows its risk in the panel, so it is on screen before Touch ID'
   'TAKE_ALL§AppState.swift§        for entry in base.switches where entry.mode == "allow" { edits.modes[entry.kind] = "ask" }§        edits = KindsDraft.reset(base)§TAKE-BACK: all six switches go off at once, unsigned, and nothing else is removed'
+  'PROBE_FIGURES§Controls.swift§figures ? NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight.ns) : CF.nsFace(size, weight)§CF.nsFace(size, weight)§a text set in tabular figures is measured in the face it is drawn in'
 )
 FALSIFIED=0
 for entry in "${MUTATIONS[@]}"; do

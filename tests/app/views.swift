@@ -198,6 +198,16 @@ import SwiftUI
             let shot = try shoot(ApprovalTile(approval: card, enabled: true) { _ in }, "script-wrap", width: tileWidth)
             check(shot.strings.contains("Script  " + script) && shot.textsFit(), "the script is on the card whole, as it runs, and fits")
         }
+        // ------------------------------------------------------------ figures measured as drawn
+        do {
+            // Tabular figures differ in width from proportional ones; a time at its own tight width must still measure
+            // as one line (the grant tile's "until 04:48" failed the remote suite's geometry check at some minutes).
+            let times = ["04:48", "00:00", "11:11", "08:44", "23:59", "14:47"]
+            let shot = try shoot(VStack(alignment: .leading) {
+                ForEach(times, id: \.self) { time in Words("codex · until \(time)", size: 12.5, weight: .semibold, figures: true) }
+            }, "figures", width: tileWidth)
+            check(shot.textsFit(), "a text set in tabular figures is measured in the face it is drawn in")
+        }
         print("== app views: \(passed) passed, 0 failed")
     }
 }
