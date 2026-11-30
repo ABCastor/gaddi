@@ -65,6 +65,7 @@ import { waitFor } from './fake-daemon.ts';
 import { createRecovery, RECOVERY_KEY } from '../../extension/recovery.ts';
 import { manageExtensions } from '../../extension/extensions.ts';
 import { guardOf, guardNext, guardedEvaluate } from '../../extension/script-guard.ts';
+import { readEvaluation, rewriteRead } from '../../extension/read.ts';
 
 let passed = 0;
 const pass = (label: string) => { passed++; console.log(`PASS ${label}`); };
@@ -190,7 +191,7 @@ const chrome = {
 const source = stripTypeScriptTypes(fs.readFileSync(new URL('../../extension/bg.ts', import.meta.url), 'utf8')).replace(/^import .*;$/gm, '');
 function worker() {
   const context = vm.createContext({ chrome, pageTask, waitParams, wheelParams, versionParam, hasErrorCode, isRecord, createRecovery, RECOVERY_KEY, manageExtensions,
-    guardOf, guardNext, guardedEvaluate,
+    guardOf, guardNext, guardedEvaluate, readEvaluation, rewriteRead,
     createAgentWindow: () => ({ get() { throw new Error('Legacy shared-window fixture must never create an agent window'); }, isPlaceholder() { return false; }, remember() {}, setMode() {}, createTab: (options: chrome.tabs.CreateProperties) => chrome.tabs.create(options) }),
     URL, setTimeout(fn: () => void, delay: number) { timers.push({ fn, delay }); return timers.length; }, clearTimeout(id: number) { if (timers[id - 1]) timers[id - 1].cleared = true; } });
   vm.runInContext(source, context);
