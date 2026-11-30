@@ -81,7 +81,8 @@ MUTATIONS=(
   'LIST_DRIFT§RootView.swift§                ForEach(Array(shown.enumerated()), id: \.offset) { _, change in§                ForEach(Array(shown.filter { if case .zone = $0 { return false } else { return true } }.enumerated()), id: \.offset) { _, change in§STAGED-WORDS: the Save bar lists what Save signs, in the Touch ID sheet'"'"'s words'
   'CUT_SILENT§Staging.swift§        let more = changes.count > promptNames ? " and \(changes.count - promptNames) more, listed in Gaddi" : ""§        let more = ""§STAGED-WORDS: a sheet that counts what it does not name is shown only while the bar lists every change'
   'LIST_WRONG_KIND§Staging.swift§out += sites.sorted().map { .site(kind, $0) }§out += sites.sorted().map { .site(kind == "delete" ? "post" : kind, $0) }§STAGED-WORDS: the Save bar lists what Save signs, in the Touch ID sheet'"'"'s words'
-  'FOLDED_SHEET§Staging.swift§        if changes.count > Staging.promptNames { state.saveListOpen = true }⏎§§STAGED-WORDS: the Save bar lists what Save signs, in the Touch ID sheet'"'"'s words'
+  'FOLDED_SHEET§Staging.swift§{ state.saveListOpen = true; hooks.showAll() }§{ hooks.showAll() }§STAGED-WORDS: the Save bar lists what Save signs, in the Touch ID sheet'"'"'s words'
+  'FOREIGN_DROP§AppState.swift§        guard payload.hasPrefix(Self.dragPrefix) else { return false }⏎        return stage(String(payload.dropFirst(Self.dragPrefix.count)), on: target)§        return stage(payload.hasPrefix(Self.dragPrefix) ? String(payload.dropFirst(Self.dragPrefix.count)) : payload, on: target)§STAGED-DROP: text or a link dragged from another app stages nothing'
 )
 FALSIFIED=0
 for entry in "${MUTATIONS[@]}"; do

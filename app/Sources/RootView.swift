@@ -67,6 +67,7 @@ struct TabButton: View {
 
 struct TabStrip: View {
     @ObservedObject var state: GaddiState
+    var surface: Surface = .panel
     var wide = false
     var body: some View {
         let waiting = state.snapshot.approvals.count
@@ -75,10 +76,10 @@ struct TabStrip: View {
         HStack(spacing: 0) {
             ForEach(Array(GaddiTab.allCases.enumerated()), id: \.element) { index, tab in
                 if index > 0 { Spacer(minLength: 0) }
-                TabButton(tab: tab, selected: state.tab == tab, count: tab == .now ? waiting : nil,
+                TabButton(tab: tab, selected: state.tab(surface) == tab, count: tab == .now ? waiting : nil,
                           tick: tab == .now ? (waiting > 0 ? 1 : 0, .hand)
                               : tab == .allowed ? (switches.isEmpty ? 0 : Double(allowed) / Double(switches.count), .machine)
-                              : tab == .sites ? (state.snapshot.zones.isEmpty ? 0 : 1, .spare) : nil) { state.choose(tab) }
+                              : tab == .sites ? (state.snapshot.zones.isEmpty ? 0 : 1, .spare) : nil) { state.choose(tab, on: surface) }
             }
         }
         .frame(maxWidth: wide ? 460 : .infinity)
@@ -94,16 +95,19 @@ struct HeaderLine: View {
     let surface: Surface
 
     private var summary: (text: String, tone: Flag.Tone) {
-        switch state.tab {
+        switch state.tab(surface) {
         case .now:
             let count = state.snapshot.approvals.count
             return count == 0 ? ("Nothing is waiting", .quiet) : (count == 1 ? "1 request is waiting for you" : "\(count) requests are waiting for you", .hand)
         case .allowed:
             let switches = state.kinds?.switches ?? []
             let on = switches.filter { $0.mode == "allow" }.count
-            return ("\(on) of \(switches.count) run without asking · \(KindWords.alwaysAsk.count) always ask", .machine)
+            // With the "not saved" flag beside it, the line keeps to the saved count.
+            return (state.staged.isEmpty ? "\(on) of \(switches.count) run without asking · \(KindWords.alwaysAsk.count) always ask"
+                    : "\(on) of \(switches.count) run without asking", .machine)
         case .sites:
-            let zones = state.snapshot.zones.count, sites = SiteAllowance.all(state).count
+            // COUNTS: saved state only; what is staged is the "not saved" flag beside it.
+            let zones = state.snapshot.zones.count, sites = SiteAllowance.all(state).filter { $0.items.contains { !$0.pending } }.count
             return ("\(zones == 1 ? "1 test zone" : "\(zones) test zones") · \(sites == 1 ? "1 site" : "\(sites) sites")", .spare)
         case .more:
             return (state.snapshot.remote.enabled ? "Approving from your phone is on" : "Approving from your phone is off", .quiet)
@@ -116,6 +120,9 @@ struct HeaderLine: View {
             if summary.tone == .hand { Triangle().fill(CF.human).frame(width: 8, height: 7).accessibilityHidden(true) }
             else { Circle().fill(summary.tone == .machine ? CF.machine : summary.tone == .spare ? CF.between : CF.faint).frame(width: 6, height: 6).accessibilityHidden(true) }
             Words(summary.text, size: 12.5, weight: .semibold, color: summary.tone == .hand ? CF.humanText : CF.ink, lines: 1, figures: true)
+            if [.allowed, .sites].contains(state.tab(surface)) && !state.staged.isEmpty {
+                Flag(text: "\(state.staged.count) not saved", tone: .hand)
+            }
             Spacer(minLength: 4)
             if surface == .panel { IconButton(symbol: "macwindow", label: "Open Gaddi in a window", action: state.actions.openWindow) }
         }
@@ -138,7 +145,6 @@ struct SaveBar: View {
             HStack(spacing: 6) {
                 Words(count == 1 ? "1 change" : "\(count) changes", size: 12.5, weight: .semibold, lines: 1, figures: true)
                     .accessibilityLabel(count == 1 ? "1 change, not saved" : "\(count) changes, not saved")
-                Flag(text: "not saved", tone: .hand)
                 Spacer(minLength: 4)
                 GButton("Discard", style: .plain, enabled: !state.busy) { state.discard() }
                 GButton("Save with Touch ID", style: .filled, symbol: "touchid", enabled: state.canSave, action: state.actions.save)
@@ -189,7 +195,7 @@ struct GaddiView: View {
 
     @ViewBuilder func column(wide: Bool, scrolls: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            TabStrip(state: state, wide: wide)
+            TabStrip(state: state, surface: surface, wide: wide)
             HeaderLine(state: state, surface: surface)
             let body = content(wide: wide)
                 .padding(.horizontal, wide ? 16 : Metrics.edge).padding(.bottom, 12)
@@ -220,17 +226,17 @@ struct GaddiView: View {
             if let trouble = state.trouble { StateLine(text: trouble) }
             if let error = state.errorText { StateLine(text: error) }
             ZStack(alignment: .topLeading) {
-                switch state.tab {
+                switch state.tab(surface) {
                 case .now: NowTab(state: state, wide: wide).id(GaddiTab.now).transition(Self.page)
                 case .allowed:
                     if wide {
                         HStack(alignment: .top, spacing: 12) {
-                            AllowedTab(state: state).frame(maxWidth: .infinity, alignment: .topLeading)
+                            AllowedTab(state: state, surface: surface).frame(maxWidth: .infinity, alignment: .topLeading)
                             SitesTab(state: state).frame(maxWidth: .infinity, alignment: .topLeading)
                         }
                         .id(GaddiTab.allowed).transition(Self.page)
                     } else {
-                        AllowedTab(state: state).id(GaddiTab.allowed).transition(Self.page)
+                        AllowedTab(state: state, surface: surface).id(GaddiTab.allowed).transition(Self.page)
                     }
                 case .sites: SitesTab(state: state, wide: wide).id(GaddiTab.sites).transition(Self.page)
                 case .more: MoreTab(state: state, wide: wide).id(GaddiTab.more).transition(Self.page)

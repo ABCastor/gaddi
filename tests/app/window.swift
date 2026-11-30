@@ -48,6 +48,20 @@ final class WatchedPanel: MenuPanel {
         let close = menu.items.first { $0.title == "File" }?.submenu?.items.first { $0.title == "Close" }
         check(close?.keyEquivalent == "w" && close?.keyEquivalentModifierMask == .command && close?.action == #selector(NSWindow.performClose(_:)),
               "the main menu carries File > Close on Command-W")
+        // HOLD-QUIET: each surface keeps its own tab; a hold arriving switches none the user is in.
+        let state = GaddiState(version: "test")
+        var snapshot = Snapshot()
+        snapshot.approvals = [Approval(["id": "hold1", "kind": "click", "detail": "Delete fixture", "caller": "pi", "tab": 7,
+                                        "url": "https://example.test/", "reason": "verb:delete",
+                                        "expiresAt": Date().addingTimeInterval(600).timeIntervalSince1970 * 1000])!]
+        state.update(snapshot)
+        state.tabs = [.panel: .allowed, .window: .sites]
+        state.windowShown(wasVisible: true)
+        check(state.tab(.panel) == .allowed && state.tab(.window) == .sites, "HOLD-QUIET: a hold arriving changes no open surface's tab")
+        state.windowShown(wasVisible: false)
+        check(state.tab(.panel) == .allowed && state.tab(.window) == .now, "a window that was closed comes back on Now; the panel keeps its tab")
+        state.choose(.more, on: .panel)
+        check(state.tab(.panel) == .more && state.tab(.window) == .now, "choosing a tab in one surface leaves the other's")
         print("== app window: \(passed) passed, 0 failed")
     }
 }

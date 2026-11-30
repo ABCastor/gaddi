@@ -124,6 +124,9 @@ struct ReorderStack: View {
                 let lifted = carried && drag?.settling == false
                 item.content
                     .background(RoundedRectangle(cornerRadius: Metrics.radius).fill(carried ? CF.tile : Color.clear))
+                    // DRAG-AFFORDANCE: the reorder grip sits on what can be reordered (Crossfeed's grip): on the
+                    // carried tile, and under the pointer, never on a site row.
+                    .modifier(GripMark(lifted: lifted))
                     .scaleEffect(lifted && !CF.reducedMotion ? 1.02 : 1)
                     .shadow(color: CF.liftShadow.opacity(lifted ? 1 : 0), radius: lifted ? 12 : 0, y: lifted ? 4 : 0)
                     .animation(CF.settle, value: lifted)
@@ -150,6 +153,13 @@ struct ReorderStack: View {
             state.drag = GroupDrag(group: group, ids: items.map(\.id), index: index, heights: heights, startTop: start, top: start)
         }
         guard var drag = state.drag, drag.group == group, !drag.settling else { return }
+        // The group's tiles fold while one is carried (SwitchTile), so the heights change after the first move: the
+        // drag follows what is drawn, or the settle would aim at the unfolded places.
+        let heights = probe.heights
+        if heights.count == drag.heights.count && heights != drag.heights {
+            drag.startTop = BlockMotion.tops(order: Array(heights.indices), heights: heights, gap: Metrics.gap)[drag.index]
+            drag.heights = heights
+        }
         drag.top = drag.startTop + dy
         state.drag = drag
     }
@@ -159,5 +169,20 @@ struct ReorderStack: View {
         let order = Array(drag.ids.indices)
         let nearest = BlockMotion.frame(order: order, dragged: drag.index, top: drag.top, heights: drag.heights, gap: Metrics.gap).nearest
         state.settleDrag(toSlot: nearest, commit: true)
+    }
+}
+
+/// Crossfeed's grip: a small dotted mark at a tile's top left, on the carried tile and while the pointer is over it.
+struct GripMark: ViewModifier {
+    let lifted: Bool
+    @State private var hovering = false
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .topLeading) {
+                Image(systemName: "circle.grid.2x3.fill").font(.system(size: 6)).foregroundStyle(lifted ? CF.ink : CF.faint)
+                    .padding(.leading, 3).padding(.top, 8)
+                    .opacity(lifted || hovering ? 1 : 0).allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .onHover { inside in hovering = inside }
     }
 }

@@ -9,6 +9,13 @@ if node "$REPO/tests/app/background.ts" AUTO_FOCUS > "$STATE/focus-mutation.log"
 fi
 grep -Fq 'automatic approval presentation must not take focus' "$STATE/focus-mutation.log"
 echo 'FALSIFIED automatic focus: routing automatic presentation through the explicit activating open fails the focus check'
+for entry in 'SHEET_STAYS§SHEET-CLEAR: the panel closes before the Touch ID sheet' 'ALERT_COVERED§SHEET-CLEAR: the panel closes before the phone alert' \
+             'HOLD_TAB§HOLD-QUIET: a hold switches no tab of a surface the user is in'; do
+  name="${entry%%§*}"; expect="${entry#*§}"
+  if node "$REPO/tests/app/background.ts" "$name" > "$STATE/$name.log" 2>&1; then echo "FAIL $name mutation passed"; exit 1; fi
+  grep -Fq "$expect" "$STATE/$name.log" || { tail -5 "$STATE/$name.log"; echo "FAIL $name: \"$expect\" must fail"; exit 1; }
+  echo "FALSIFIED $name: \"$expect\" failed"
+done
 compile() {
   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcrun swiftc -whole-module-optimization -swift-version 5 \
     -module-cache-path "$REPO/app/build/module-cache" -framework AppKit -framework CryptoKit \

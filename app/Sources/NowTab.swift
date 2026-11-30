@@ -12,6 +12,8 @@ struct ApprovalTile: View {
     var remote = false
     /// Makes the request's sites test zones and answers it, with one Touch ID.
     var zone: (() -> Void)? = nil
+    /// Off when the group's header above already names the agent and chat.
+    var showsWho = true
     let decide: (String) -> Void
 
     private var heading: String {
@@ -30,13 +32,20 @@ struct ApprovalTile: View {
     var body: some View {
         TileChrome(vertical: 12) {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Words(approval.who, size: 12, weight: .semibold, color: CF.machineText)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if !until.isEmpty { Words(until, size: 11.5, color: CF.quiet, lines: 1, figures: true) }
+                if showsWho {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Words(approval.who, size: 12, weight: .semibold, color: CF.machineText)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if !until.isEmpty { Words(until, size: 11.5, color: CF.quiet, lines: 1, figures: true) }
+                    }
+                    Words(heading, size: 14.5, weight: .semibold).padding(.top, 4)
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Words(heading, size: 14.5, weight: .semibold).frame(maxWidth: .infinity, alignment: .leading)
+                        if !until.isEmpty { Words(until, size: 11.5, color: CF.quiet, lines: 1, figures: true) }
+                    }
                 }
-                Words(heading, size: 14.5, weight: .semibold).padding(.top, 4)
-                Words(ApprovalWords.place(approval), size: 12, color: CF.quiet).padding(.top, 2)
+                PlaceLine(place: ApprovalWords.place(approval)).padding(.top, 2)
                 // KIND-CARD: paying, sending and account security carry the broker's one line of what is at stake.
                 if let stake = approval.atStake {
                     Words(stake, size: 12, weight: .semibold, color: CF.humanText).padding(.top, 8)
@@ -45,7 +54,7 @@ struct ApprovalTile: View {
                     if let project = approval.project { Fact(label: "Project", value: project) }
                     if let why = approval.why { Fact(label: "Why", value: "“\(why)” (the agent’s words)") }
                     else { Fact(label: "Why", value: "the agent gave no reason", quiet: true) }
-                    if approval.kind == "eval" { Fact(label: "Script", value: approval.detail, code: true) }
+                    if approval.kind == "eval" { ScriptFact(label: "Script", value: approval.detail) }
                     if let allows = approval.allows { Fact(label: "If you approve", value: allows) }
                     if lasting && !approval.covers.isEmpty {
                         Fact(label: "Covers", value: approval.covers.joined(separator: ", "))
@@ -95,6 +104,27 @@ struct ApprovalTile: View {
     }
 }
 
+/// Where an action happens: the site's host in ink, semibold, and the rest (the path, where a click leads) quiet.
+struct PlaceLine: View {
+    let place: String
+    var body: some View {
+        let parts = ApprovalWords.placeParts(place)
+        let lead = Text(parts.lead).font(CF.face(12)).foregroundStyle(CF.quiet)
+        let host = Text(parts.host).font(CF.face(12, .semibold)).foregroundStyle(CF.ink)
+        let rest = Text(parts.rest).font(CF.face(12)).foregroundStyle(CF.quiet)
+        Text("\(lead)\(host)\(rest)")
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+            .probe(ProbeTag(role: .text, label: place, font: CF.nsFace(12), styled: {
+                let text = NSMutableAttributedString(string: parts.lead, attributes: [.font: CF.nsFace(12)])
+                text.append(NSAttributedString(string: parts.host, attributes: [.font: CF.nsFace(12, .semibold)]))
+                text.append(NSAttributedString(string: parts.rest, attributes: [.font: CF.nsFace(12)]))
+                return text
+            }()))
+    }
+}
+
 /// The waiting requests, grouped by the chat that asked, biggest group first. A group of two or more can be answered
 /// as a whole with one Touch ID; only the tier a grant could cover is approved in bulk.
 struct WaitingList: View {
@@ -127,7 +157,7 @@ struct WaitingList: View {
                 }
                 ForEach(group.value, id: \.id) { approval in
                     ApprovalTile(approval: approval, enabled: enabled && !approval.expired, remote: remote.contains(approval.id),
-                                 zone: { actions.zone(approval) }) { actions.decide(approval, $0) }
+                                 zone: { actions.zone(approval) }, showsWho: !(groups.count > 1 || live.count > 1)) { actions.decide(approval, $0) }
                         .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 6)), removal: .opacity))
                 }
             }

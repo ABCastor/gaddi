@@ -75,6 +75,38 @@ struct AboutTile: View {
     }
 }
 
+/// TAKE-BACK: one step back to asking: all six switches off, after one confirmation, with no Touch ID.
+struct TakeBackTile: View {
+    @ObservedObject var state: GaddiState
+    var body: some View {
+        let on = (state.kinds?.switches ?? []).filter { $0.mode == "allow" }.count
+        TileChrome {
+            VStack(alignment: .leading, spacing: 6) {
+                Words("Ask for everything again", size: 13.5, weight: .semibold, lines: 1)
+                Words(on == 0 ? "Every switch is off: agents ask before each of these."
+                      : "Turns all six switches off at once, so agents ask again before scripts, cart and checkout, sign-ins, uploads, posts and deletes. Sites you allowed, test zones and remembered sends stay; remove those one by one.",
+                      size: 12, color: CF.quiet)
+                if state.confirmTakeBack {
+                    Words(on == 1 ? "Turn off the 1 switch that is on?" : "Turn off the \(on) switches that are on?",
+                          size: 12, weight: .semibold, figures: true)
+                    HStack(spacing: 6) {
+                        Spacer(minLength: 0)
+                        GButton("Cancel", style: .plain) { withAnimation(CF.animation) { state.confirmTakeBack = false } }
+                        GButton("Turn them off", style: .plain, enabled: state.canRemove) { state.askForEverything() }
+                    }
+                } else {
+                    HStack {
+                        Spacer(minLength: 0)
+                        GButton("Ask for everything again", style: .plain, enabled: on > 0 && state.canRemove) {
+                            withAnimation(CF.animation) { state.confirmTakeBack = true }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct MoreTab: View {
     @ObservedObject var state: GaddiState
     var wide = false
@@ -88,13 +120,18 @@ struct MoreTab: View {
     var body: some View {
         if wide {
             HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: Metrics.gap) { SectionTitle(text: "Phone"); phone }.frame(maxWidth: .infinity, alignment: .topLeading)
+                VStack(alignment: .leading, spacing: Metrics.gap) {
+                    SectionTitle(text: "Phone"); phone
+                    SectionTitle(text: "Switches"); TakeBackTile(state: state)
+                }.frame(maxWidth: .infinity, alignment: .topLeading)
                 VStack(alignment: .leading, spacing: Metrics.gap) { SectionTitle(text: "About"); AboutTile(state: state) }.frame(maxWidth: .infinity, alignment: .topLeading)
             }
         } else {
             VStack(alignment: .leading, spacing: Metrics.gap) {
                 SectionTitle(text: "Phone")
                 phone
+                SectionTitle(text: "Switches")
+                TakeBackTile(state: state)
                 SectionTitle(text: "About")
                 AboutTile(state: state)
             }

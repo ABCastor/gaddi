@@ -70,6 +70,76 @@ struct Fact: View {
     }
 }
 
+/// A script on a card: its label, then the script set in the fixed-pitch face, wrapped only where a token ends (after a
+/// space or punctuation such as . ( ) , ; =), never inside a name. A token wider than the line wraps on its own row.
+/// The characters shown are exactly the script's: nothing is inserted to make the breaks.
+struct ScriptFact: View {
+    let label: String
+    let value: String
+
+    static let breakAfter = Set(" \t.,;:()[]{}=+!?&|<>/")
+    static func tokens(_ text: String) -> [String] {
+        var out: [String] = [], current = ""
+        for character in text {
+            current.append(character)
+            if breakAfter.contains(character) { out.append(current); current = "" }
+        }
+        if !current.isEmpty { out.append(current) }
+        return out
+    }
+
+    var body: some View {
+        TokenFlow {
+            Text(label + "  ").font(CF.face(12, .semibold)).foregroundStyle(CF.quiet)
+            ForEach(Array(Self.tokens(value).enumerated()), id: \.offset) { _, token in
+                Text(token).font(CF.code(11.5)).foregroundStyle(CF.ink)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label): \(value)")
+        .probe(ProbeTag(role: .text, label: label + "  " + value, font: CF.nsCode(11.5), styled: {
+            let text = NSMutableAttributedString(string: label + "  ", attributes: [.font: CF.nsFace(12, .semibold)])
+            text.append(NSAttributedString(string: value, attributes: [.font: CF.nsCode(11.5)]))
+            return text
+        }()))
+    }
+}
+
+/// Left to right, a new row when the next piece does not fit; a piece wider than a row gets rows of its own.
+struct TokenFlow: Layout {
+    var rowSpacing: CGFloat = 1
+    private func place(_ width: CGFloat, _ subviews: Subviews) -> (frames: [CGRect], size: CGSize) {
+        var frames: [CGRect] = [], x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0, widest: CGFloat = 0
+        for view in subviews {
+            var size = view.sizeThatFits(.unspecified)
+            if size.width > width {
+                if x > 0 { x = 0; y += row + rowSpacing; row = 0 }
+                size = view.sizeThatFits(ProposedViewSize(width: width, height: nil))
+                frames.append(CGRect(x: 0, y: y, width: width, height: size.height))
+                y += size.height + rowSpacing; widest = width
+                continue
+            }
+            if x > 0 && x + size.width > width + 0.5 { x = 0; y += row + rowSpacing; row = 0 }
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+            x += size.width; row = max(row, size.height); widest = max(widest, x)
+        }
+        return (frames, CGSize(width: widest, height: y + row))
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? Metrics.panelWidth - 2 * Metrics.edge
+        let laid = place(width, subviews)
+        return CGSize(width: proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? laid.size.width, height: laid.size.height)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let laid = place(bounds.width, subviews)
+        for (view, frame) in zip(subviews, laid.frames) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading,
+                       proposal: ProposedViewSize(width: frame.width, height: frame.height))
+        }
+    }
+}
+
 /// Buttons. Filled terracotta is the user's own hand: a decision he signs. Plain is Crossfeed's grey button; quiet is
 /// a teal link for the choice that should not be pressed by habit.
 struct GButton: View {
@@ -210,11 +280,14 @@ struct Flag: View {
 struct SectionTitle: View {
     let text: String
     var trailing: String? = nil
+    /// What is staged in the group, as a terracotta flag beside the saved count.
+    var note: String? = nil
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             Words(text, size: 12, weight: .semibold, color: CF.quiet, lines: 1)
             Spacer(minLength: 4)
-            if let trailing { Words(trailing, size: 11, color: CF.faint, lines: 1) }
+            if let trailing { Words(trailing, size: 11, color: CF.faint, lines: 1, figures: true) }
+            if let note { Flag(text: note, tone: .hand) }
         }
         .padding(.horizontal, 4).padding(.top, 10).padding(.bottom, 4)
     }

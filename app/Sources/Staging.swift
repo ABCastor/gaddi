@@ -134,10 +134,11 @@ enum Staging {
         case sandbox(String)
         var words: String {
             switch self {
-            case .on(let kind): return "\(KindWords.name(kind)) runs without asking on every site"
-            case .site(let kind, let site): return "\(KindWords.name(kind)) runs without asking on \(ApprovalWords.site(site))"
-            case .zone(let site): return "\(ApprovalWords.site(site)) becomes a test zone: sign-in, uploads, posts, deletes and account changes there run without asking"
-            case .sandbox(let site): return "\(ApprovalWords.site(site)) becomes a sandbox: payments, purchases, orders, transfers and messages there run without asking too"
+            case .on(let kind): return "Turn on \(KindWords.name(kind)): agents do it without asking on every site"
+            case .site(let kind, let site): return "Allow \(KindWords.name(kind)) on \(ApprovalWords.site(site)): agents do it there without asking"
+            // The zone and sandbox words are the old app's sheets, in full (S9).
+            case .zone(let site): return "Make \(ApprovalWords.site(site)) a test zone: agents sign in, upload, post, delete and change account settings there without asking until you remove it"
+            case .sandbox(let site): return "Make \(ApprovalWords.site(site)) a sandbox: agents may also pay, buy, order, transfer and send messages there without asking, until you turn it off"
             }
         }
     }
@@ -184,6 +185,8 @@ final class StagedHost {
         var main: (@escaping () -> Void) -> Void
         /// Reads the broker again and publishes the snapshot. Runs on the work queue.
         var refresh: () -> Void
+        /// Puts the Save bar's full list on screen before a sheet that counts what it does not name.
+        var showAll: () -> Void = {}
         /// One Touch ID with this reason, then `operation` on the work queue with a signer bound to it. The host's
         /// own rules (connected, key ready, not busy) apply; a thrown error is shown to the user.
         var authenticated: (String, @escaping (_ sign: @escaping (String) throws -> Data) throws -> Void) -> Void
@@ -228,7 +231,7 @@ final class StagedHost {
         let changes = Staging.changes(staged)
         state.saveError = nil
         // STAGED-WORDS: a sheet that counts what it does not name is only shown while the bar lists every change.
-        if changes.count > Staging.promptNames { state.saveListOpen = true }
+        if changes.count > Staging.promptNames { state.saveListOpen = true; hooks.showAll() }
         hooks.authenticated(Staging.prompt(changes)) { [hooks, state] sign in
             if !staged.kinds.isEmpty, let base {
                 guard let fresh = KindsView(try hooks.call("kinds.get", [:])) else { throw AppError("Gaddi returned invalid settings") }

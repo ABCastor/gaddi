@@ -71,6 +71,18 @@ enum ApprovalWords {
         let source = "on \(host(approval.url))"
         return destination(approval).map { "\(source), which leads to \($0)" } ?? source
     }
+    /// A place line split for the card: what comes before the host ("on ", "to ", a scheme), the host with its port,
+    /// and the rest (a path, "which leads to …"). Places with no single host (a grant's rules, "in Chrome") are all lead.
+    static func placeParts(_ place: String) -> (lead: String, host: String, rest: String) {
+        guard place.hasPrefix("on ") || place.hasPrefix("to "), !place.contains("\n") else { return (place, "", "") }
+        var lead = String(place.prefix(3)), body = Substring(place.dropFirst(3))
+        if let scheme = body.range(of: "://"), !body[..<scheme.lowerBound].contains(where: { $0 == " " || $0 == "/" }) {
+            lead += body[..<scheme.upperBound]; body = body[scheme.upperBound...]
+        }
+        let end = body.firstIndex(where: { $0 == "/" || $0 == "," || $0 == " " }) ?? body.endIndex
+        guard end > body.startIndex else { return (place, "", "") }
+        return (lead, String(body[..<end]), String(body[end...]))
+    }
     /// GRANT-ORIGIN: a whole site as it is covered: host and port exactly (www. kept), with http:// when it is not https.
     static func site(_ origin: String) -> String {
         guard let url = URL(string: origin), let host = url.host else { return origin }

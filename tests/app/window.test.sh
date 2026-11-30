@@ -19,6 +19,7 @@ MUTATIONS=(
   'WINDOW§        if KeyCommand.isClose(event) { performClose(nil); return true }§§Command-W closes the window'
   'PANEL§        if KeyCommand.isClose(event) { dismiss(); return true }§§Command-W closes the menu bar panel'
   'ESCAPE§    override func cancelOperation(_ sender: Any?) { dismiss() }§§Escape closes the menu bar panel'
+  'HOLD_PANEL_TAB§AppState.swift:        if !wasVisible && !snapshot.approvals.isEmpty { tabs[.window] = .now }§        if !snapshot.approvals.isEmpty { tab = .now }§HOLD-QUIET: a hold arriving changes no open surface'"'"'s tab'
   'MENU§NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")§NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "")§the main menu carries File > Close on Command-W'
 )
 FALSIFIED=0
@@ -29,9 +30,12 @@ for entry in "${MUTATIONS[@]}"; do
   node --input-type=module - "$STATE/mutant-$name" "$entry" > "$STATE/mutant-$name.expect" <<'NODE'
 import fs from 'node:fs';
 const [root, entry] = process.argv.slice(2);
-const [name, before, after, expected] = entry.split('§');
-const file = `${root}/Windows.swift`, source = fs.readFileSync(file, 'utf8');
-if (source.split(before).length !== 2) throw new Error(`${name}: Windows.swift must contain the mutation target exactly once`);
+// A target may name its file ("AppState.swift:<text>"); the default is Windows.swift.
+const [name, target, after, expected] = entry.split('§');
+const named = /^([A-Za-z]+\.swift):([\s\S]*)$/.exec(target);
+const before = named ? named[2] : target;
+const file = `${root}/${named ? named[1] : 'Windows.swift'}`, source = fs.readFileSync(file, 'utf8');
+if (source.split(before).length !== 2) throw new Error(`${name}: ${file} must contain the mutation target exactly once`);
 fs.writeFileSync(file, source.replace(before, () => after));
 process.stdout.write(expected);
 NODE

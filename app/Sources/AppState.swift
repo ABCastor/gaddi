@@ -15,7 +15,7 @@ enum GaddiTab: String, CaseIterable, Identifiable {
     }
 }
 
-enum Surface: Equatable { case panel, window }
+enum Surface: Hashable { case panel, window }
 
 /// What the host does when the user asks for something. Each is one existing broker call, signed where it was before.
 struct GaddiActions {
@@ -49,7 +49,14 @@ final class GaddiState: ObservableObject {
     @Published var errorText: String?
     /// A launch, notification or `gaddi approve <id>` selected one request.
     @Published var requestedID: String?
-    @Published var tab: GaddiTab = .now
+    /// HOLD-QUIET: each surface keeps its own tab, so a hold arriving never switches the one the user is in.
+    @Published var tabs: [Surface: GaddiTab] = [.panel: .now, .window: .now]
+    /// Both surfaces at once: renders and checks set this; the app sets one surface's tab at a time.
+    var tab: GaddiTab {
+        get { tabs[.window] ?? .now }
+        set { tabs = [.panel: newValue, .window: newValue] }
+    }
+    func tab(_ surface: Surface) -> GaddiTab { tabs[surface] ?? .now }
     /// Kind tiles opened to their sites.
     @Published var expanded: Set<String> = []
     @Published var staged = Staged()
@@ -97,14 +104,30 @@ final class GaddiState: ObservableObject {
         return nil
     }
 
+    /// MOTION: a card arriving or leaving moves (the tiles' transitions run only inside an animated change); any other
+    /// refresh does not. None with Reduce Motion (CF.animation is nil then).
+    static func cardMotion(from old: Snapshot, to next: Snapshot) -> Animation? {
+        old.approvals.map(\.id) == next.approvals.map(\.id) ? nil : CF.animation
+    }
     func update(_ next: Snapshot) {
-        snapshot = next
+        let motion = Self.cardMotion(from: snapshot, to: next)
+        if let motion { withAnimation(motion) { snapshot = next } } else { snapshot = next }
         Staging.prune(&staged, base: next.kinds, zones: next.zones, sandbox: next.sandbox)
     }
 
-    func choose(_ tab: GaddiTab) {
-        guard tab != self.tab else { return }
-        withAnimation(CF.animation) { self.tab = tab }
+    func choose(_ tab: GaddiTab, on surface: Surface) {
+        guard tab != self.tab(surface) else { return }
+        withAnimation(CF.animation) { tabs[surface] = tab }
+    }
+    /// HOLD-QUIET: the user opened a surface (the status item, Open Gaddi, a banner): it shows Now when something waits.
+    func opened(_ surface: Surface) {
+        if !snapshot.approvals.isEmpty { tabs[surface] = .now }
+    }
+    /// HOLD-QUIET: the window is shown, for a hold (without the keyboard) or because the user opened it. Only a window
+    /// that was not on screen turns to Now; an open window and the panel keep their tab and whatever is typed in them (the Now tab's
+    /// badge counts the hold).
+    func windowShown(wasVisible: Bool) {
+        if !wasVisible && !snapshot.approvals.isEmpty { tabs[.window] = .now }
     }
 
     func toggleOpen(_ kind: String) {
@@ -143,8 +166,9 @@ final class GaddiState: ObservableObject {
     /// Remove a site from a switch: a remembered upload or sign-in site with its own signed revoke, a switch's own site now.
     func removeSite(_ site: String, from entry: KindSwitch) {
         switch entry.sitesFrom {
-        case "uploads.remember": actions.revokeUpload(site)
-        case "signin.remember": actions.revokeSignin(site)
+        // A remembered site's revoke is signed: like its Remove button, it waits for the connection and the key.
+        case "uploads.remember": if canDecide { actions.revokeUpload(site) }
+        case "signin.remember": if canDecide { actions.revokeSignin(site) }
         default:
             guard canRemove else { return }
             var next = staged
@@ -176,10 +200,17 @@ final class GaddiState: ObservableObject {
         apply(outcome)
     }
     /// A site dropped on a switch's tile or on Test zones: staged like any other loosening.
+    /// Invariant (STAGED-DROP): only Gaddi's own drag payload (`gaddi-site:` and an exact site) is accepted; text or a
+    /// link dragged in from another app stages nothing.
     @discardableResult
     func drop(_ payload: String, on target: Staging.Target) -> Bool {
-        guard canStage, let site = Staging.siteOrigin(payload.hasPrefix(Self.dragPrefix) ? String(payload.dropFirst(Self.dragPrefix.count)) : payload)
-        else { return false }
+        guard payload.hasPrefix(Self.dragPrefix) else { return false }
+        return stage(String(payload.dropFirst(Self.dragPrefix.count)), on: target)
+    }
+    /// The non-drag way to what a drop does (a tile's menu): the same staging.
+    @discardableResult
+    func stage(_ raw: String, on target: Staging.Target) -> Bool {
+        guard canStage, let site = Staging.siteOrigin(raw) else { return false }
         var next = staged
         let outcome = Staging.drop(site, on: target, base: kinds, zones: snapshot.zones, staged: &next)
         withAnimation(CF.animation) { staged = next }
@@ -187,6 +218,19 @@ final class GaddiState: ObservableObject {
         return outcome == .staged
     }
     static let dragPrefix = "gaddi-site:"
+    /// TAKE-BACK: "Ask for everything again" asks once before it acts.
+    @Published var confirmTakeBack = false
+    /// TAKE-BACK: every one of the six switches off, at once, with no Touch ID (it only takes authority away). Nothing
+    /// else changes: a switch's sites, remembered sends, test zones and sandboxes stay. A switch staged on is taken back.
+    func askForEverything() {
+        confirmTakeBack = false
+        guard canRemove, let base = kinds else { return }
+        withAnimation(CF.animation) { staged.kinds.modes = [:] }
+        var edits = KindsEdits()
+        for entry in base.switches where entry.mode == "allow" { edits.modes[entry.kind] = "ask" }
+        guard !edits.modes.isEmpty else { return }
+        actions.tighten(KindsDraft(base: base, edits: edits))
+    }
     func discard() { withAnimation(CF.animation) { staged = Staged(); saveError = nil; saveListOpen = false } }
 
     // ------------------------------------------------------------ order

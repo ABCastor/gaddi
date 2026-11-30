@@ -2,10 +2,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
 let controller = fs.readFileSync(new URL('../../app/Sources/AppController.swift', import.meta.url), 'utf8');
-if (process.argv[2] === 'AUTO_FOCUS') {
-  const automatic = 'requestedID = nil\n            showApprovals()';
-  assert.ok(controller.includes(automatic), 'automatic presentation mutation exists');
-  controller = controller.replace(automatic, 'requestedID = nil\n            openApprovals()');
+// Each mutation breaks one rule in a copy of the source held in memory; the assertion guarding it must fail by name.
+const MUTATIONS: Record<string, [string, string]> = {
+  AUTO_FOCUS: ['requestedID = nil\n            showApprovals()', 'requestedID = nil\n            openApprovals()'],
+  SHEET_STAYS: ['guard connected && keyReady && !busy else { return }\n        clearForSheet()', 'guard connected && keyReady && !busy else { return }'],
+  ALERT_COVERED: ['clearForSheet()\n        alerting = true', 'alerting = true'],
+  HOLD_TAB: ['state.windowShown(wasVisible: approvalsPanel?.isVisible == true)', 'state.tab = .now'],
+};
+const mutation = MUTATIONS[process.argv[2] ?? ''];
+if (process.argv[2]) {
+  assert.ok(mutation && controller.split(mutation[0]).length === 2, `the ${process.argv[2]} mutation target exists once`);
+  controller = controller.replace(mutation[0], () => mutation[1]);
 }
 // Comments cannot satisfy a presentation or activation check.
 controller = controller.replace(/^\s*\/\/[^\n]*/gm, '');
@@ -72,4 +79,18 @@ assert.match(body('private func stopFloating()', 'func windowWillClose('), /appr
   'ASSERT_REVIEW_YIELDS: dropping returns the window to a normal level and stops watching clicks');
 assert.match(body('func windowWillClose(', 'func applicationShouldHandleReopen('), /reviewFloat\.closed\(\); stopFloating\(\)/);
 assert.equal((controller.match(/\.level = \.floating/g) || []).length, 1, 'only an explicit open floats the review');
+// SHEET-CLEAR: the menu bar panel closes before a Touch ID sheet and before the phone alert, so it can neither cover the
+// alert (.popUpMenu is above an alert's level) nor stay floating after the sheet with nothing left to close it.
+assert.match(body('private func clearForSheet()', 'private func authenticated('), /menuPanel\?\.dismiss\(\)/);
+const auth = body('private func authenticated(', 'private func decide(');
+assert.ok(auth.indexOf('clearForSheet()') >= 0 && auth.indexOf('clearForSheet()') < auth.indexOf('authenticate(reason:'),
+  'SHEET-CLEAR: the panel closes before the Touch ID sheet');
+const remote = body('private func turnOnRemote()', 'private func turnOffRemote()');
+assert.ok(remote.indexOf('clearForSheet()') >= 0 && remote.indexOf('clearForSheet()') < remote.indexOf('runModal()'),
+  'SHEET-CLEAR: the panel closes before the phone alert');
+// HOLD-QUIET: showing the window for a hold changes no tab but the hidden window's own, and the hold path never
+// touches the menu bar panel.
+assert.doesNotMatch(show, /state\.tab\b|tabs\[\.panel\]/, 'HOLD-QUIET: a hold switches no tab of a surface the user is in');
+assert.match(show, /state\.windowShown\(wasVisible: approvalsPanel\?\.isVisible == true\)/, 'HOLD-QUIET: a hold switches no tab of a surface the user is in');
+assert.doesNotMatch(pending, /menuPanel/, 'HOLD-QUIET: a hold never touches the menu bar panel');
 console.log('PASS app background: automatic pending snapshots show a nonactivating panel without making it key; explicit opens still activate');

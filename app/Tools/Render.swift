@@ -40,9 +40,21 @@ import SwiftUI
             try shot("window-narrow-now", fixtures.three(), surface: .window, width: 420, dark: dark)
             try shot("panel-allowed-middrag", fixtures.setup(tab: .allowed), surface: .panel, dark: dark) { state in
                 // A tile carried halfway down its group, as the pointer would leave it: lifted, the others making room.
+                // The group's tiles fold while one is carried, so the drag is laid out again on the folded heights.
+                let unfolded = state.heightProbe("everyday").heights
+                state.drag = GroupDrag(group: "everyday", ids: KindWords.everyday, index: 0, heights: unfolded, startTop: 0, top: 0)
+                RunLoop.current.run(until: Date().addingTimeInterval(0.15))
                 let heights = state.heightProbe("everyday").heights
-                state.drag = GroupDrag(group: "everyday", ids: KindWords.everyday, index: 0, heights: heights, startTop: 0, top: heights[0] * 0.9)
+                state.drag = GroupDrag(group: "everyday", ids: KindWords.everyday, index: 0, heights: heights, startTop: 0,
+                                       top: (heights[0] + Metrics.gap) * 0.9)
             }
+            // The fix round: closed tiles, the folded Always asks open, the Save bar's full list, the take-back control,
+            // a small capture in the window.
+            try shot("panel-allowed-closed", fixtures.closed(), surface: .panel, dark: dark)
+            try shot("panel-allowed-always-open", fixtures.closed(), surface: .panel, dark: dark) { $0.expanded = [AlwaysAsksTile.id] }
+            try shot("panel-allowed-unsaved-list", fixtures.unsaved(tab: .allowed), surface: .panel, dark: dark) { $0.saveListOpen = true }
+            try shot("panel-more-takeback", fixtures.setup(tab: .more), surface: .panel, dark: dark) { $0.confirmTakeBack = true }
+            try shot("window-now-small-capture", fixtures.small(), surface: .window, width: 980, dark: dark)
         }
         print(written.sorted().joined(separator: "\n"))
         print("\(written.count) renders in \(out.path)")
@@ -138,8 +150,24 @@ extension NSImage {
 /// Synthetic snapshots only: example.test hosts, invented agents and chats.
 struct Fixtures {
     let picture: URL
+    let smallPicture: URL
 
     init(scratch: URL) throws {
+        smallPicture = scratch.appendingPathComponent("small.jpg")
+        let small = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 260, pixelsHigh: 130, bitsPerSample: 8, samplesPerPixel: 4,
+                                     hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: small)
+        NSColor(white: 0.97, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: 260, height: 130).fill()
+        NSColor(white: 0.86, alpha: 1).setFill()
+        for row in 0..<3 { NSRect(x: 16, y: 100 - row * 22, width: 180 - row * 30, height: 9).fill() }
+        NSColor(srgbRed: 0.75, green: 0.18, blue: 0.16, alpha: 1).setFill()
+        NSBezierPath(roundedRect: NSRect(x: 150, y: 14, width: 96, height: 32), xRadius: 6, yRadius: 6).fill()
+        NSAttributedString(string: "Delete", attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: NSColor.white])
+            .draw(at: NSPoint(x: 176, y: 21))
+        NSGraphicsContext.restoreGraphicsState()
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        try small.representation(using: .jpeg, properties: [.compressionFactor: 0.9])!.write(to: smallPicture)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         picture = scratch.appendingPathComponent("capture.jpg")
         let width = 640, height = 300
@@ -248,6 +276,27 @@ struct Fixtures {
             "allows": "This one action, once, within 10 minutes at most.", "expiresAt": expires]
         snapshot.approvals = [Approval(scriptCard)!, Approval(pay)!, Approval(upload)!]
         snapshot.remoteApprovable = ["up1"]
+        state.update(snapshot)
+        return state
+    }
+
+    func closed() -> GaddiState {
+        let state = setup(tab: .allowed)
+        state.expanded = []
+        return state
+    }
+
+    /// A capture smaller than the window's card: drawn at its own size, never scaled up.
+    func small() -> GaddiState {
+        let state = base(tab: .now)
+        var snapshot = setupSnapshot()
+        snapshot.ownerNotices = []
+        let delete: JSONObject = ["id": "del1", "kind": "click", "tab": 12, "caller": "codex", "detail": "Delete forever",
+            "url": "https://drafts.example.test/post/9", "reason": "verb:delete forever",
+            "context": ["agent": "Pi", "chat": "Tidy the drafts", "why": "Remove the empty draft"],
+            "allows": "This one action, once, within 10 minutes at most.", "expiresAt": expires,
+            "imagePath": smallPicture.path, "box": ["x": 150, "y": 84, "width": 96, "height": 32]]
+        snapshot.approvals = [Approval(delete)!]
         state.update(snapshot)
         return state
     }

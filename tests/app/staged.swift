@@ -83,6 +83,12 @@ import SwiftUI
         check(deleting.enabled && zones.enabled, "a switch's tile and Test zones take a dropped site")
         let droppedOnSwitch = deleting.drop!(GaddiState.dragPrefix + "https://shop.example.test")
         let droppedOnZones = zones.drop!(GaddiState.dragPrefix + "https://shop.example.test")
+        // STAGED-DROP: a link or plain text dragged in from another app is not Gaddi's payload.
+        let beforeForeign = state.staged
+        let foreign = ["https://elsewhere.example.test", "elsewhere.example.test", "https://elsewhere.example.test/page?x=1"]
+        let foreignTaken = foreign.contains { deleting.drop!($0) || zones.drop!($0) }
+        check(!foreignTaken && state.staged == beforeForeign,
+              "STAGED-DROP: text or a link dragged from another app stages nothing")
         pump()
         check(writes().isEmpty && signed.isEmpty, "STAGED: a loosening never reaches the broker before Save, not even as a preview")
         check(droppedOnSwitch && droppedOnZones && state.staged.count == 4

@@ -229,14 +229,14 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
             panel.setFrameAutosaveName("GaddiWindow")
             panel.delegate = self; approvalsPanel = panel
         }
-        if approvalsPanel?.isVisible != true && !snapshot.approvals.isEmpty { state.tab = .now }
+        state.windowShown(wasVisible: approvalsPanel?.isVisible == true)
         renderApprovals()
         approvalsPanel?.orderFrontRegardless()
     }
     /// What the window shows follows the controller: the request asked for, and Now when one is waiting.
     private func renderApprovals() {
         if state.requestedID != requestedID { state.requestedID = requestedID }
-        if requestedID != nil && state.tab != .now { state.tab = .now }
+        if requestedID != nil && state.tab(.window) != .now { state.tabs[.window] = .now }
     }
 
     // ---------------------------------------------------------------- notifications and decisions
@@ -315,8 +315,13 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
         render()
     }
 
+    /// SHEET-CLEAR: before macOS draws a Touch ID sheet, or Gaddi an alert, the menu bar panel closes. At its menu level
+    /// it would cover an alert, and kept open behind a sheet it would stay floating, no longer key, with nothing left to
+    /// close it. The window is a normal window and stays.
+    private func clearForSheet() { menuPanel?.dismiss() }
     private func authenticated(reason: String, operation: @escaping (LAContext) throws -> Void) {
         guard connected && keyReady && !busy else { return }
+        clearForSheet()
         errorText = nil
         busy = true; render()
         authenticate(reason: reason) { [weak self] result in
@@ -355,17 +360,8 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
             prompt = "\(action) \(approval.kind): \(approval.detail)"
         }
         authenticated(reason: prompt) { [self] context in
-            let list = try model.client.call("approvals.list")
-            let current = (list["pending"] as? [JSONObject] ?? [])
-                .filter { $0["status"] as? String == "pending" }.compactMap(Approval.init).first { $0.id == approval.id }
-            // The facts approved on screen must still be pending and unchanged after
-            // authentication. No new action may inherit a prompt for an earlier one.
-            guard let current, !current.expired, current == approval else { throw AppError("This approval has expired, changed or already been resolved") }
-            let ts = Int64(Date().timeIntervalSince1970 * 1000)
-            let message = try current.signingMessage(verb: verb, timestamp: ts, remember: remember)
-            let signed = try keys.sign(message, context: context)
-            _ = try model.client.call("approval.\(verb)", ["id": approval.id, "remember": remember,
-                "proof": ["ts": ts, "sig": signed.signature.base64EncodedString()]])
+            try Decider(call: { try self.model.client.call($0, $1) })
+                .decide(approval, verb: verb, remember: remember, sign: { try self.keys.sign($0, context: context).signature })
         }
     }
     /// One Touch ID for a whole group from one agent. Each request is still signed on its own, and only if it is
@@ -481,6 +477,7 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
         alert.informativeText = "The key waiting has the fingerprint \(shortFingerprint(candidate)). Check that your phone approver shows the same digits.\n\nIt will then be able to approve uploads, posts and deletes on the pages an agent names, and session grants of up to 2 hours. Payments, purchases, sign-in, security pages and sending messages stay Touch ID only."
         alert.addButton(withTitle: "Turn on with Touch ID")
         alert.addButton(withTitle: "Cancel")
+        clearForSheet()
         alerting = true
         let answer = alert.runModal()
         alerting = false
@@ -576,6 +573,11 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
         work: { [unowned self] block in self.model.queue.async(execute: block) },
         main: { block in DispatchQueue.main.async(execute: block) },
         refresh: { [unowned self] in self.model.refresh() },
+        showAll: { [unowned self] in
+            // STAGED-WORDS: the sheet will say "listed in Gaddi", and the panel closes for the sheet (SHEET-CLEAR), so
+            // the list is shown in the window.
+            if self.menuPanel?.isVisible == true { self.menuPanel?.dismiss(); self.requestedID = nil; self.openApprovals() }
+        },
         authenticated: { [unowned self] reason, operation in
             self.authenticated(reason: reason) { context in
                 try operation { try self.keys.sign($0, context: context).signature }
@@ -618,7 +620,7 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
         } else if let frame = panel.contentView, let old = frame.subviews.first as? NSHostingView<GaddiView> {
             old.rootView = GaddiView(state: state, surface: .panel, height: height)
         }
-        if !snapshot.approvals.isEmpty { state.tab = .now }
+        state.opened(.panel)
         let itemFrame = anchor.convertToScreen(button.convert(button.bounds, to: nil))
         let x = min(max(itemFrame.midX - Metrics.panelWidth / 2, visible.minX + 8), visible.maxX - Metrics.panelWidth - 8)
         panel.setFrame(NSRect(x: x, y: itemFrame.minY - 6 - height, width: Metrics.panelWidth, height: height), display: true)
