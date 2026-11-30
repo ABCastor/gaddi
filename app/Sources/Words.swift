@@ -183,6 +183,19 @@ enum KindWords {
         default: return "Asks you unless you allow it."
         }
     }
+    /// What can go wrong when a switch's kind runs without asking, in one short sentence. It is part of the words the
+    /// Save bar and the Touch ID sheet use, so the risk is in front of the user at the moment of signing.
+    static func risk(_ kind: String) -> String {
+        switch kind {
+        case "script": return "A script written to hide what it does can get past Gaddi's checks."
+        case "checkout": return "An agent could fill a cart you did not want."
+        case "upload": return "The wrong file could end up there."
+        case "delete": return "What is deleted may not come back."
+        case "post": return "Other people may see it before you do."
+        case "signin": return "The agent then acts as you on that site."
+        default: return ""
+        }
+    }
     /// The flag beside a name: how often it asked in the last seven days.
     static func asked(_ count: Int) -> String? {
         count == 0 ? nil : count == 1 ? "asked once this week" : "asked \(count)× this week"

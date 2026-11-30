@@ -235,8 +235,7 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
     }
     /// What the window shows follows the controller: the request asked for, and Now when one is waiting.
     private func renderApprovals() {
-        if state.requestedID != requestedID { state.requestedID = requestedID }
-        if requestedID != nil && state.tab(.window) != .now { state.tabs[.window] = .now }
+        state.request(requestedID)
     }
 
     // ---------------------------------------------------------------- notifications and decisions
@@ -615,7 +614,7 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
         let panel = menuPanel ?? MenuPanel(content: host)
         if menuPanel == nil {
             panel.keepOpen = { [weak self] in self?.busy == true || self?.alerting == true }
-            panel.onClose = { [weak self] in self?.state.cancelDrag() }
+            panel.onClose = { [weak self] in self?.state.cancelDrag(); self?.state.confirmTakeBack = false }
             menuPanel = panel
         } else if let frame = panel.contentView, let old = frame.subviews.first as? NSHostingView<GaddiView> {
             old.rootView = GaddiView(state: state, surface: .panel, height: height)

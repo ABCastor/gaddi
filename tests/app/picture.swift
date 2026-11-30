@@ -42,6 +42,9 @@ import AppKit
             func color(_ x: Double, _ y: Double) -> NSColor {
                 rendered.colorAt(x: Int(x), y: Int(y))!.usingColorSpace(.sRGB)!
             }
+            // A view too narrow to show the whole capture with a readable target takes a closer look around it.
+            check(frames.target.width >= 64.9 && frames.target.height >= 19.9 && view.bounds.insetBy(dx: 4, dy: 4).contains(frames.target),
+                  "the target is drawn at least 65×20pt and inside the picture at \(width)px (\(Int(frames.target.width))×\(Int(frames.target.height)))")
             let target = color(frames.target.midX, frames.target.midY)
             check(target.greenComponent > 0.7 && target.redComponent < 0.3,
                   "the target keeps the page's own colours at \(width)px")

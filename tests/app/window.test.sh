@@ -20,6 +20,7 @@ MUTATIONS=(
   'PANEL§        if KeyCommand.isClose(event) { dismiss(); return true }§§Command-W closes the menu bar panel'
   'ESCAPE§    override func cancelOperation(_ sender: Any?) { dismiss() }§§Escape closes the menu bar panel'
   'HOLD_PANEL_TAB§AppState.swift:        if !wasVisible && !snapshot.approvals.isEmpty { tabs[.window] = .now }§        if !snapshot.approvals.isEmpty { tab = .now }§HOLD-QUIET: a hold arriving changes no open surface'"'"'s tab'
+  'REQUEST_TAB§AppState.swift:        guard windowRequest != id else { return } /* REQUEST_TAB_TEST_POINT */§§HOLD-QUIET: a request already opened switches no tab again when the broker is polled'
   'MENU§NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")§NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "")§the main menu carries File > Close on Command-W'
 )
 FALSIFIED=0

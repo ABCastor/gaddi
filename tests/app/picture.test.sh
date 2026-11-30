@@ -9,3 +9,14 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcrun swiftc -
   $(ls "$REPO"/app/Sources/*.swift | grep -v '/main\.swift$') \
   "$REPO/tests/app/picture.swift" -o "$STATE/picture"
 "$STATE/picture" "$STATE"
+# Falsify: without the closer look, a narrow view shrinks the target below its floor.
+MUTANT="$STATE/mutant"; mkdir -p "$MUTANT"; cp "$REPO"/app/Sources/*.swift "$MUTANT/"
+perl -0pi -e 's/let scale = max\(fit, min\(readable, closest\)\) \/\* PICTURE_CLOSER_TEST_POINT \*\//let scale = fit/ or die "PICTURE_CLOSER_TEST_POINT not found\n"' "$MUTANT/Picture.swift"
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcrun swiftc -whole-module-optimization -swift-version 5 \
+  -module-cache-path "$REPO/app/build/module-cache" \
+  -framework AppKit -framework CryptoKit -framework LocalAuthentication -framework Security -framework UserNotifications -framework SwiftUI \
+  $(ls "$MUTANT"/*.swift | grep -v '/main\.swift$') \
+  "$REPO/tests/app/picture.swift" -o "$STATE/picture-mutant"
+if out=$("$STATE/picture-mutant" "$STATE" 2>&1); then echo "FAIL app picture: the mutation without the closer look survived"; exit 1; fi
+grep -q "FAIL the target is drawn at least 65×20pt" <<<"$out" || { tail -n 3 <<<"$out"; echo "FAIL app picture: the mutation failed for an unrelated reason"; exit 1; }
+echo "FALSIFIED app picture: without the closer look a narrow view draws the target below 65×20pt"

@@ -8,6 +8,7 @@ import SwiftUI
 /// Pixels are read from the PNG the same view tree drew.
 @main struct CardChecks {
     static func main() throws {
+        setvbuf(stdout, nil, _IOLBF, 0)  // a crash must not swallow the last verdict lines
         _ = NSApplication.shared
         try MainActor.assumeIsolated { try run() }
     }

@@ -104,6 +104,14 @@ import SwiftUI
         check(words.count == 4 && words.prefix(3).allSatisfy(shot.strings.contains) && !shot.strings.contains(words[3])
               && shot.buttons.contains { $0.label == "Show all 4" },
               "STAGED-WORDS: the Save bar lists what Save signs, in the Touch ID sheet's words")
+        // What can go wrong is part of those words, so it is on the Save bar and on the Touch ID sheet whichever tab
+        // or surface Save is pressed from.
+        check(["script", "checkout", "upload", "delete", "post", "signin"].allSatisfy { kind in
+                  !KindWords.risk(kind).isEmpty && Staging.Change.on(kind).words.hasSuffix(KindWords.risk(kind))
+                      && Staging.Change.site(kind, "https://a.example.test").words.hasSuffix(KindWords.risk(kind))
+                      && Staging.prompt([.on(kind)]).contains(KindWords.risk(kind)) }
+              && Staging.prompt([.on("post")]).contains("Other people may see it before you do."),
+              "STAGED-WORDS: a kind turned on is named with what can go wrong, on the bar and on the sheet")
 
         // ------------------------------------------------------------ tightening: at once, unsigned, alone
         sent.removeAll()

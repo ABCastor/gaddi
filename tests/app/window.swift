@@ -60,6 +60,16 @@ final class WatchedPanel: MenuPanel {
         check(state.tab(.panel) == .allowed && state.tab(.window) == .sites, "HOLD-QUIET: a hold arriving changes no open surface's tab")
         state.windowShown(wasVisible: false)
         check(state.tab(.panel) == .allowed && state.tab(.window) == .now, "a window that was closed comes back on Now; the panel keeps its tab")
+        // A request opened from a banner turns the window to Now once; the polls that follow leave the tab the user
+        // then chose, and a list he widened stays wide.
+        state.request("hold1")
+        check(state.tab(.window) == .now && state.requestedID == "hold1", "a request opened from a banner shows on Now")
+        state.tabs[.window] = .allowed; state.requestedID = nil
+        state.request("hold1"); state.request("hold1")
+        check(state.tab(.window) == .allowed && state.requestedID == nil && state.tab(.panel) == .allowed,
+              "HOLD-QUIET: a request already opened switches no tab again when the broker is polled")
+        state.request(nil); state.request("hold2")
+        check(state.tab(.window) == .now && state.requestedID == "hold2", "another request opened from a banner shows on Now")
         state.choose(.more, on: .panel)
         check(state.tab(.panel) == .more && state.tab(.window) == .now, "choosing a tab in one surface leaves the other's")
         print("== app window: \(passed) passed, 0 failed")

@@ -134,8 +134,9 @@ enum Staging {
         case sandbox(String)
         var words: String {
             switch self {
-            case .on(let kind): return "Turn on \(KindWords.name(kind)): agents do it without asking on every site"
-            case .site(let kind, let site): return "Allow \(KindWords.name(kind)) on \(ApprovalWords.site(site)): agents do it there without asking"
+            // STAGED-WORDS: a kind that starts running without asking is named with what can go wrong.
+            case .on(let kind): return "Turn on \(KindWords.name(kind)): agents do it without asking on every site. \(KindWords.risk(kind))" /* STAGED_RISK_TEST_POINT */
+            case .site(let kind, let site): return "Allow \(KindWords.name(kind)) on \(ApprovalWords.site(site)): agents do it there without asking. \(KindWords.risk(kind))"
             // The zone and sandbox words are the old app's sheets, in full (S9).
             case .zone(let site): return "Make \(ApprovalWords.site(site)) a test zone: agents sign in, upload, post, delete and change account settings there without asking until you remove it"
             case .sandbox(let site): return "Make \(ApprovalWords.site(site)) a sandbox: agents may also pay, buy, order, transfer and send messages there without asking, until you turn it off"

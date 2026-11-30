@@ -135,6 +135,8 @@ struct HeaderLine: View {
 /// Save signs; past three the list folds, and Save opens it before the sheet counts what it does not name.
 struct SaveBar: View {
     @ObservedObject var state: GaddiState
+    /// How many changes the bar shows at their own height before the list scrolls.
+    static let unscrolled = 5
     var body: some View {
         let changes = Staging.changes(state.staged)
         let count = changes.count
@@ -151,12 +153,17 @@ struct SaveBar: View {
             }
             // A reading measure: in a wide window the list keeps to about 90 characters a line.
             VStack(alignment: .leading, spacing: 3) {
-                ForEach(Array(shown.enumerated()), id: \.offset) { _, change in
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Circle().fill(CF.human).frame(width: 4, height: 4).offset(y: -2).accessibilityHidden(true)
-                        Words(change.words, size: 11.5)
+                let list = VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(shown.enumerated()), id: \.offset) { _, change in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Circle().fill(CF.human).frame(width: 4, height: 4).offset(y: -2).accessibilityHidden(true)
+                            Words(change.words, size: 11.5)
+                        }
                     }
                 }
+                // STAGED-WORDS: a long list scrolls inside the bar, so every change stays reachable and the buttons
+                // stay on screen however small the window is.
+                if shown.count > Self.unscrolled { ScrollView(.vertical) { list.frame(maxWidth: .infinity, alignment: .leading) }.frame(height: 150) } else { list }
                 if folds {
                     GButton(state.saveListOpen ? "Show fewer" : "Show all \(count)", style: .quiet) {
                         withAnimation(CF.animation) { state.saveListOpen.toggle() }

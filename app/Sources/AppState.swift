@@ -49,6 +49,14 @@ final class GaddiState: ObservableObject {
     @Published var errorText: String?
     /// A launch, notification or `gaddi approve <id>` selected one request.
     @Published var requestedID: String?
+    /// HOLD-QUIET: the request the window was opened for (a banner, `gaddi approve <id>`). Opening it turns the window
+    /// to Now once; every later render with the same request leaves the tab and the list the user chose since.
+    private var windowRequest: String?
+    func request(_ id: String?) {
+        guard windowRequest != id else { return } /* REQUEST_TAB_TEST_POINT */
+        windowRequest = id; requestedID = id
+        if id != nil { tabs[.window] = .now }
+    }
     /// HOLD-QUIET: each surface keeps its own tab, so a hold arriving never switches the one the user is in.
     @Published var tabs: [Surface: GaddiTab] = [.panel: .now, .window: .now]
     /// Both surfaces at once: renders and checks set this; the app sets one surface's tab at a time.

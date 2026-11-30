@@ -125,14 +125,16 @@ struct SwitchTile: View {
                     .padding(.leading, 16).padding(.top, -4)
                 }
                 if sentence { Words(KindWords.line(entry.kind), size: 12, color: CF.quiet).padding(.leading, 16) }
-                if open { sites(added: added, on: on || pendingOn) }
+                if open { sites(added: added, on: on || pendingOn, saved: !pendingOn) }
             }
         }
         .dropTarget(KindWords.name(entry.kind), enabled: entry.listed && state.canStage) { state.drop($0, on: .kind(entry.kind)) }
     }
 
     /// DENSITY: the words over the sites follow the switch: never "even with the switch off" beside a switch that is on.
-    static func sitesHeading(on: Bool, empty: Bool) -> String {
+    static func sitesHeading(on: Bool, empty: Bool, saved: Bool = true) -> String {
+        // A switch turned on and not saved yet runs nothing more until Save.
+        if on && !saved { return empty ? "Once saved, it runs without asking everywhere." : "Once saved, it runs without asking everywhere. Until then, and if you turn it off, it runs on:" }
         switch (on, empty) {
         case (false, true): return "No sites: with the switch off, it asks everywhere."
         case (false, false): return "Runs without asking on these sites, even with the switch off:"
@@ -141,9 +143,9 @@ struct SwitchTile: View {
         }
     }
 
-    @ViewBuilder private func sites(added: Set<String>, on: Bool) -> some View {
+    @ViewBuilder private func sites(added: Set<String>, on: Bool, saved: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Words(Self.sitesHeading(on: on, empty: entry.sites.isEmpty), size: 11.5, color: CF.faint)
+            Words(Self.sitesHeading(on: on, empty: entry.sites.isEmpty, saved: saved), size: 11.5, color: CF.faint)
             ForEach(entry.sites, id: \.self) { site in
                 SiteRow(site: site, note: added.contains(site) ? "not saved" : nil,
                         removeLabel: "Remove \(ApprovalWords.site(site)) from \(KindWords.name(entry.kind))",
