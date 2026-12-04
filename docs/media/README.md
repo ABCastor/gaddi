@@ -1,5 +1,7 @@
 # README visuals
 
+The three app pictures in `app/` (light and dark) show the Mac app's menu-bar panel over a Chrome window, one request card and the Allowed tab. They are the app's own views drawn by `app/Tools/Render.swift` from its sample data (example.test sites, no real account), rendered at three times scale on a transparent backdrop; the desktop around the panel (menu bar, Chrome window, notes page) is a composed illustration, not a screen capture. The same pictures are on abcastor.com/works/gaddi/.
+
 The logo is the shipping Chrome-extension icon. The approval picture renders the shipping approval card (`ApprovalTile`, `app/Sources/NowTab.swift`) offscreen from a synthetic request and a synthetic page capture, in the app's light appearance. Nothing is shown on screen and no broker, key or browser is used, so it can be regenerated anywhere with Xcode:
 
 ```sh

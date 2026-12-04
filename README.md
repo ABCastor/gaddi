@@ -8,7 +8,9 @@ I built it to work with MCP-capable agents without taking focus from my other ap
 
 [![Checks](https://github.com/ABCastor/gaddi/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/ABCastor/gaddi/actions/workflows/checks.yml)
 
-![Gaddi opens a background tab, searches a local page, and holds a publish action for approval.](docs/media/demo.gif)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/app/01-desk-dark.webp"><img src="docs/media/app/01-desk-light.webp" width="760" alt="A Mac desktop: your Chrome window with your own tabs, and Gaddi's menu-bar panel open with three requests waiting for you, among them Run a script and Click Pay now."></picture>
+
+You keep working in your own tab. The agent's tabs live in Gaddi's own Chrome window, and anything that needs you waits in the menu bar.
 
 ## Read with OmniRead
 
@@ -22,7 +24,7 @@ The agent's call waits up to 45 seconds for your answer; approve in that time an
 
 A local broker checks each request before Chrome. The default policy holds recognized payments, purchases, deletion, security changes and sends, plus all uploads. Gmail Send and typing literal text into password fields are refused; a password goes in only from 1Password.
 
-<img src="docs/media/approval.png" width="700" alt="The native approval card names the agent, site and Publish local note action, shows the target on the page, and offers Approve or Deny.">
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/app/02-where-dark.webp"><img src="docs/media/app/02-where-light.webp" width="520" alt="A Gaddi request card: Click Pay now on shop.example.test, marked This moves money, with the agent's own words, a picture of the exact Pay now button outlined, and Deny or Approve with Touch ID."></picture>
 
 The panel names who asked (the agent, its chat and project), the action, the agent's one-line reason and what approving allows, and can show the target. Agents pass the reason as `why`; see [who asked and why](docs/authorization.md#who-asked-and-why). Touch ID or your Mac password authorizes a [Secure Enclave](https://support.apple.com/guide/security/secure-enclave-sec59b0b31ff/web) key to sign your decision. Approval binds to the pending action; changed requests and reused proofs fail. The button labelled “Approve with Touch ID” also accepts the Mac password. There is no software-key fallback.
 
@@ -31,6 +33,8 @@ Sign-ins, eligible sends and uploads can remember a site after a signed decision
 ### Decide by kind of action
 
 Every hold has a kind: what could go wrong, not which tool asked. Paying, sending messages and account or security changes (including unsubscribing), extension changes and anything on an address or word you protected yourself always ask. Six kinds are your choice: **page scripts**, **checkout** (opening and editing a cart and walking to the checkout, before any money moves), **uploads**, **deletes**, **posts** and **sign-in**. Each one asks by default, and in the Gaddi app, under **What agents may do without asking**, you can set it to allow everywhere or on chosen sites; a card for one of them also offers **Always allow <kind> on <site>**. Allowing more takes one Touch ID; going back to ask, or removing a site, takes none. Removing an item from a cart is checkout, not deletion, and a checkout button on a checkout or payment page counts as paying, so allowing checkout never lets money move. A fresh install asks exactly as before. A script you allow runs only under Gaddi's script guard, and never on payment, account or protected pages ([kinds](docs/authorization.md#kinds-what-could-go-wrong)).
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/app/03-allowed-dark.webp"><img src="docs/media/app/03-allowed-light.webp" width="520" alt="Gaddi's Allowed tab: switches for page scripts, cart and checkout, sign-ins and file uploads, each with the sites it covers and how often it asked this week."></picture>
 
 ### Grant one chat a few holds
 
@@ -89,6 +93,8 @@ gaddi look <tab-id>
 gaddi click <tab-id> '<element-ref>'
 gaddi close <tab-id>
 ```
+
+![Gaddi opens a background tab, searches a local page, and holds a publish action for approval.](docs/media/demo.gif)
 
 `open` returns a tab ID; `look` returns text and control references. Keep the ID through the task. New tabs use Gaddi's own window, created minimized. You can open it from Chrome's Dock menu; Gaddi leaves its size, position and state as you set them, except that showing you a tab restores the window from minimized. MCP tools use a `browser_` prefix and also support typing, scrolling (sideways too, with `dx`, and inside a carousel or grid when you name it), selection, waits and screenshots.
 
