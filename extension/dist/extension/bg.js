@@ -1293,8 +1293,9 @@ async function dispatchAction({ method, params = {} }, scope) {
         check();
         const tab = (await chrome.tabs.update(params.tab, { active: true }));
         // macOS may refuse focus (locked screen, another app in front); drawAttention then bounces the Dock icon.
+        // OWNER-SHOW: `focus` comes only from the broker when the owner himself asked to see the tab; it focuses the window.
         check();
-        await handOff(tab.windowId, { ...(browser.show === 'front' ? { focused: true } : {}), drawAttention: true }, check);
+        await handOff(tab.windowId, { ...(browser.show === 'front' || params.focus === true ? { focused: true } : {}), drawAttention: true }, check);
         return tabInfo(tab);
     }
     if (method === 'chrome.group') {
@@ -1366,6 +1367,18 @@ async function dispatchAction({ method, params = {} }, scope) {
                 throw new Error(`${error.message}${preserved ? `; tab ${opened.id} was preserved` : ''}`);
             }
         });
+    }
+    // OWNER-DONE: the broker's look at a page the owner is working on, to see when he has finished. Read only: one probe of
+    // the sign-in fields in the isolated world, in the tab's queue; no debugger (no banner, no focus emulation), no reload
+    // of a discarded tab, no thaw of a frozen one, never Chrome's own pages.
+    if (method === 'chrome.ownerProbe') {
+        if (typeof params.tab !== 'number')
+            throw new Error('tab must be a Chrome tab id');
+        const current = await getTab(params.tab);
+        check();
+        if (current.discarded || current.frozen || !current.url || unreadableURL(current.url))
+            throw new Error('Tab not readable now');
+        return queued(current.id, check => onPage(current.id, 'signinProbe', params, check));
     }
     const operations = ['describe', 'read', 'html', 'screenshot', 'approvalCapture', 'click', 'type', 'press', 'goto',
         'hover', 'scroll', 'select', 'upload', 'back', 'eval', 'emulate', 'wait', 'signinProbe', 'signinType', 'signinSubmit',

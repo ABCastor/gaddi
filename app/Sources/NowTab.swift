@@ -169,6 +169,8 @@ struct WaitingList: View {
 struct NoticeTile: View {
     let notice: OwnerNotice
     let show: () -> Void
+    /// OWNER-DONE: ends the notice and hands the tab back to the agent. Not consent: it approves nothing.
+    let done: () -> Void
     var body: some View {
         TileChrome {
             VStack(alignment: .leading, spacing: 6) {
@@ -176,7 +178,11 @@ struct NoticeTile: View {
                     Circle().fill(CF.human).frame(width: 6, height: 6).accessibilityHidden(true)
                     Words(notice.text, size: 12.5, weight: .medium)
                 }
-                HStack { Spacer(minLength: 0); GButton("Show the tab", style: .plain, action: show) }
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    GButton("Show the tab", style: .plain, action: show)
+                    GButton("Done", style: .plain, action: done)
+                }
             }
         }
     }
@@ -231,7 +237,7 @@ struct NowTab: View {
         if !state.snapshot.ownerNotices.isEmpty {
             SectionTitle(text: "Gaddi needs you")
             ForEach(state.snapshot.ownerNotices, id: \.id) { notice in
-                NoticeTile(notice: notice) { state.actions.showNotice(notice) }
+                NoticeTile(notice: notice, show: { state.actions.showNotice(notice) }, done: { state.actions.doneNotice(notice) })
             }
         }
         if !state.snapshot.grants.isEmpty {

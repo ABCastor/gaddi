@@ -9,7 +9,7 @@ mkdir -p tests/.state/logs
 COPY=$(mktemp -d tests/.state/owner-needed-XXXXXX)
 trap 'rm -rf "$COPY"' EXIT # Disposable mutation sources only.
 cp -R daemon shared policy "$COPY/"
-for mutation in NOTICE RATE SIGNED_IN CLOSE GONE SESSION EXPIRY REATTACH LEAK QUIET SHOW_ENDED; do
+for mutation in NOTICE RATE SIGNED_IN CLOSE GONE SESSION EXPIRY REATTACH LEAK QUIET SHOW_ENDED HINT SHOW_FOCUS DONE WAIT RESOLVED RESOLVE_NEEDS_CHANGE; do
   for source in daemon/*.ts; do cp "$source" "$COPY/$source"; done
   node --input-type=module - "$COPY" "$mutation" >"$COPY/expect.txt" <<'NODE'
 import fs from 'node:fs';
@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 const [root, name] = process.argv.slice(2);
 // [assertion that must go red, [file, text that must occur exactly once, replacement]...]
 const table = {
-  NOTICE: ['ASSERT_OWNER_NEEDED_EMITTED', ['daemon/daemon.ts', ' ownerNotices.signin(resolvedTab, result, grantSession(params));', '']],
+  NOTICE: ['ASSERT_OWNER_NEEDED_EMITTED', ['daemon/daemon.ts', 'const notice = ownerNotices.signin(resolvedTab, result, grantSession(params));', 'const notice = undefined;']],
   RATE: ['ASSERT_OWNER_RATE_LIMIT', ['daemon/owner-needed.ts', 'if (notice.tab === tab && notice.step === step) return undefined;', 'void notice;']],
   SIGNED_IN: ['ASSERT_OWNER_WITHDRAW_SIGNED_IN', ['daemon/owner-needed.ts', "if (notice.tab === tab) end(id, 'signed_in');", 'void id;']],
   CLOSE: ['ASSERT_OWNER_WITHDRAW_CLOSED', ['daemon/daemon.ts', '  ownerNotices.closed(tabs);\n', '']],
@@ -31,6 +31,13 @@ const table = {
     ['daemon/owner-needed.ts', ': reason.startsWith(PASSWORD_UNAVAILABLE) ? REASONS[PASSWORD_UNAVAILABLE] : undefined;', ": 'needs you';"]],
   SHOW_ENDED: ['ASSERT_OWNER_SHOW_ENDED', ['daemon/owner-needed.ts', "get(id: unknown) { sweep(); return typeof id === 'string' ? live.get(id) : undefined; },",
     "get(id: unknown) { sweep(); return typeof id === 'string' ? live.get(id) ?? { tab: 7 } as Live : undefined; },"]],
+  // OWNER-DONE and OWNER-SHOW.
+  HINT: ['ASSERT_OWNER_HINT', ['daemon/daemon.ts', 'return ownerNotices.live(resolvedTab) ? { ...result, owner: OWNER_WAIT_HINT } : result;', 'return result;']],
+  SHOW_FOCUS: ['ASSERT_OWNER_SHOW_FOCUS', ['daemon/daemon.ts', '    meta.ownerFocus = true;\n', '']],
+  DONE: ['ASSERT_OWNER_DONE', ['daemon/owner-needed.ts', "end(id, 'done'); return true;", 'return true;']],
+  WAIT: ['ASSERT_OWNER_WAIT', ['daemon/owner-needed.ts', 'for (const waiter of [...waiters]) if (waiter.tab === notice.tab) waiter.settle(why);', 'void waiters;']],
+  RESOLVED: ['ASSERT_OWNER_RESOLVED', ['daemon/owner-needed.ts', "if (notice.clean >= 2) end(id, 'resolved');", 'void 0;']],
+  RESOLVE_NEEDS_CHANGE: ['ASSERT_OWNER_RESOLVE_NEEDS_CHANGE', ['daemon/owner-needed.ts', 'notice.clean = page.clean && changed ?', 'notice.clean = page.clean ?']],
 };
 const [assertion, ...edits] = table[name] ?? assert.fail(`unknown mutation ${name}`);
 for (const [file, from, to] of edits) {

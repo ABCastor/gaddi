@@ -7,6 +7,9 @@ export interface ChromeParams {
   cleanup?: 'close'; // Internal idle maintenance, never forwarded from caller params.
   operation?: ExtensionOperation | 'get'; extensionId?: string;
   tab?: number; tabs?: number[]; url?: string; query?: string; group?: string;
+  // OWNER-SHOW: show this tab with window focus. Broker-only: set when the owner clicked "Show the tab" on a notice in
+  // the Gaddi app, never forwarded from an agent's params (an agent's show asks for attention per policy.browser.show).
+  focus?: boolean;
   foreground?: boolean; selector?: string; text?: string; key?: string; mode?: 'replace' | 'append';
   // EVAL-READONLY: run this script with its side effects. The broker sets it only on an approved (or policy-off) call.
   write?: boolean;
@@ -50,6 +53,8 @@ export interface BrokerParams extends ChromeParams {
   caller?: string; session?: string; harness?: string; approval?: string; id?: string; proof?: SignedProof;
   // HELD-WAIT: sent by the MCP adapter and the CLI, whose held calls wait in place for the user's answer.
   heldWait?: boolean;
+  // OWNER-DONE: browser_wait until the owner is done on this tab ("Gaddi needs you"): Done, the page finished, signed in.
+  owner?: boolean;
   kind?: string; n?: number; path?: string; item?: string;
   signup?: boolean; create?: { title: string; username: string; vault: string };
   // browser_signin: after a sign-up fill, press the form's button as an ordinary gated click.
@@ -165,7 +170,9 @@ export interface SigninProbe { url: string; signature: string; username?: string
   submit?: string }
 export interface SigninResult { outcome: 'signed_in' | 'filled' | 'submitted' | 'needs_you' | 'no_login' | 'choose' | 'failed'; site: string; item_title?: string; step?: string; reason?: string;
   // OP-DIAGNOSTICS: a fixed `<step>:<kind>` and whole milliseconds, never op output or a credential.
-  category?: string; elapsed_ms?: number }
+  category?: string; elapsed_ms?: number;
+  // OWNER-DONE: present while the owner has a "Gaddi needs you" notice on this tab: how to wait for them.
+  owner?: string }
 export interface PageResults {
   downloadArm: { armed: boolean };
   downloadPoll: { ready: boolean; bytes?: number; chunks?: number; error?: string };

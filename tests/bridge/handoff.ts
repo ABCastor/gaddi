@@ -29,7 +29,7 @@ const mutation = process.env.GADDI_HANDOFF_BREAK ?? '';
 let context: BrowserContext | undefined, guard: ReturnType<typeof watchHeadless> | undefined, passed = 0;
 const pass = (label: string) => { passed++; console.log(`PASS ${label}`); };
 const PAGE = (title: string, text: string) => `<!doctype html><title>${title}</title><main><h1>${text}</h1>
-<input id="code" aria-label="Code"><button id="go" onclick="this.textContent='pressed'">Continue</button></main>`;
+<input id="code" aria-label="Code"><form><input name="user" autocomplete="username"><input type="password" name="pw"></form><button id="go" onclick="this.textContent='pressed'">Continue</button></main>`;
 const server = http.createServer((req, res) => {
   const route = req.url?.split(/[?#]/)[0];
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -42,8 +42,10 @@ const server = http.createServer((req, res) => {
 // Each mutation undoes or widens one piece of HANDOFF-SHOW in the disposable copy only.
 const mutations: Record<string, [string | RegExp, string]> = {
   // Show goes back to the 16 Nov behaviour: activate the tab and ask for attention, never restore.
-  SHOW: [/await handOff\(tab\.windowId, (\{ \.\.\.\(browser\.show === 'front' \? \{ focused: true \} : \{\}\), drawAttention: true \}), check\);/,
+  SHOW: [/await handOff\(tab\.windowId, (\{ \.\.\.\(browser\.show === 'front' \|\| params\.focus === true \? \{ focused: true \} : \{\}\), drawAttention: true \}), check\);/,
     'await chrome.windows.update(tab.windowId, $1);'],
+  // OWNER-SHOW: the owner's own "Show the tab" no longer focuses the window (the 4 Dec 2026 defect).
+  OWNER_FOCUS: [" || params.focus === true ? { focused: true }", " ? { focused: true }"],
   // Foreground open selects its tab but no longer restores the window.
   OPEN: ['await handOff(opened.windowId, {}, check);', 'void 0;'],
   // Background open restores too: ordinary work would surface the window.
@@ -178,6 +180,49 @@ try {
       'ASSERT_HANDOFF_OTHER_WINDOW: the unrelated window keeps its bounds');
   }
   pass('show from minimized: Gaddi window restored with the owner\'s bounds, the shown tab active, unrelated window untouched');
+
+  // OWNER-SHOW: the owner clicked "Show the tab" on a notice; the broker adds focus, so the window comes forward. Gaddi's
+  // window is open but behind the owner's (restoring from minimized focuses it anyway, so that would prove nothing).
+  await worker.evaluate(async windowId => { await chrome.windows.update(windowId, { focused: true }); }, owner);
+  await waitFor(async () => (await win(owner)).focused, 'owner window focused before the owner show');
+  // Headless Chrome reports several windows focused at once, so the oracle is what the extension asked Chrome to do:
+  // chrome.windows.update calls are recorded in the service worker for the owner's show and for an agent's show.
+  await worker.evaluate(() => {
+    const scope = globalThis as unknown as { gaddiUpdates: [number, chrome.windows.UpdateInfo][] };
+    scope.gaddiUpdates = [];
+    const original = chrome.windows.update.bind(chrome.windows);
+    chrome.windows.update = ((id: number, info: chrome.windows.UpdateInfo) => { scope.gaddiUpdates.push([id, info]); return original(id, info); }) as typeof chrome.windows.update;
+  });
+  const updates = () => worker.evaluate(() => (globalThis as unknown as { gaddiUpdates: [number, chrome.windows.UpdateInfo][] }).gaddiUpdates.splice(0));
+  await call('chrome.show', { tab: keyTab.id });
+  const agentUpdates = await updates();
+  await call('chrome.show', { tab: keyTab.id, focus: true });
+  const ownerUpdates = await updates();
+  await settle();
+  await record('after owner chrome.show (focus)');
+  {
+    const g = await win(gaddi);
+    assert.ok(agentUpdates.every(([, info]) => info.focused !== true), `an agent's show asks for no focus: ${JSON.stringify(agentUpdates)}`);
+    assert.ok(ownerUpdates.some(([id, info]) => id === gaddi && info.focused === true),
+      `ASSERT_HANDOFF_OWNER_FOCUS: the owner's show focuses the window holding the tab: ${JSON.stringify(ownerUpdates)}`);
+    assert.equal(g.active, keyTab.id, 'ASSERT_HANDOFF_OWNER_FOCUS: with the tab active');
+  }
+  pass('owner show (focus): the extension asks Chrome to focus the window holding the tab, the tab active; an agent show does not');
+
+  // OWNER-DONE: the broker's look at a page the owner works on reads the sign-in fields without the debugger.
+  // A tab no agent action has touched (created in Chrome directly).
+  const fresh = await worker.evaluate(async url => {
+    const tab = (await chrome.tabs.create({ url, active: false }))!;
+    for (let n = 0; n < 100 && (await chrome.tabs.get(tab.id!)).status !== 'complete'; n++) await new Promise(resolve => setTimeout(resolve, 50));
+    return tab.id!;
+  }, `${site}/key.html`);
+  const probed = await call<{ url: string; signature: string; passwordPresent?: boolean; password?: string }>('chrome.ownerProbe',
+    { tab: fresh, signin: { site } });
+  assert.equal(probed.url, `${site}/key.html`, 'ASSERT_HANDOFF_OWNER_PROBE: the page address');
+  assert.ok(probed.passwordPresent === true && typeof probed.signature === 'string', `ASSERT_HANDOFF_OWNER_PROBE: sees the password field: ${JSON.stringify(probed)}`);
+  // Not checked here: that the probe attaches no debugger. Playwright's own CDP connection shows every page as attached,
+  // so chrome.debugger.getTargets cannot tell; the code path (chrome.ownerProbe in extension/bg.ts) calls only onPage.
+  pass('owner probe: reads the sign-in fields of a tab no agent touched');
 
   // After the handoff, background work again leaves the window as the user left it.
   await minimize(gaddi);

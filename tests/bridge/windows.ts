@@ -9,7 +9,7 @@ import { waitFor } from './fake-daemon.ts';
 
 const mutations: Record<string, [string, string, string]> = {
   OWN: ['bg', "{ window: 'own', show: 'attention' }", "{ window: 'shared', show: 'attention' }"],
-  ATTENTION: ['bg', "browser.show === 'front' ? { focused: true } : {}", "{ focused: true }"],
+  ATTENTION: ['bg', "browser.show === 'front' || params.focus === true ? { focused: true } : {}", "{ focused: true }"],
   SHARED: ['bg', 'if (params.browser) browser = params.browser;', 'void params.browser;'],
   RESTORE: ['windows', "if (typeof saved === 'number' && Number.isSafeInteger(saved)) { id = saved; return; }", 'if (typeof saved === "number") { id = 999999; return; }'],
   RELOAD: ['windows', 'record.targets.includes(target.id)', 'false'],

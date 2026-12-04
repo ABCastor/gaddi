@@ -80,12 +80,13 @@ const line = (value: unknown) => String(value ?? '').replace(/\s+/g, ' ').trim()
 const TOOLS: ToolDefinition[] = [
   tool('tabs', 'Chrome tabs.', {}, [], 'tabs', result => pageResult('Chrome tabs',
     result.tabs.map(t => `${t.id}${t.active ? '*' : ''} w${t.windowId} [${line(t.group)}] ${line(t.title)} ${line(t.url)}`).join('\n'))),
-  tool('bookmarks', 'Bookmarks; query filters folder/title/URL.', { query: S }, [], 'bookmarks', result => {
+  tool('bookmarks', 'Bookmarks; query filters.', { query: S }, [], 'bookmarks', result => {
     const lines = result.bookmarks.map(b => `${line(b.path)}: ${line(b.title)} — ${line(b.url)}`).join('\n');
     const note = '\n[Bookmarks truncated at 20,000 characters; narrow query.]';
     return pageResult('Chrome bookmarks', lines.length > 20000 ? lines.slice(0, 20000 - note.length) + note : lines);
   }),
-  tool('wait', 'Wait for text, selector/ref or URL part.', { tab, text: S, selector: S, url: S, gone: B, timeout: { type: 'number', minimum: 0, maximum: 20000 }, frameId }, [], 'wait', pageJSON),
+  // OWNER-DONE: owner:true waits for the owner on a "Gaddi needs you" tab (Done pressed, or the page finished).
+  tool('wait', 'Wait for text, selector/ref, URL part or owner.', { tab, text: S, selector: S, url: S, gone: B, owner: B, timeout: { type: 'number', minimum: 0, maximum: 20000 }, frameId }, [], 'wait', pageJSON),
   tool('look', 'Read text/refs, floating menus/suggestions and frames; visible:true is viewport.', { tab, visible: B, frameId }, [], 'look',
     result => result?.note ? plainResult(result.note) : pageJSON(result)),
   {
@@ -94,8 +95,8 @@ const TOOLS: ToolDefinition[] = [
     run: args => readBrowser(args, rpc),
   },
   tool('open', 'Open background URL in Gaddi; foreground selects it.', { url: S, group: S, foreground: B, approval, why }, ['url'], 'open', pageJSON),
-  tool('goto', 'Navigate a tab to a URL.', { tab, url: S, approval, why }, ['url'], 'goto', pageJSON),
-  tool('back', 'Go back in a tab.', { tab }, [], 'back', pageJSON),
+  tool('goto', 'Navigate tab to URL.', { tab, url: S, approval, why }, ['url'], 'goto', pageJSON),
+  tool('back', 'Go back.', { tab }, [], 'back', pageJSON),
   // DRAG-HOLD: a drag (at to `to`) and a press-and-hold (holdMs) are options of click, not tools of their own: the 26-tool
   // list is at its token budget, and a drag or hold is judged and bound as the click on its start (and drop) target.
   tool('click', 'Click selector/at:{x,y}; to:{x,y} drags from at; holdMs holds; download:path saves blob (20MB).', { tab, version, selector: S, at, to: at, holdMs: { type: 'integer' }, frameId, download: S, approval, why }),

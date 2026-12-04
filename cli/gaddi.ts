@@ -40,7 +40,7 @@ const usage = `usage: gaddi [--json] [--tab <id>] [--approval <id>] [--why <purp
       with screenshot magnifies part of that document, in its own pixels, for a picture too small to read; keys there need
       that document to hold the focus. --at and --frame are alternatives, never both.
   scroll [tab] <dy|selector> [--dx N] [--dy N]  (wheel pixels; with a selector the wheel goes over that element)
-  wait [tab] <JSON options>
+  wait [tab] <JSON options>  ({"owner":true} waits until the owner presses Done or finishes on a "Gaddi needs you" tab)
   signin [tab] [--item <title-or-id>] [--signup | --create '{"title":"...","username":"...","vault":"<vault-id>"}'] [--submit]
   click [tab] <selector> --download <new-file-in-Downloads-or-temp>
   eval [tab] <expression> [--write]  (read-only; --write asks the owner to approve this exact script, which may change the page)
@@ -219,8 +219,10 @@ switch (cmd) {
   case 'eval': params.expression = take('expression'); params.expression += args.length ? ' ' + args.splice(0).join(' ') : ''; if (write) params.write = true; break;
   case 'wait': {
     const options = parseJSON(take('JSON options'));
-    if (!isRecord(options) || Object.keys(options).some(key => !['text', 'selector', 'url', 'gone', 'timeout'].includes(key))) die('wait requires JSON wait options', 2);
-    Object.assign(params, waitParams(options as Record<string, unknown>)); break;
+    if (!isRecord(options) || Object.keys(options).some(key => !['text', 'selector', 'url', 'gone', 'timeout', 'owner'].includes(key))) die('wait requires JSON wait options', 2);
+    // OWNER-DONE: {"owner":true} waits for the owner to finish on this tab; the broker checks the rest.
+    if (isRecord(options) && options.owner !== undefined) Object.assign(params, options);
+    else Object.assign(params, waitParams(options as Record<string, unknown>)); break;
   }
   case 'emulate': {
     let options: unknown; try { options = parseJSON(take('JSON options')); } catch { die('emulate requires JSON options', 2); }

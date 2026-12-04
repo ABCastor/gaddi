@@ -61,6 +61,9 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
         state.actions = actions()
         let notifications = UNUserNotificationCenter.current()
         notifications.delegate = self
+        // OWNER-DONE: a "Gaddi needs you" banner offers Done next to its click (which shows the tab).
+        notifications.setNotificationCategories([UNNotificationCategory(identifier: Self.ownerCategory,
+            actions: [UNNotificationAction(identifier: Self.ownerDoneAction, title: "Done", options: [])], intentIdentifiers: [], options: [])])
         notifications.requestAuthorization(options: [.alert, .sound]) { _, error in
             if let error { diagnostic("Notifications unavailable: \(error.localizedDescription)") }
         }
@@ -242,12 +245,14 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
     static func bannerID(_ who: String) -> String { "agent:" + who }
     static let chromeBannerID = "gaddi:chrome-recovery"
     static func ownerBannerID(_ id: String) -> String { "owner:" + id }
+    static let ownerCategory = "gaddi.owner", ownerDoneAction = "gaddi.owner.done"
     private func notifyOwner(_ notice: OwnerNotice) {
         // One banner per notice; the broker already sends at most one per tab and step.
         let content = UNMutableNotificationContent()
         content.title = "Gaddi needs you"
-        content.body = notice.text + ". Click to show the tab."
+        content.body = notice.text + ". Click to show the tab; Done when you have finished."
         content.sound = .default
+        content.categoryIdentifier = Self.ownerCategory
         content.userInfo = ["owner": notice.id]
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: Self.ownerBannerID(notice.id), content: content, trigger: nil)) { error in
             if let error { diagnostic("Owner notice failed: \(error.localizedDescription)") }
@@ -292,11 +297,9 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
         // else: no approval, no consent, no "done". Only the default action (a click) gets here; a dismissal is never
         // delivered, because no category asks for it.
         if let owner = response.notification.request.content.userInfo["owner"] as? String {
-            if response.actionIdentifier == UNNotificationDefaultActionIdentifier, owner.hasPrefix("own-"), approvalRequestID(owner) != nil {
-                model.queue.async { [weak self] in
-                    do { _ = try self?.model.client.call("owner.show", ["id": owner]) }
-                    catch { diagnostic("Owner notice tab not shown: \(error.localizedDescription)") }
-                }
+            if owner.hasPrefix("own-"), approvalRequestID(owner) != nil {
+                if response.actionIdentifier == UNNotificationDefaultActionIdentifier { showOwnerTab(owner) }
+                else if response.actionIdentifier == Self.ownerDoneAction { ownerDone(owner) }
             }
             completionHandler(); return
         }
@@ -553,6 +556,10 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
         a.zone = { [weak self] approval in self?.makeZone(approval) }
         a.endGrant = { [weak self] grant in self?.endGrant(grant) }
         a.showNotice = { [weak self] notice in self?.showNoticeTab(notice) }
+        a.doneNotice = { [weak self] notice in
+            guard notice.id.hasPrefix("own-"), approvalRequestID(notice.id) != nil else { return }
+            self?.ownerDone(notice.id)
+        }
         a.revokeSignin = { [weak self] site in self?.revokeSignin(site) }
         a.revokeUpload = { [weak self] site in self?.revokeUpload(site) }
         a.revokeSend = { [weak self] rule in self?.revokeSend(rule) }
@@ -587,9 +594,26 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
     /// OWNER-NEEDED: shows the tab and nothing else, as a click on its banner does.
     private func showNoticeTab(_ notice: OwnerNotice) {
         guard notice.id.hasPrefix("own-"), approvalRequestID(notice.id) != nil else { return }
+        showOwnerTab(notice.id)
+    }
+    /// OWNER-SHOW: the broker selects the tab and focuses its Chrome window (owner.show); then Chrome itself is brought in
+    /// front of the other apps. Why: the broker's own show only asks for attention, and macOS lets an app in the
+    /// background raise itself only when the active app yields to it, so Gaddi, which the owner just clicked, yields.
+    /// Before this the card's "Show the tab" selected the tab in a window that stayed behind everything (4 Dec 2026).
+    private func showOwnerTab(_ id: String) {
         model.queue.async { [weak self] in
-            do { _ = try self?.model.client.call("owner.show", ["id": notice.id]) }
-            catch { diagnostic("Owner notice tab not shown: \(error.localizedDescription)") }
+            do {
+                _ = try self?.model.client.call("owner.show", ["id": id])
+                DispatchQueue.main.async { self?.menuPanel?.dismiss(); bringChromeForward() }
+            } catch { diagnostic("Owner notice tab not shown: \(error.localizedDescription)") }
+        }
+    }
+    /// OWNER-DONE: ends the notice; the agent waiting on it hears "done" and looks again. Approves nothing.
+    private func ownerDone(_ id: String) {
+        model.queue.async { [weak self] in
+            do { _ = try self?.model.client.call("owner.done", ["id": id]) }
+            catch { diagnostic("Owner notice not ended: \(error.localizedDescription)") }
+            self?.model.refresh()
         }
     }
     /// More's About tile: whether the extension is connected (bridge.status, a read the broker does not audit).
@@ -624,5 +648,18 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
         let x = min(max(itemFrame.midX - Metrics.panelWidth / 2, visible.minX + 8), visible.maxX - Metrics.panelWidth - 8)
         panel.setFrame(NSRect(x: x, y: itemFrame.minY - 6 - height, width: Metrics.panelWidth, height: height), display: true)
         panel.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// OWNER-SHOW: the running Chrome the extension lives in, brought in front of other apps. Stable Chrome first; the others
+/// only when it is not running.
+let chromeBundleIDs = ["com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary",
+                       "org.chromium.Chromium", "com.google.chrome.for.testing"]
+@MainActor func bringChromeForward() {
+    for id in chromeBundleIDs {
+        guard let chrome = NSRunningApplication.runningApplications(withBundleIdentifier: id).first else { continue }
+        NSApp.yieldActivation(to: chrome)
+        chrome.activate()
+        return
     }
 }

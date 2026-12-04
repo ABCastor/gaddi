@@ -43,7 +43,7 @@ const site = 'http://127.0.0.1:18997';
 const env = { ...process.env, PATH: `${home}:${process.env.PATH}`, OWNER_SITE: site, GADDI_OP_TOKEN_FILE: path.join(home, 'agent-cred'),
   GADDI_OP_HOME: path.join(home, 'op-home'), GADDI_HOME: home, GADDI_SOCKET: socket, GADDI_AUDIT: path.join(home, 'audit.jsonl'),
   GADDI_STATE: path.join(home, 'state.json'), GADDI_APPROVER_PUB: path.join(home, 'approver.pub'), GADDI_APP_LAUNCHER: path.join(home, 'launcher'),
-  GADDI_POLICY_OFF: '0', GADDI_OWNER_NOTICE_MS: String(TTL_MS), GADDI_SESSION_SWEEP_MS: '250', OMNIREAD_BIN: path.join(home, 'missing-omniread') };
+  GADDI_POLICY_OFF: '0', GADDI_OWNER_NOTICE_MS: String(TTL_MS), GADDI_SESSION_SWEEP_MS: '250', GADDI_OWNER_WATCH_MS: '100', OMNIREAD_BIN: path.join(home, 'missing-omniread') };
 const daemon = spawn(process.execPath, [path.join(root, 'daemon/daemon.mjs')], { env });
 let stderr = '', passed = 0;
 daemon.stderr.on('data', chunk => { stderr += chunk; });
@@ -76,10 +76,11 @@ function call(method: string, params: BrokerParams = {}, connection = connect(),
 async function result(method: string, params: BrokerParams = {}) {
   const reply = await call(method, params); assert.equal(reply.error, undefined, `${method}: ${reply.error?.message}`); return reply.result;
 }
-// Fake Chrome: one page per tab. 'key' asks for a security key after the password; 'ok' signs in.
-type Mode = 'key' | 'ok';
+// Fake Chrome: one page per tab. 'key' asks for a security key after the password; 'ok' signs in; 'plain' is a page
+// with no login form at all; 'done' is where the owner ends up after finishing by hand (no form, another page).
+type Mode = 'key' | 'ok' | 'plain' | 'done';
 const tabs = new Map<number, { mode: Mode; phase: 'form' | 'after' }>();
-const shows: number[] = [];
+const shows: number[] = [], showFocus: unknown[] = [];
 const pageURL = (tab: number) => {
   const state = tabs.get(tab)!;
   if (state.phase === 'form') return `${site}/login`;
@@ -87,6 +88,8 @@ const pageURL = (tab: number) => {
 };
 function probe(tab: number) {
   const state = tabs.get(tab)!;
+  if (state.mode === 'plain') return { url: `${site}/welcome`, signature: 'plain', passwordPresent: false };
+  if (state.mode === 'done') return { url: `${site}/account`, signature: 'account', passwordPresent: false };
   if (state.phase === 'form') return { url: pageURL(tab), signature: 'form', username: '@abcdef:1', password: '@abcdef:2', passwordPresent: true };
   return state.mode === 'key' ? { url: pageURL(tab), signature: 'key', challenge: true } : { url: pageURL(tab), signature: 'home', passwordPresent: false };
 }
@@ -104,13 +107,18 @@ function serveBridge(bridge: net.Socket) {
       else if (request.method === 'chrome.cleanup') value = { tabs: [], closed: [] };
       else if (request.method === 'chrome.active') value = { id: 7, url: pageURL(7), title: 'Fixture' };
       else if (request.method === 'chrome.signinProbe') value = probe(tab);
+      // OWNER-DONE: the broker's read-only look at a page the owner is working on.
+      else if (request.method === 'chrome.ownerProbe') {
+        if (!tabs.has(tab)) { bridge.write(JSON.stringify({ id: request.id, error: { message: 'No tab' } }) + '\n'); continue; }
+        ownerProbes.push(tab); value = probe(tab);
+      }
       else if (request.method === 'chrome.signinType') value = { typed: true };
       else if (request.method === 'chrome.signinSubmit') {
         if (request.params.signin?.kind === 'password') tabs.get(tab)!.phase = 'after';
         value = { pressed: true };
       }
       else if (request.method === 'chrome.read') value = { tab, url: pageURL(tab), text: 'Security key needed', outline: '', scroll: { y: 0, height: 1 } };
-      else if (request.method === 'chrome.show') { shows.push(tab); value = { id: tab, windowId: 1, index: 0, active: true, title: 'Fixture', url: pageURL(tab) }; }
+      else if (request.method === 'chrome.show') { shows.push(tab); showFocus.push(request.params.focus); value = { id: tab, windowId: 1, index: 0, active: true, title: 'Fixture', url: pageURL(tab) }; }
       else if (request.method === 'chrome.close') {
         const closed = (request.params.tabs ?? []).filter(id => tabs.delete(id));
         value = { closed, failed: [] };
@@ -124,6 +132,7 @@ function serveBridge(bridge: net.Socket) {
 type OwnerEvent = { event: string; data: Record<string, unknown> };
 const events: OwnerEvent[] = [];
 const allEvents: string[] = [];
+const ownerProbes: number[] = [];
 const needed = (tab?: number) => events.filter(e => e.event === 'owner.needed' && (tab === undefined || e.data.tab === tab));
 const withdrawn = (id: unknown) => events.filter(e => e.event === 'owner.withdrawn' && e.data.id === id);
 const reset = (tab: number, mode: Mode) => tabs.set(tab, { mode, phase: 'form' });
@@ -185,6 +194,8 @@ try {
     assert.equal(keyed.outcome, 'needs_you'); assert.equal(keyed.reason, 'Additional verification required');
     await settle();
     assert.equal(needed(7).length, 1, 'ASSERT_OWNER_NEEDED_EMITTED: a needs_you the owner must act on emits owner.needed');
+    // OWNER-DONE: the agent is told how to wait for the owner; outcome and reason stay what they were.
+    assert.match(String(keyed.owner), /browser_wait \{tab, owner: true\}/, 'ASSERT_OWNER_HINT: the agent hears how to wait for the owner');
     const first = needed(7)[0].data;
     for (const [name, canary] of Object.entries(CANARY))
       assert.ok(!JSON.stringify(first).includes(canary), `ASSERT_OWNER_NO_LEAK: the notice carries the ${name} canary`);
@@ -209,6 +220,8 @@ try {
     const shown = await result('owner.show', { id: String(first.id) });
     assert.ok(isRecord(shown) && shown.id === 7);
     assert.deepEqual(shows, [7], 'ASSERT_OWNER_SHOW: a click shows exactly the notice\'s tab');
+    // OWNER-SHOW: the owner asked to see it, so the window is focused, unlike an agent's own show (attention only).
+    assert.deepEqual(showFocus, [true], 'ASSERT_OWNER_SHOW_FOCUS: the owner\'s show focuses the tab\'s window');
     reset(7, 'key');
     assert.equal((await signin(7)).outcome, 'needs_you', 'ASSERT_OWNER_ACK_NOT_SUCCESS: showing the tab is not signing in');
     await settle();
@@ -220,7 +233,7 @@ try {
     assert.equal((await signin(7)).outcome, 'signed_in');
     await settle();
     assert.equal(withdrawn(first.id).length, 1, 'ASSERT_OWNER_WITHDRAW_SIGNED_IN: signed_in on the same tab withdraws the notice');
-    assert.equal(withdrawn(first.id)[0].data.why, 'signed_in');
+    assert.equal(withdrawn(first.id)[0].data.why, 'signed_in', 'ASSERT_OWNER_WITHDRAW_SIGNED_IN: withdrawn by the sign-in itself');
     const ended = await call('owner.show', { id: String(first.id) });
     assert.match(String(ended.error?.message), /that notice has ended/, 'ASSERT_OWNER_SHOW_ENDED: an ended notice shows nothing');
     assert.deepEqual(shows, [7], 'ASSERT_OWNER_SHOW_ENDED: no further show');
@@ -287,6 +300,71 @@ try {
     assert.equal(withdrawn(before.id).length, 1, 'ASSERT_OWNER_WITHDRAW_REATTACH: a reattached Chrome withdraws every notice');
     bridge = replacement;
     pass('Chrome reattached: every notice is withdrawn (tab numbers may be reused)');
+
+    // OWNER-DONE: the agent waits; the owner presses Done; the notice ends as 'done' and the agent hears it at once.
+    // Done is not consent: the next signin still judges the page (still a security key here).
+    reset(13, 'key');
+    await signin(13); await settle();
+    const doneNotice = needed(13)[0]?.data;
+    assert.ok(doneNotice, 'ASSERT_OWNER_NEEDED_EMITTED: tab 13 noticed');
+    const agentShow = await result('show', { tab: 13 });
+    assert.ok(isRecord(agentShow));
+    assert.equal(showFocus.at(-1), undefined, 'ASSERT_OWNER_SHOW_FOCUS: an agent\'s show never asks for focus');
+    const waitStart = Date.now();
+    const waiting = result('wait', { tab: 13, owner: true, timeout: 4000 });
+    await delay(300);
+    const doneReply = await result('owner.done', { id: String(doneNotice.id) });
+    assert.ok(isRecord(doneReply) && doneReply.done === true);
+    await settle();
+    assert.equal(withdrawn(doneNotice.id)[0]?.data.why, 'done', 'ASSERT_OWNER_DONE: Done ends the notice as done');
+    const waited = await waiting;
+    assert.ok(isRecord(waited) && waited.owner === 'done' && Date.now() - waitStart < 2500, `ASSERT_OWNER_WAIT: the waiting agent hears done at once: ${JSON.stringify(waited)}`);
+    const again = await result('wait', { tab: 13, owner: true, timeout: 0 });
+    assert.ok(isRecord(again) && again.owner === 'done', 'ASSERT_OWNER_WAIT: a late wait still hears how it ended');
+    const twice = await result('owner.done', { id: String(doneNotice.id) });
+    assert.ok(isRecord(twice) && twice.done === false, 'an ended notice cannot be done twice');
+    reset(13, 'key');
+    assert.equal((await signin(13)).outcome, 'needs_you', 'ASSERT_OWNER_ACK_NOT_SUCCESS: Done is not signing in');
+    pass('Done ends the notice; the waiting agent hears "done" at once; the next signin still judges the page');
+
+    // A wait on a tab with no notice answers at once; a live notice nobody acts on answers "waiting" at the timeout.
+    reset(14, 'key');
+    const none = await result('wait', { tab: 14, owner: true });
+    assert.ok(isRecord(none) && none.owner === 'none');
+    await signin(14); await settle();
+    const quietStart = Date.now();
+    const unanswered = await result('wait', { tab: 14, owner: true, timeout: 600 });
+    assert.ok(isRecord(unanswered) && unanswered.owner === 'waiting' && Date.now() - quietStart >= 550, 'ASSERT_OWNER_WAIT: times out as waiting');
+    const refused = await call('wait', { tab: 14, owner: true, text: 'x' });
+    assert.match(String(refused.error?.message), /owner waits alone/);
+    pass('owner wait: "none" with no notice, "waiting" at the timeout, refused mixed with a page wait');
+
+    // OWNER-DONE, automatic: the owner finishes by hand (the key accepted, the site moved on): the broker sees the form
+    // and challenge gone from a page that changed, twice in a row, and ends the notice as resolved.
+    const autoNotice = needed(14)[0]?.data;
+    assert.ok(autoNotice, 'ASSERT_OWNER_NEEDED_EMITTED: tab 14 noticed');
+    await delay(400);
+    assert.equal(withdrawn(autoNotice.id).length, 0, 'ASSERT_OWNER_RESOLVED: a page still asking for the key is not resolved');
+    assert.ok(ownerProbes.includes(14), 'the broker looks at the page while the notice is live');
+    const autoWait = result('wait', { tab: 14, owner: true, timeout: 5000 });
+    tabs.get(14)!.mode = 'done';
+    const resolved = await autoWait;
+    assert.ok(isRecord(resolved) && resolved.owner === 'resolved', `ASSERT_OWNER_RESOLVED: the waiting agent hears resolved: ${JSON.stringify(resolved)}`);
+    assert.equal(withdrawn(autoNotice.id)[0]?.data.why, 'resolved', 'ASSERT_OWNER_RESOLVED: withdrawn as resolved');
+    pass('the owner finished by hand: the broker sees it and the waiting agent hears "resolved"');
+
+    // A page that never had a form ("sign in yourself on this page") is not resolved just because it has none: only
+    // once it changes.
+    reset(15, 'plain');
+    const plain = await signin(15); assert.equal(plain.reason, 'No supported login form'); await settle();
+    const plainNotice = needed(15)[0]?.data;
+    assert.ok(plainNotice, 'ASSERT_OWNER_NEEDED_EMITTED: tab 15 noticed');
+    await delay(600);
+    assert.equal(withdrawn(plainNotice.id).length, 0, 'ASSERT_OWNER_RESOLVE_NEEDS_CHANGE: an unchanged page without a form is not resolved');
+    tabs.get(15)!.mode = 'done';
+    for (let n = 0; n < 30 && !withdrawn(plainNotice.id).length; n++) await delay(100);
+    assert.equal(withdrawn(plainNotice.id)[0]?.data.why, 'resolved', 'ASSERT_OWNER_RESOLVED: resolved once the page changed');
+    pass('a page with no form resolves only after it changes');
 
     // Privacy: no event carries a credential, the item title, op output, or the page's path or query.
     // The approval card and the sign-in audit line name the item already (by design); owner notices never do.
