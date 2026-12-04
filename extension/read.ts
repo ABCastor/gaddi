@@ -1,5 +1,5 @@
-// EVAL-READ-HELPERS: what a read (browser_eval without write) is evaluated as. Invariant: every read, the first try and
-// the one rewritten second try alike, reaches Chrome only through readEvaluation, which always sets throwOnSideEffect;
+// EVAL-READ-HELPERS: what a read (browser_eval without write) is evaluated as. Invariant: every read, the first evaluation and
+// the one rewritten retry alike, reaches Chrome only through readEvaluation, which always sets throwOnSideEffect;
 // nothing here runs a read any other way, and nothing here touches the page. The helpers are plain functions defined
 // inside the read's own block, so they run under the same engine check as the read: they can only read, and a helper
 // asked to change something (gaddi.assign onto a page object) is refused by Chrome like the read itself.
@@ -182,7 +182,7 @@ export const readEvaluation = (expression: string): Protocol.Runtime.evaluatePar
     throwOnSideEffect: true /* EVAL_READONLY_TEST_POINT */ });
 
 // The automatic rewrite, made by plain text only where it cannot change what ordinary code means (a match inside a
-// string literal is rewritten too; the result still runs under the check, and a second try that fails in any way
+// string literal is rewritten too; the result still runs under the check, and a retry that fails in any way
 // leaves the first refusal standing).
 //   R.getElementById(  R.closest(  R.matches(   ->  gaddi.byId(R,  gaddi.closest(R,  gaddi.matches(R,
 //     where R is a plain receiver: a name, then .name, ('text'), ("text"), () or [digits] parts, with nothing before

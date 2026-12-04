@@ -37,7 +37,7 @@ if GADDI_READ_MODULE="$work/read.ts" node tests/bridge/read-rewrite.ts >"$log" 2
 fi
 echo 'FALSIFIED read url: answering for an address a browser reads differently fails ASSERT_READ_URL_SURE'
 
-# The built extension with a second try evaluated without the check: the path check must see it.
+# The built extension with a retry evaluated without the check: the path check must see it.
 mkdir -p "$work/dist" && cp extension/dist/extension/bg.js extension/dist/extension/read.js "$work/dist/"
 sed -i '' 's#readEvaluation(rewritten) /\* EVAL_REWRITE_TEST_POINT \*/#{ ...readEvaluation(rewritten), throwOnSideEffect: false }#' "$work/dist/bg.js"
 if cmp -s extension/dist/extension/bg.js "$work/dist/bg.js"; then echo 'FAIL read paths mutation point not found'; exit 1; fi

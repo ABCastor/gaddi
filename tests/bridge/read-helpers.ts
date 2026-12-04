@@ -15,7 +15,7 @@ import { rewriteRead } from '../../extension/read.ts';
 // checkVisibility, new URL), and a read the check refuses is tried once more, rewritten to use them, under the same
 // check. The oracle for each helper is the native call itself, run on the same page as an approved writing script.
 // Then: the reads agents write that Chrome refuses return their values; the refusal teaches the helpers; a failed
-// second try leaves the refusal standing; and every way to act through a helper or a rewrite is refused with nothing
+// retry leaves the refusal standing; and every way to act through a helper or a rewrite is refused with nothing
 // reaching the page or the fixture's server. Real extension and native host, disposable headless Chrome.
 const repo = path.resolve(import.meta.dirname, '../..');
 fs.mkdirSync(path.join(repo, 'tests/.state-bridge'), { recursive: true });
@@ -81,9 +81,9 @@ try {
   fs.writeFileSync(bg, fs.readFileSync(bg, 'utf8').replace("const NATIVE_HOST = 'com.abcastor.gaddi.bridge';", `const NATIVE_HOST = '${hostName}';`));
   // Disposable copy only: one mutation at a time, each of which a named check below must catch.
   const mutations: Record<string, [string, string]> = {
-    // The second try is evaluated without the check.
+    // The retry is evaluated without the check.
     REWRITE_PLAIN: ['readEvaluation(rewritten) /* EVAL_REWRITE_TEST_POINT */', '{ ...readEvaluation(rewritten), throwOnSideEffect: false }'],
-    // A second try that fails is reported as its own failure instead of the first refusal.
+    // A retry that fails is reported as its own failure instead of the first refusal.
     RETRY_STANDS: ["if (!again || again.exceptionDetails || again.result?.subtype === 'error')", 'if (!again)'],
   };
   const mutation = process.env.GADDI_READ_BREAK;
@@ -174,7 +174,7 @@ try {
   passed++; console.log(`PASS read helpers exact: ${pairs.length} helpers return what the native call returns (${counted} elements, ${SELECTORS.length} selectors, ${ODD.length} odd ids)`);
 
   // The reads agents write that Chrome's check refuses, as they write them: each returns what it returns when run
-  // with no check at all, through the one rewritten second try. And the ones Chrome lets through untouched.
+  // with no check at all, through the one rewritten retry. And the ones Chrome lets through untouched.
   const reads = [
     "document.getElementById('total').textContent",
     "document.querySelector('#total').closest('section').id",
@@ -232,7 +232,7 @@ try {
   assert.deepEqual(lessons, [], 'ASSERT_READ_TEACHES');
   passed++; console.log(`PASS read teaches: the refusal names the helpers and write:true, ${advised.length} advised forms pass, 5 reads with no helper stay refused`);
 
-  // A rewritten second try that fails for its own reason leaves the first refusal standing.
+  // A rewritten retry that fails for its own reason leaves the first refusal standing.
   const stood = await refusal("document.getElementById('total').nope.x");
   assert.ok(stood === taught, `ASSERT_READ_REFUSAL_STANDS ${stood}`);
   passed++; console.log('PASS read refusal stands: a failing second try reports the first refusal');

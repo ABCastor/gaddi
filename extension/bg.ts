@@ -1283,7 +1283,7 @@ async function dispatchAction({ method, params = {} }: ChromeRequest, scope: Dea
           ? { expression: params.expression!, returnByValue: true, awaitPromise: true, timeout: 10000 }
           : readEvaluation(params.expression!));
         if (!write && sideEffect(evaluated)) {
-          // EVAL-READ-HELPERS: one second try with the read rewritten to use the helpers, again only through
+          // EVAL-READ-HELPERS: one retry with the read rewritten to use the helpers, again only through
           // readEvaluation (throwOnSideEffect). If it fails in any way, the first refusal stands.
           const rewritten = rewriteRead(params.expression!);
           const again = rewritten === undefined ? undefined : await send('Runtime.evaluate', readEvaluation(rewritten) /* EVAL_REWRITE_TEST_POINT */);
