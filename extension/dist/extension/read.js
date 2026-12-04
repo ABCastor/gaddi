@@ -239,7 +239,7 @@ export const readSource = (expression) => `{\n${HELPERS}\n{\n${expression}\n}\n}
 export const readEvaluation = (expression) => ({ expression: readSource(expression), returnByValue: true, awaitPromise: true, timeout: 10000,
     throwOnSideEffect: true /* EVAL_READONLY_TEST_POINT */ });
 // The automatic rewrite, made by plain text only where it cannot change what ordinary code means (a match inside a
-// string literal is rewritten too; the result still runs under the check, and a second try that fails in any way
+// string literal is rewritten too; the result still runs under the check, and a retry that fails in any way
 // leaves the first refusal standing).
 //   R.getElementById(  R.closest(  R.matches(   ->  gaddi.byId(R,  gaddi.closest(R,  gaddi.matches(R,
 //     where R is a plain receiver: a name, then .name, ('text'), ("text"), () or [digits] parts, with nothing before

@@ -77,7 +77,7 @@ check('ASSERT_KIND_K2_CART', () => {
   assert.equal(cartPage(base, `${SHOP}/cart?next=/payment/now`), false, 'a cart address that also reads as a money address is a money address');
   assert.equal(verbKind(base, 'delete account', `${SHOP}/cart`), 'account', 'deleting an account on a cart page is still an account change');
   // A path that only contains a segment named like a cart is not a cart: there "Delete" deletes something real.
-  for (const page of ['/alice/cart/settings', '/home/basket', '/orgs/cart/people', '/mail/Cart/42', '/cart/checkout/confirm', '/basket/checkout/review',
+  for (const page of ['/alice/cart/settings', '/files/basket', '/orgs/cart/people', '/mail/Cart/42', '/cart/checkout/confirm', '/basket/checkout/review',
     '/cart/items/7/delete', '/account/cart', '/ab/cart', '/my/basket', '/xx/carrello'])
     assert.equal(verbKind(base, 'delete', SHOP + page), 'delete', `a segment named like a cart is not the cart: ${page}`);
   for (const page of ['/it/cart', '/en-gb/cart/', '/it_it/carrello', '/shop/cart', '/store/basket', '/checkout/cart/', '/gp/cart/view.html', '/cart/view', '/shopping-cart', '/cart.php'])

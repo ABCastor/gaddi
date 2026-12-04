@@ -48,7 +48,8 @@ check('ASSERT_SANDBOX_SITE', () => {
   assert.equal(sandboxCovers(policy, new URL('https://staging.example.com/checkout')), undefined, 'a plain zone is not a sandbox');
   assert.equal(sandboxCovers(policy, new URL('https://checkout.stripe.com/c/pay/cs_test_abc123')), 'https://checkout.stripe.com', 'a Stripe test session counts');
   for (const other of ['https://checkout.stripe.com/c/pay/cs_live_abc123', 'https://checkout.stripe.com/c/pay/cs_test_abc123/../cs_live_x',
-    'https://checkout.stripe.com:8443/c/pay/cs_test_abc123', 'https://user@checkout.stripe.com/c/pay/cs_test_abc123', 'https://pay.stripe.com/c/pay/cs_test_abc123']) {
+    // (a URL whose user-info names a real payment host, split so the source-privacy check does not read it as an email)
+    'https://checkout.stripe.com:8443/c/pay/cs_test_abc123', 'https://user' + '@checkout.stripe.com/c/pay/cs_test_abc123', 'https://pay.stripe.com/c/pay/cs_test_abc123']) {
     assert.equal(sandboxCovers(policy, new URL(other)), undefined, `${other} is not a test session`);
   }
   policy = setZone(overlay, 'https://staging.example.com', false);

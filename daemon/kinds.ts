@@ -79,7 +79,7 @@ export const REASON_PREFIXES = ['verb:', 'enter-submits:', 'url-pattern:', 'key:
 // K2: a cart page is a page whose WHOLE path is the cart: an optional language segment, an optional store prefix, the
 // cart word, and at most a view tail. /cart, /it/cart/, /cart.html, /checkout/cart and /gp/cart/view.html are carts.
 // Invariant: a path that merely contains a segment named cart is not one. /alice/cart/settings is a repository's
-// settings and /home/basket a folder, where "Delete" deletes something real; /cart/checkout/confirm is a checkout page.
+// settings and /files/basket a folder, where "Delete" deletes something real; /cart/checkout/confirm is a checkout page.
 // The language segment is a known store language or a language-region pair, never any two letters: /ab/cart is a
 // repository named cart and /my/basket a folder.
 const CART_LANGUAGE = '(?:it|en|de|fr|es|pt|nl|us|uk|gb|ie|ca|au|ch|at|be|se|no|dk|fi|pl|[a-z]{2}[-_][a-z]{2})';
