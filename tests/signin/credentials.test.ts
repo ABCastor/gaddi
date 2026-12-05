@@ -10,7 +10,7 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gaddi-signin-credentials-
 const originalEnv = { ...process.env };
 const user = 'fake-user@example.test', password = 'fake-password-only-test', otp = '001234';
 const site = 'https://login.example.com';
-const item = { id: 'item-main', title: 'Example login', urls: ['https://example.com'] };
+const item = { id: 'item-main', title:'Example login',vault:'vault-main',urls:['https://example.com'] };
 let count = 0;
 const pass = (name: string) => { count++; console.log(`PASS ${name}`); };
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -21,7 +21,7 @@ fs.appendFileSync(process.env.SIGNIN_TEST_CALLS, JSON.stringify({args,opEnv:Obje
 const mode = process.env.SIGNIN_TEST_MODE;
 if (mode === 'fail') { console.error('unsafe ${password} ${user} ${otp}'); process.exit(1); }
 if (mode === 'bad-json') { console.log('invalid ${password}'); process.exit(0); }
-if (args[1] === 'list') console.log(JSON.stringify([{id:'item-main',title:'Example login',urls:[{href:'https://example.com'}]}]));
+if (args[1] === 'list') console.log(JSON.stringify([{id:'item-main',title:'Example login',vault:{id:'vault-main'},urls:[{href:'https://example.com'}]}]));
 else if (args.includes('--otp')) { if(mode === 'no-otp') process.exit(1); console.log('${otp}'); }
 else console.log(JSON.stringify([{id:'username',label:'username',value:'${user}'},{id:'password',label:'password',value:'${password}'}]));
 `, { mode: 0o700 });
@@ -85,7 +85,7 @@ try {
     process.env.GADDI_OP_TOKEN_FILE = path.join(scratch, 'agent-cred');
   }
   assert.deepEqual(calls()[0].args, ['item','list','--categories','Login','--format','json']);
-  assert.deepEqual(calls()[1].args, ['item','get',item.id,'--fields','label=username,label=password','--reveal','--format','json']);
+  assert.deepEqual(calls()[1].args, ['item','get',item.id,'--vault','vault-main','--fields','label=username,label=password','--reveal','--format','json']);
   for (const mode of ['fail','bad-json']) {
     process.env.SIGNIN_TEST_MODE = mode;
     await assert.rejects(listLogins(), { message:'1Password login list failed' });

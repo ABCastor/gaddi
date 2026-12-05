@@ -7,7 +7,9 @@ import { domainToASCII } from 'node:url';
 import { isRecord } from '../shared/protocol.ts';
 import type { ChromeParams, SigninProbe, SigninResult } from '../shared/protocol.ts';
 
-export interface LoginItem { id: string; title: string; urls: string[] }
+// vault: the item's vault ID. A service account cannot read an item without naming its vault (op exits otherwise).
+export interface LoginItem { id: string; title: string; urls: string[]; vault?: string }
+const inVault = (item: LoginItem) => item.vault ? ['--vault', item.vault] : [];
 export type LoginSelection = { outcome: 'selected'; item: LoginItem } | SigninResult;
 
 function websiteURL(value: unknown): { url: URL; authority: string } {
@@ -166,7 +168,8 @@ export async function listLogins(): Promise<LoginItem[]> {
     return value.map(item => {
       if (!isRecord(item) || typeof item.id !== 'string' || typeof item.title !== 'string' || !Array.isArray(item.urls ?? [])) throw new Error();
       const urls = (item.urls ?? []) as unknown[];
-      return { id: item.id, title: item.title, urls: urls.map(url => {
+      const vault = isRecord(item.vault) && typeof item.vault.id === 'string' ? item.vault.id : undefined;
+      return { id: item.id, title: item.title, ...(vault ? { vault } : {}), urls: urls.map(url => {
         if (typeof url === 'string') return url;
         if (isRecord(url) && typeof url.href === 'string') return url.href;
         throw new Error();
@@ -208,15 +211,15 @@ const REREAD = new Set<OpFailureKind>(['get-exit', 'get-malformed', 'schema-miss
 export async function getCredentials(item: LoginItem, needUsername = true): Promise<{ username: string; password: string }> {
   const started = Date.now();
   try {
-    try { return pickCredentials(parseOp('get', await op('get', ['item', 'get', item.id, '--fields', 'label=username,label=password', '--reveal', '--format', 'json'])), needUsername); }
+    try { return pickCredentials(parseOp('get', await op('get', ['item', 'get', item.id, ...inVault(item), '--fields', 'label=username,label=password', '--reveal', '--format', 'json'])), needUsername); }
     catch (error) { if (!REREAD.has(failureKind(error, 'get-malformed'))) throw error; }
-    return pickCredentials(parseOp('get', await op('get', ['item', 'get', item.id, '--reveal', '--format', 'json'])), needUsername);
+    return pickCredentials(parseOp('get', await op('get', ['item', 'get', item.id, ...inVault(item), '--reveal', '--format', 'json'])), needUsername);
   } catch (error) { throw new OpFailure(failureKind(error, 'get-malformed'), Date.now() - started, '1Password credentials unavailable'); }
 }
 // SECRET-FILL: only the password field. An item an agent created with op often has no username, and a fill needs none.
 export async function getPassword(item: LoginItem): Promise<string> {
   try {
-    const value: unknown = JSON.parse(await op('get', ['item', 'get', item.id, '--fields', 'label=password', '--reveal', '--format', 'json']));
+    const value: unknown = JSON.parse(await op('get', ['item', 'get', item.id, ...inVault(item), '--fields', 'label=password', '--reveal', '--format', 'json']));
     const fields = Array.isArray(value) ? value : [value];
     if (fields.length !== 1 || !isRecord(fields[0]) || typeof fields[0].value !== 'string' || !fields[0].value) throw new Error();
     return fields[0].value;
@@ -224,7 +227,7 @@ export async function getPassword(item: LoginItem): Promise<string> {
 }
 export async function getOTP(item: LoginItem): Promise<string | undefined> {
   try {
-    const value = (await op('otp', ['item', 'get', item.id, '--otp'])).trim();
+    const value = (await op('otp', ['item', 'get', item.id, ...inVault(item), '--otp'])).trim();
     return /^[0-9]{6,10}$/.test(value) ? value : undefined;
   } catch { return undefined; }
 }
@@ -242,7 +245,7 @@ export async function createLogin(site: string, value: unknown): Promise<LoginIt
     '--generate-password=letters,digits,symbols,32', '--format', 'json'], template));
   if (!isRecord(saved) || typeof saved.id !== 'string' || saved.title !== value.title
     || !isRecord(saved.vault) || saved.vault.id !== value.vault) throw new Error('New login was not confirmed');
-  return { id: saved.id, title: value.title, urls: [site] };
+  return { id: saved.id, title: value.title, vault: value.vault, urls: [site] };
 }
 
 export async function runSignin({ site: requestedSite, item, request, remember, tab, signup = false, budgetMs = 15000 }: {
