@@ -44,6 +44,20 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  // The details-recovery fixture's script posts JSON with fetch and moves on by itself.
+  if (req.method === 'POST' && req.url === '/api/chiave/entra-password') {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      submissions++;
+      const fields = JSON.parse(body) as Record<string, unknown>;
+      credentialsAccepted = fields.email === username && fields.pw === password;
+      body = '';
+      signedIn = credentialsAccepted;
+      res.writeHead(credentialsAccepted ? 200 : 401, { 'Content-Type': 'application/json' }); res.end('{}');
+    });
+    return;
+  }
   if (req.method === 'POST') {
     let body = '';
     req.on('data', chunk => { body += chunk; });
@@ -69,6 +83,7 @@ const server = http.createServer((req, res) => {
     <label>Password <input name="password" type="password"></label><script>document.querySelector('[name=password]').value=${JSON.stringify(prefilled)};</script>`); return; }
   if (signedIn) { res.end('<!doctype html><title>Account</title><main>Signed in</main>'); return; }
   if (req.url?.includes('aura')) { res.end(fs.readFileSync(path.join(repo, 'tests/signin/fixtures/aura-login.html'))); return; }
+  if (req.url?.includes('details')) { res.end(fs.readFileSync(path.join(repo, 'tests/signin/fixtures/details-recovery-login.html'))); return; }
   res.end(`<!doctype html><title>Login</title><form method="post">
     <label>Email <input name="username" type="email" autocomplete="username" ${req.url?.includes('sticky') ? '' : 'data-menu'}></label>
     <label>Password <input name="password" type="password" autocomplete="current-password" data-menu></label>
@@ -121,6 +136,16 @@ try {
     assert.equal(original.split(marker).length, 2, 'component sign-in mutation point');
     fs.writeFileSync(content, original.replace(marker, replacement));
   }
+  // Disposable copy only: a field Chrome lays out but does not show (a closed <details>) counts as a login field again,
+  // so the recovery form's email box makes the real login form ambiguous.
+  const detailsMutation = process.env.GADDI_SIGNIN_BREAK_DETAILS === '1';
+  if (detailsMutation) {
+    const content = path.join(extension, 'dist/extension/content.js');
+    const marker = '/* SIGNIN_UNSEEN_TEST_POINT */';
+    const original = fs.readFileSync(content, 'utf8');
+    assert.equal(original.split(marker).length, 2, 'unseen-field mutation point');
+    fs.writeFileSync(content, original.replace(marker, 'return false;'));
+  }
   const manifest = JSON.parse(fs.readFileSync(path.join(extension, 'manifest.json'), 'utf8')) as { key: string };
   const id = [...crypto.createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest('hex').slice(0, 32)]
     .map(c => String.fromCharCode(97 + parseInt(c, 16))).join('');
@@ -158,7 +183,7 @@ process.env.GADDI_OP_TOKEN_FILE = path.join(state, 'agent-cred'); process.env.GA
   // GADDI_SIGNIN_HELPER_ONLY=1: only the public-broker journeys (falsification runs of their guarantees).
   const cases = process.env.GADDI_SIGNIN_HELPER_ONLY === '1' ? [] : process.env.GADDI_SIGNIN_CASE ? [process.env.GADDI_SIGNIN_CASE]
     : process.env.GADDI_SIGNIN_BREAK_LANDED === '1' ? ['?sticky']
-    : auraMutation ? ['?aura'] : ['?plain', '?persistent', '?focus', '?sticky', '?aura', '?aura-sticky', '?signup'];
+    : auraMutation ? ['?aura'] : detailsMutation ? ['?details'] : ['?plain', '?persistent', '?focus', '?sticky', '?aura', '?aura-sticky', '?details', '?signup'];
   for (const suffix of cases) {
     submissions = 0; credentialsAccepted = false; signedIn = false;
     const url = `${site}/${suffix === '?plain' ? 'login' : 'foreign'}.html${suffix}`;
@@ -209,7 +234,7 @@ process.env.GADDI_OP_TOKEN_FILE = path.join(state, 'agent-cred'); process.env.GA
     await daemon.call('chrome.close', { tabs: [tab] });
     passed++; console.log(`PASS real sign-in reload ${suffix}, one submit, no secrets`);
   }
-  if (!process.env.GADDI_SIGNIN_CASE && !process.env.GADDI_SIGNIN_BREAK_LANDED && !auraMutation) {
+  if (!process.env.GADDI_SIGNIN_CASE && !process.env.GADDI_SIGNIN_BREAK_LANDED && !auraMutation && !detailsMutation) {
     await exerciseHelperBroker({site,daemon,state,username,password,prefilled,reset(){signedIn=false;submissions=0;credentialsAccepted=false;}});
     signedIn=false;
     const opened=await daemon.call('chrome.open',{url:site+'/download'}) as {id:number};

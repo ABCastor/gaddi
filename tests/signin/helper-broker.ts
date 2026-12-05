@@ -43,7 +43,12 @@ const env={...process.env,PATH:`${home}:${process.env.PATH}`,GADDI_HOME:home,GAD
     // NEW-LOGIN honours Always allow: back to a creation that always asks.
     'create-ignores-remember':['daemon/daemon.ts',"check: creating ? creationCheck(site) : checkSignin(policy, site)","check: creating ? { outcome: 'hold', reason: 'create and save a new 1Password login' } : checkSignin(policy, site)"],
     // SECRET-FILL is judged like a sign-in: without that rule it would fill without asking.
-    'fill-ungated':['daemon/daemon.ts',"      check = checkSignin(policy, site);\n      gateKind = 'signin';","      gateKind = 'signin';"],
+    'fill-ungated':['daemon/daemon.ts',"        check = checkSignin(policy, site);\n        gateKind = 'signin';","        gateKind = 'signin';"],
+    // SECRET-FILL-ELSEWHERE: another site's login filled with no card; on a sign-in card (Always allow on offer); or
+    // waived wherever this page's own logins are remembered.
+    'foreign-fill-ungated':['daemon/daemon.ts',"check = { outcome: 'hold', reason: 'fill a password saved for another site' };","check = { outcome: 'allow' };"],
+    'foreign-fill-signin-card':['daemon/daemon.ts',"        gateKind = 'type';\n        // Signed with the card","        gateKind = 'signin';\n        // Signed with the card"],
+    'foreign-fill-remembered':['daemon/daemon.ts',"check = { outcome: 'hold', reason: 'fill a password saved for another site' };","check = policy.signin?.remember.includes(site) ? { outcome: 'allow' } : { outcome: 'hold', reason: 'fill a password saved for another site' };"],
     'download-always-hold':['daemon/downloads.ts',"!policy.off && policy.hold.downloads === true ?","!policy.off ?"],
     'download-ignores-switch':['daemon/downloads.ts',"!policy.off && policy.hold.downloads === true ?","false ?"],
     'download-drops-click-hold':['daemon/daemon.ts',"check = strictest(check, checkDownload(policy));","check = checkDownload(policy);"],
@@ -135,8 +140,34 @@ const env={...process.env,PATH:`${home}:${process.env.PATH}`,GADDI_HOME:home,GAD
     reset();const loginTab=await action('open',{url:site+'/login?sticky'});assert.ok(isRecord(loginTab)&&typeof loginTab.id==='number');
     const literal=await call('type',{tab:loginTab.id,selector:'[name=password]',text:'typed-by-an-agent'});
     assert.equal(literal.error?.code,'denied','ASSERT_FILL_LITERAL_STILL_DENIED');
-    const foreign=await call('type',{tab:loginTab.id,selector:'[name=password]',secret:'Other site'});
-    assert.ok(foreign.error&&/does not match this site/.test(foreign.error.message),'ASSERT_FILL_SITE_BOUND: '+JSON.stringify(foreign.error));
+    assert.match(literal.error?.message??'',/secret:<1Password item title or ID>.*owner approves/,'ASSERT_FILL_LITERAL_NAMES_SECRET');
+    const unknown=await call('type',{tab:loginTab.id,selector:'[name=password]',secret:'No such login'});
+    assert.ok(unknown.error&&unknown.error.code!=='held'&&/No 1Password login has that title or ID/.test(unknown.error.message),'ASSERT_FILL_UNKNOWN_REFUSED: '+JSON.stringify(unknown.error));
+    // SECRET-FILL-ELSEWHERE: a login saved for another site is held for one owner decision, not refused; its card names
+    // the login, where it is saved and this page, offers no Always allow, and its approval fills exactly once.
+    const foreignArgs={tab:loginTab.id,selector:'[name=password]',secret:'Other site'};
+    const foreign=await call('type',foreignArgs);
+    assert.equal(foreign.error?.code,'held','ASSERT_FOREIGN_FILL_HELD: '+JSON.stringify(foreign.error));
+    const foreignId=foreign.error!.approval!.id;
+    const foreignCard=(await result('approvals.list') as {pending:Record<string,unknown>[]}).pending.find(a=>a.id===foreignId);
+    assert.ok(foreignCard&&foreignCard.kind==='type'&&foreignCard.site===undefined&&foreignCard.rememberable!==true&&foreignCard.holdKind==='custom'&&foreignCard.alwaysKind===undefined
+      &&foreignCard.detail==='the password of Other site, saved for other.example'&&foreignCard.url===site+'/login'
+      &&String(foreignCard.atStake).includes('other.example')&&String(foreignCard.atStake).includes(site+'/login'),'ASSERT_FOREIGN_FILL_CARD: '+JSON.stringify(foreignCard));
+    {
+      // No remember form exists for this card (proof.ts refuses to build one), so even a valid signature cannot add one.
+      assert.throws(()=>approvalMessage('grant',foreignCard,Date.now(),true),/remember a site/,'ASSERT_FOREIGN_FILL_NOT_REMEMBERABLE');
+      const ts=Date.now(),sig=crypto.sign('sha256',Buffer.from(approvalMessage('grant',foreignCard,ts)),privateKey).toString('base64');
+      const remembered=await call('approval.grant',{id:foreignId,proof:{ts,sig},remember:true});
+      assert.equal(remembered.error?.code,'approval-invalid','ASSERT_FOREIGN_FILL_NOT_REMEMBERABLE: '+JSON.stringify(remembered));
+    }
+    await approve(foreignId);
+    const foreignFilled=await result('type',{...foreignArgs,approval:foreignId});
+    assert.ok(isRecord(foreignFilled)&&foreignFilled.typed===true,'ASSERT_FOREIGN_FILL_TYPED: '+JSON.stringify(foreignFilled));
+    const foreignReplay=await call('type',{...foreignArgs,approval:foreignId});
+    assert.ok(foreignReplay.error&&foreignReplay.result===undefined,'ASSERT_FOREIGN_FILL_ONE_SHOT: '+JSON.stringify(foreignReplay));
+    const foreignAgain=await call('type',foreignArgs);
+    assert.equal(foreignAgain.error?.code,'held','ASSERT_FOREIGN_FILL_ONE_SHOT');
+    await result('approval.cancel',{id:foreignAgain.error!.approval!.id});
     const notPassword=await call('type',{tab:loginTab.id,selector:'[name=username]',secret:'Helper fixture'});
     assert.ok(notPassword.error&&/only a password field/.test(notPassword.error.message),'ASSERT_FILL_PASSWORD_FIELD_ONLY');
     await action('type',{tab:loginTab.id,selector:'[name=username]',text:username});
@@ -151,7 +182,7 @@ const env={...process.env,PATH:`${home}:${process.env.PATH}`,GADDI_HOME:home,GAD
     for(let n=0;n<50;n++){const page=await result('look',{tab:loginTab.id});if(isRecord(page)&&String(page.text).includes('Signed in'))break;await pause(100);}
     assert.ok(String((await result('look',{tab:loginTab.id}) as {text:string}).text).includes('Signed in'),'ASSERT_FILL_ACCEPTED_BY_SITE');
     await result('close',{tabs:[loginTab.id]});
-    console.log('PASS public broker 1Password fill: held like a sign-in, site-bound, password fields only, literal passwords still denied, accepted, never shown');
+    console.log('PASS public broker 1Password fill: held like a sign-in; another site’s login held for one owner decision (no Always allow, single use, not waived by a remembered site); password fields only, literal passwords still denied, accepted, never shown');
 
     // EVAL-PASSWORDS: evaluation runs on a page with a password field and never returns what it holds.
     {
@@ -191,6 +222,10 @@ const env={...process.env,PATH:`${home}:${process.env.PATH}`,GADDI_HOME:home,GAD
     reset();const quietTab=await action('open',{url:site+'/login?sticky'});assert.ok(isRecord(quietTab)&&typeof quietTab.id==='number');
     const quiet=await call('type',{tab:quietTab.id,selector:'[name=password]',secret:'Helper fixture'});
     assert.equal(quiet.error,undefined,'ASSERT_REMEMBERED_FILL_NO_CARD: '+JSON.stringify(quiet.error));
+    // Remembering this site for sign-in covers its own logins only: another site's login still asks every time.
+    const foreignQuiet=await call('type',{tab:quietTab.id,selector:'[name=password]',secret:'Other site'});
+    assert.equal(foreignQuiet.error?.code,'held','ASSERT_FOREIGN_FILL_NOT_REMEMBERED: '+JSON.stringify(foreignQuiet.error));
+    await result('approval.cancel',{id:foreignQuiet.error!.approval!.id});
     await result('close',{tabs:[quietTab.id]});
     console.log('PASS public broker standing grant: asked once, shown to agents; remembered site creates, fills and submits an Ombudsman-shaped sign-up with no card');
     }

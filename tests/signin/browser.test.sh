@@ -27,8 +27,20 @@ for mutation in NAME FORM; do
   fi
   echo "FALSIFIED component sign-in: removing ${mutation} fails the real fixture"
 done
+log=tests/.state/logs/signin-browser-details.log
+if GADDI_SIGNIN_BREAK_DETAILS=1 node tests/signin/browser.test.ts >"$log" 2>&1; then
+  echo 'FAIL counting a closed <details> field as a login field did not fail the details-recovery fixture'
+  exit 1
+fi
+if ! rg -q 'AssertionError.*ASSERT_SIGNIN_RELOAD \?details' "$log"; then
+  cat "$log"
+  echo 'FAIL details-recovery falsification failed for an unrelated reason'
+  exit 1
+fi
+echo 'FALSIFIED sign-in: a recovery email box in a closed <details> makes the real login form ambiguous again'
 # Each fault removes one guarantee of the public-broker journeys; the run must go red on that guarantee's assertion.
-for row in "fill-ungated|ASSERT_FILL_HELD_LIKE_SIGNIN" "create-ignores-remember|ASSERT_REMEMBERED_CREATE_SUBMITS"; do
+for row in "fill-ungated|ASSERT_FILL_HELD_LIKE_SIGNIN" "create-ignores-remember|ASSERT_REMEMBERED_CREATE_SUBMITS" \
+  "foreign-fill-ungated|ASSERT_FOREIGN_FILL_HELD" "foreign-fill-signin-card|ASSERT_FOREIGN_FILL_CARD" "foreign-fill-remembered|ASSERT_FOREIGN_FILL_NOT_REMEMBERED"; do
   IFS='|' read -r mutation assertion <<<"$row"
   log="tests/.state/logs/signin-browser-${mutation}.log"
   if GADDI_SIGNIN_HELPER_ONLY=1 GADDI_HELPER_MUTATE="$mutation" node tests/signin/browser.test.ts >"$log" 2>&1; then

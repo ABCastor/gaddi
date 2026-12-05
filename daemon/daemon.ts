@@ -593,16 +593,22 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
       return ownerNotices.live(resolvedTab) ? { ...result, owner: OWNER_WAIT_HINT } : result;
     };
     try {
-      site = signinSite(pageURL);
-      if (params.signup !== undefined && typeof params.signup !== 'boolean') throw new Error();
-      if (params.submit !== undefined && typeof params.submit !== 'boolean') throw new Error();
+      try { site = signinSite(pageURL); }
+      catch { return finish({ outcome: 'failed', site, step: 'signin', reason: 'Sign-in needs an HTTPS page (or a local http one) in the tab' }); }
+      // Wrong arguments get their own reason, not the generic refusal below: an agent that reads "site refused" stops
+      // and hands the sign-in to the user.
+      if (params.signup !== undefined && typeof params.signup !== 'boolean') return finish({ outcome: 'failed', site, step: 'signin', reason: 'signup must be true or false' });
+      if (params.submit !== undefined && typeof params.submit !== 'boolean') return finish({ outcome: 'failed', site, step: 'signin', reason: 'submit must be true or false' });
       const creating = params.create !== undefined, signup = creating || params.signup === true;
-      if (params.submit === true && !signup) throw new Error();
+      // SIGNIN-SUBMIT: an ordinary login always submits itself (runSignin presses Enter in the password field and waits
+      // for the page to confirm), inside the same sign-in decision. So submit:true there asks for nothing more and is
+      // accepted as said; only a sign-up stops at "filled" and needs submit:true to press its button (submitSignup).
       if (creating && (params.item !== undefined || !isRecord(params.create) || typeof params.create.title !== 'string'
         || !params.create.title.trim() || params.create.title.length > 160 || typeof params.create.username !== 'string'
         || !params.create.username.trim() || params.create.username.length > 320
         || typeof params.create.vault!=='string' || !/^[a-z0-9]{26}$/.test(params.create.vault)
-        || Object.keys(params.create).some(key=>!['title','username','vault'].includes(key)))) throw new Error();
+        || Object.keys(params.create).some(key=>!['title','username','vault'].includes(key)))) return finish({ outcome: 'failed', site, step: 'signin',
+        reason: 'create needs exactly {title, username, vault} (vault: a 26-character 1Password vault ID) and no item' });
       if (creating && checkSignin(policy,site).outcome==='deny') return finish({outcome:'failed',site,reason:'Site refused'});
       let item;
       if (creating) item = { id: 'new', title: String((params.create as Record<string, unknown>).title), urls: [site] };
@@ -627,7 +633,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
             ...(creating ? { create: params.create } : {}) } });
       } catch (error) {
         if (error instanceof GateError && error.code === 'held' && error.approval) return finish({ outcome: 'needs_you', site,
-          item_title: title, step: 'approval', reason: `held: approve ${String(error.approval.id)} in Gaddi, then retry with approval=${String(error.approval.id)}` });
+          item_title: title, step: 'approval', reason: `held: the owner approves ${String(error.approval.id)} in Gaddi (Touch ID); ask them, then retry with approval=${String(error.approval.id)}` });
         return finish({ outcome: 'failed', site, item_title: title, step: 'approval', reason: 'Sign-in approval refused or invalid' });
       }
       // Creation is a separate signed operation; refused/protected sites still win.
@@ -675,6 +681,8 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
   };
   const quoted = (names: string[]) => names.slice(0, 3).map(name => `“${cleanDetail(name)}”`).join(', ') + (names.length > 3 ? ', …' : '');
   let secretFill: { item: { id: string; title: string; urls: string[] }; site: string } | undefined;
+  // SECRET-FILL-ELSEWHERE: the card's one line naming where the password comes from and where it goes.
+  let fillStake: string | undefined;
   if (['click', 'type', 'hover', 'select', 'upload'].includes(method) && !at) args.selector = requiredString(params.selector, 'selector');
   if (params.write !== undefined && method !== 'eval') throw new Error('write applies only to eval');
   if (method === 'click' || method === 'type') {
@@ -762,12 +770,35 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
       let logins;
       try { logins = await listLogins(); } catch { throw new Error(PASSWORD_UNAVAILABLE); }
       const selection = chooseLogin(logins, site, params.secret);
-      if (selection.outcome !== 'selected') throw new Error(selection.outcome === 'choose' ? `several logins match: ${selection.reason}` : String(selection.reason));
-      secretFill = { item: selection.item, site };
-      check = checkSignin(policy, site);
-      gateKind = 'signin';
-      kindFacts = { acting: pageURL, urls: [site + '/', pageURL] };
-      detail = cleanDetail(`Fill the password of ${selection.item.title}`);
+      // SECRET-FILL-ELSEWHERE: the agent named one login that belongs to another site (a reviewer's demo account typed
+      // into a review form). Instead of refusing, the user decides that one fill on a card naming the login, the site it
+      // is saved for and this page. Invariants: it always asks; no switch, kind grant, session grant, remembered sign-in
+      // site, test zone or sandbox waives it (no kindFacts, no grantCheck, not checkSignin); the card is not a sign-in
+      // card (gate kind 'type'), so it offers no Always allow and is not answerable from the phone (remote.ts eligible);
+      // its approval is single use and bound to the item, the field and the page (the action hash). The value is read
+      // only after the approval and never reaches the agent, as for SECRET-FILL.
+      const named = selection.outcome === 'failed' ? logins.filter(item => item.id === params.secret || item.title === params.secret) : [];
+      if (named.length > 1) throw new Error('several logins have that title and none is saved for this site: name one by its 1Password item ID');
+      if (named.length === 1) {
+        const item = named[0];
+        const hosts = [...new Set(item.urls.map(url => { try { return new URL(url).host; } catch { return ''; } }).filter(Boolean))];
+        const savedFor = hosts.length ? hosts.slice(0, 3).join(', ') + (hosts.length > 3 ? ', …' : '') : 'no website';
+        // The page's own origin: the extension refuses the fill if the tab has moved since the decision (content.ts).
+        secretFill = { item, site };
+        check = { outcome: 'hold', reason: 'fill a password saved for another site' };
+        gateKind = 'type';
+        // Signed with the card: the login and where it is saved. The page is the card's place line and the action's url.
+        detail = cleanDetail(`the password of ${item.title}, saved for ${savedFor}`);
+        fillStake = cleanDetail(`A password saved for ${savedFor} goes into ${cleanURL(pageURL)}. Gaddi types it; the agent never sees it.`);
+      } else {
+        if (selection.outcome === 'failed') throw new Error('No 1Password login has that title or ID in the vaults agents can read (Automation or Shared)');
+        if (selection.outcome !== 'selected') throw new Error(selection.outcome === 'choose' ? `several logins match: ${selection.reason}` : String(selection.reason));
+        secretFill = { item: selection.item, site };
+        check = checkSignin(policy, site);
+        gateKind = 'signin';
+        kindFacts = { acting: pageURL, urls: [site + '/', pageURL] };
+        detail = cleanDetail(`Fill the password of ${selection.item.title}`);
+      }
     } else {
       if (typeof params.text !== 'string') throw new Error('text must be a string');
       if (typeof info.type !== 'string' || typeof info.autocomplete !== 'string') throw new Error('chrome.describe must return type and autocomplete');
@@ -778,6 +809,10 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
         args.mode = params.mode;
       }
       check = checkType(policy, info); args.text = params.text; detail = args.selector!;
+      // Typed text never reaches a password field, but a password still can: say how, so the agent asks for the fill
+      // instead of asking the user to type it.
+      if (check.outcome === 'deny' && info.password === true) throw new GateError('denied', `denied: ${check.reason} (no approval path); typed text never goes into a password field. `
+        + 'Fill it with secret:<1Password item title or ID> instead: Gaddi types the password from 1Password, and the owner approves that in Gaddi when it asks');
     }
   } else if (method === 'press') {
     args.key = requiredString(params.key, 'key');
@@ -962,7 +997,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     delete args._description.transaction;
     if (!Object.keys(args._description).length) delete args._description;
   }
-  await gate({ kind: gateKind, meta, detail, check, approval: params.approval, targetSelector, remoteScope, kindFacts, onWaive, ...(guardStake ? { stake: guardStake } : {}),
+  await gate({ kind: gateKind, meta, detail, check, approval: params.approval, targetSelector, remoteScope, kindFacts, onWaive, ...(guardStake ?? fillStake ? { stake: guardStake ?? fillStake } : {}),
     capture: targetSelector ? () => bridge.request('chrome.approvalCapture', { tab: resolvedTab,
       selector: targetSelector, checkedDescription: args._description, ...(method === 'press' ? { key: args.key } : {}),
       // The picture is of the judged option: the page checks the value's option against it.

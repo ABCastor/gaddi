@@ -772,11 +772,20 @@ export async function pageTask(action, params = {}) {
                 throw new Error('Sign-in refused');
             return site;
         }
+        // Content Chrome lays out but does not paint: the inside of a closed <details> (content-visibility: hidden since
+        // Chrome 131) or of any content-visibility: hidden element. visible() finds a box there, yet nobody can see or fill
+        // the field, so for sign-in it is not on the page. Found live 5 Dec 2026: a recovery form's email box in a closed
+        // <details> made the page's one real login form "ambiguous" (tests/signin/fixtures/details-recovery-login.html).
+        // Sign-in only: the click and type gates keep their own visible(), so nothing they judge changes.
+        function unseen(el) {
+            /* SIGNIN_UNSEEN_TEST_POINT */
+            return typeof el.checkVisibility === 'function' && !el.checkVisibility();
+        }
         function signinInputs() {
             const inputs = [];
             function walk(root) {
                 for (const el of root.querySelectorAll('*')) {
-                    if (el.tagName === 'INPUT')
+                    if (el.tagName === 'INPUT' && !unseen(el))
                         inputs.push(el);
                     if (el.shadowRoot)
                         walk(el.shadowRoot);
@@ -812,14 +821,14 @@ export async function pageTask(action, params = {}) {
             return baseSigninKind(el, hintsOnly);
         }
         function baseSigninKind(el, hintsOnly = false) {
-            if (el.tagName !== 'INPUT' || !visible(el) || el.matches(':disabled') || el.disabled || el.readOnly
+            if (el.tagName !== 'INPUT' || !visible(el) || unseen(el) || el.matches(':disabled') || el.disabled || el.readOnly
                 || el.getAttribute('aria-disabled') === 'true')
                 return;
             const tokens = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
             if (tokens.includes('new-password') && !params.signin?.signup)
                 return;
             if (params.signin?.signup && el.type === 'password') {
-                const passwords = [...(el.form?.elements || document.querySelectorAll('input'))].filter(control => control.type === 'password' && visible(control) && !control.disabled);
+                const passwords = [...(el.form?.elements || document.querySelectorAll('input'))].filter(control => control.type === 'password' && visible(control) && !unseen(control) && !control.disabled);
                 if (passwords.length === 2 && passwords[1] === el)
                     return 'confirmation';
                 return 'password';

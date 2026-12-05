@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Accedi</title></head>
+<!-- The sign-in box of a real Italian alumni site (5 Dec 2026), markup unchanged: a passkey button, a Google button slot,
+     one email+password form that a script submits with fetch, and a recovery form with its own email box inside a
+     closed <details>. Chrome lays out a closed <details>'s content (content-visibility: hidden), so that email box has a
+     box of its own while nobody can see it. Header, footer and the Google script are left out. -->
+<body><main class="narrow"><h1>Accedi</h1><div class="box"><button class="b wide" id="go">Accedi con la passkey</button><p class="st" id="st" role="status"></p><div id="gbtn" class="gbtn"></div><p class="hint google-note">Google può usare cookie tecnici propri per l’accesso. <a href="/cookie">Cookie</a></p><p class="st" id="st3" role="status"></p>
+<p class="or"><span>oppure con email e password</span></p><form id="pw"><label for="em">Email</label><input id="em" type="email" autocomplete="username" required><label for="pp">Password</label><input id="pp" type="password" autocomplete="current-password" required><button class="b ghost wide" style="margin-top:16px">Accedi con la password</button><p class="st" id="st2" role="status"></p></form></div>
+<details class="help"><summary>Recupero dell’accesso</summary><form id="aiuto"><p>Inserisci l’indirizzo email di iscrizione: la richiesta viene inoltrata ai responsabili della rete per l’invio di un nuovo link di accesso.</p><label for="ae">Email</label><input id="ae" type="email" autocomplete="email" required><button class="b ghost" style="margin-top:14px">Richiedi un nuovo link</button><p class="st" id="st4" role="status"></p></form></details></main>
+<script>
+const NEXT='/account';
+const post=(u,d)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}).then(async r=>{const j=await r.json().catch(()=>({}));if(!r.ok)throw Object.assign(new Error(j.error||r.status),{j,status:r.status});return j});
+document.getElementById('pw').onsubmit=async e=>{e.preventDefault();const s2=document.getElementById('st2');
+try{await post('/api/chiave/entra-password',{email:document.getElementById('em').value.trim(),pw:document.getElementById('pp').value});location.href=NEXT}catch(x){s2.textContent='Email o password non corrette.'}};
+document.getElementById('aiuto').onsubmit=async e=>{e.preventDefault();document.getElementById('st4').textContent='Richiesta inviata.'};
+</script></body></html>

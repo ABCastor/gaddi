@@ -158,6 +158,14 @@ try {
     reset(true); await signin(); const secondId = await grant();
     assert.equal((await signin({ approval: secondId })).outcome, 'signed_in');
     pass('two-step local fixture submits username, waits and submits password');
+    // SIGNIN-SUBMIT: an ordinary login submits itself, so submit:true is accepted there (it used to throw inside the
+    // broker and come back as the generic "Sign-in unavailable or site refused").
+    reset(); assert.equal((await signin({ submit: true })).step, 'approval'); const submitId = await grant();
+    const submitted = await signin({ submit: true, approval: submitId });
+    assert.equal(submitted.outcome, 'signed_in', 'ASSERT_LOGIN_SUBMIT_TRUE: ' + JSON.stringify(submitted));
+    reset(); const badSubmit = await signin({ submit: 'yes' } as unknown as BrokerParams);
+    assert.deepEqual([badSubmit.outcome, badSubmit.reason], ['failed', 'submit must be true or false'], 'ASSERT_SIGNIN_PRECISE_REASON');
+    pass('submit:true on an ordinary login signs in; a malformed argument names itself instead of "site refused"');
     const replay = await signin({ approval: secondId }); assert.equal(replay.outcome, 'failed');
     reset(); url = 'https://phishing.example';
     assert.equal((await signin({ item: item.id })).outcome, 'failed');

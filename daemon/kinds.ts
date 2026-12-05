@@ -73,6 +73,8 @@ export const reasonKinds = (): Readonly<Record<string, Kind>> => reasonTable ??=
   'send destination requires approval': 'send',
   'click inside an embedded document Gaddi cannot inspect': 'custom', 'drop inside an embedded document Gaddi cannot inspect': 'custom',
   'drag from one document into another': 'custom', 'capture a page-generated download': 'custom',
+  // SECRET-FILL-ELSEWHERE: another site's login into this page. Custom, so no switch can ever allow it.
+  'fill a password saved for another site': 'custom',
 });
 export const REASON_PREFIXES = ['verb:', 'enter-submits:', 'url-pattern:', 'key:'] as const;
 
