@@ -364,7 +364,8 @@ async function onPage(tab, action, params = {}, check) {
     check();
     // Invariant: a frame-targeted action runs only inside that document, so its
     // selectors, checks and version guard describe the page the input will reach.
-    const target = params.frameId === undefined ? { tabId: tab } : { tabId: tab, frameIds: [params.frameId] };
+    const target = params.fill ? { tabId: tab, documentIds: [params.fill.documentId] }
+        : params.frameId === undefined ? { tabId: tab } : { tabId: tab, frameIds: [params.frameId] };
     const [injection] = await chrome.scripting.executeScript({ target, injectImmediately: true, world: 'ISOLATED', func: pageTask, args: [action, params] });
     const response = injection;
     // Invariant: a late injection result cannot authorize follow-up input after expiry.
@@ -376,7 +377,7 @@ async function onPage(tab, action, params = {}, check) {
     if (response.result?.__gaddiError)
         throw Object.assign(new Error(response.result.__gaddiError), response.result.__gaddiCode === 'stale' ? { code: 'stale' } : {});
     // FRAME-BIND: which document answered comes from Chrome, not from the page, so a page cannot claim another's identity.
-    if (action === 'pointTarget')
+    if (action === 'pointTarget' || action === 'describe')
         return { ...response.result, documentId: response.documentId };
     // pageTask checks each producer against the same action-specific contract.
     return response.result;
@@ -1175,7 +1176,7 @@ async function dispatch(request, scope) {
     }
 }
 async function dispatchAction({ method, params = {} }, scope) {
-    if (['chrome.click', 'chrome.type', 'chrome.press', 'chrome.select', 'chrome.scroll', 'chrome.hover'].includes(method))
+    if (['chrome.click', 'chrome.type', 'chrome.secretFill', 'chrome.press', 'chrome.select', 'chrome.scroll', 'chrome.hover'].includes(method))
         params.version = versionParam(params.version);
     const { check } = scope;
     const queued = (tab, task) => forTab(tab, task, scope);
@@ -1380,12 +1381,14 @@ async function dispatchAction({ method, params = {} }, scope) {
             throw new Error('Tab not readable now');
         return queued(current.id, check => onPage(current.id, 'signinProbe', params, check));
     }
-    const operations = ['describe', 'read', 'html', 'screenshot', 'approvalCapture', 'click', 'type', 'press', 'goto',
+    const operations = ['describe', 'read', 'html', 'screenshot', 'approvalCapture', 'click', 'type', 'secretFill', 'press', 'goto',
         'hover', 'scroll', 'select', 'upload', 'back', 'eval', 'emulate', 'wait', 'signinProbe', 'signinType', 'signinSubmit',
         'downloadArm', 'downloadPoll', 'downloadChunk', 'downloadEnd'];
     const action = typeof method === 'string' && method.startsWith('chrome.') ? method.slice(7) : '';
     if (!operations.includes(action))
         throw new Error('Unsupported Chrome method');
+    if (params.fill && action !== 'secretFill')
+        throw new Error('1Password fill requires the dedicated browser action');
     if (action === 'wait')
         waitParams(params);
     const tab = (await getTab(params.tab)).id;
@@ -1824,6 +1827,38 @@ async function dispatchAction({ method, params = {} }, scope) {
                 return opened({ ...result, [action === 'click' ? 'clicked' : 'hovered']: true,
                     ...await afterInput(tab, measured, result.url, scope, false, params.frameId, patience) });
             }).catch(handedNote);
+        if (action === 'secretFill') {
+            if (!params.fill?.documentId || !params.fill.url || params.frameId !== undefined || params.mode !== undefined
+                || typeof params.text !== 'string' || !/^@[A-Za-z0-9_-]{6}:[0-9a-z]+$/.test(params.selector ?? ''))
+                throw new Error('Invalid 1Password fill');
+            const target = { selector: params.selector, fill: params.fill };
+            let dispatched = false;
+            try {
+                return await withDebugger(tab, async (send) => {
+                    const before = await onPage(tab, 'typeFocus', { ...target, version: params.version }, check);
+                    await onPage(tab, 'typeCheck', { ...target, version: params.version }, check);
+                    // Invariant: once the write command is attempted, no exception or timeout can authorize another insert.
+                    dispatched = true;
+                    await send('Input.insertText', { text: params.text });
+                    if (!(await onPage(tab, 'typeLanded', { ...target, text: params.text }, check)).landed)
+                        throw new Error('Password fill could not be verified');
+                    return { ...result, typed: true, ...await afterInput(tab, before, result.url, scope, before.combobox) };
+                }, check, true, route);
+            }
+            catch {
+                if (dispatched)
+                    return { fillOutcome: 'ambiguous' };
+                // A scope change is not a focus failure. Confirm the original field and form in the same document before
+                // certifying a safe retry. An expired/disconnected extension cannot send such a certificate.
+                try {
+                    await onPage(tab, 'describe', { ...target, version: params.version }, check);
+                }
+                catch {
+                    return { fillOutcome: 'target-unavailable' };
+                }
+                return { fillOutcome: 'not-dispatched' };
+            }
+        }
         if (action === 'type') {
             if (typeof params.text !== 'string')
                 throw new Error('text must be a string');
@@ -1831,8 +1866,7 @@ async function dispatchAction({ method, params = {} }, scope) {
                 throw new Error('mode must be replace or append');
             // Every follow-up runs in the same document the focus was checked in: the field's
             // reference belongs to that frame's element map.
-            // The broker's 1Password fill keeps its site binding on every follow-up check (content.ts assertWritable).
-            const frame = { ...(params.frameId === undefined ? {} : { frameId: params.frameId }), ...(params.fill ? { fill: params.fill } : {}) };
+            const frame = frameOf(params);
             const target = { ...await onPage(tab, 'typeFocus', params, check), mode: params.mode, ...frame };
             return trusted(async (send) => {
                 try {

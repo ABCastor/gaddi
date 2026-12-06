@@ -58,6 +58,7 @@ export type StoredApproval = { [K in keyof ApprovalRecord]?: unknown } & Record<
 // `waited`: the seconds a held call already waited for the user's answer (HELD-WAIT), so the agent is told it did.
 export type StoredApprovalRef = { id: unknown; reason: unknown; expires: unknown; waited?: number; holdKind?: unknown; grantRules?: unknown };
 
+export const FILL_AMBIGUOUS = 'The password may have been written. Gaddi stopped and will not retry this fill. Check the form before doing anything else.';
 export class GateError extends Error {
   code: string;
   approval?: StoredApprovalRef;
@@ -114,7 +115,7 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
   // TX-BIND and FRAME-BIND: what each live record bound, so a refused retry can say what changed. The action hash
   // alone decides; this only explains. A restored record has none and is refused with the plain mismatch.
   const bindings = new WeakMap<StoredApproval, Binding>();
-  const activeCount = () => [...entries.values()].filter(a => a.status === 'pending' || a.status === 'granted').length;
+  const activeCount = () => [...entries.values()].filter(a => ['pending', 'granted', 'claimed'].includes(String(a.status))).length;
   // HELD-WAIT: calls waiting in place for the user's answer to one record, woken when that record leaves pending.
   const waiters = new Map<unknown, Set<() => void>>();
   // Every record that leaves this module goes through here: what publicView shows, plus, while the user's other
@@ -193,6 +194,8 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
       // Invariant: persisted status alone never restores grant authority. A daemon restart
       // requires a fresh signed app decision; the durable proof journal still rejects replay.
       if (a.status === 'granted') { a.status = 'pending'; delete a.resolvedAt; delete a.by; delete a.decidedAt; }
+      // A crashed fill may already have written. Its claim can never be released after restart.
+      if (a.status === 'claimed') a.status = 'ambiguous';
       entries.set(a.id, a);
       deadlines.set(a, performance.now() + Math.max(0, Date.parse(String(a.expiresAt)) - Date.now()));
     }
@@ -227,8 +230,10 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
   // standing requests are acted on by the broker when signed and are never left granted for an agent to spend.
   function grantedFor(action: ApprovalAction, targetSelector?: string) {
     expire();
-    return [...entries.values()].find(a => a.status === 'granted' && a.kind !== 'grant' && a.actionHash === actionHash(action)
-      && a.targetSelector === targetSelector);
+    const hash = actionHash(action);
+    return [...entries.values()].find(a => a.kind !== 'grant' && a.actionHash === hash && a.targetSelector === targetSelector
+      && (a.status === 'granted' || a.status === 'claimed' || a.status === 'ambiguous'
+        && Date.now() < Date.parse(String(a.expiresAt)) && performance.now() < (deadlines.get(a) ?? 0)));
   }
   // HELD-WAIT: resolves with the record's status once it leaves pending, or as it stands after `ms`, or when `abort`
   // settles (the asking connection closed). Invariant: never longer than the record's own deadline, so a call waiting
@@ -285,7 +290,7 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
     // Attached before the event goes out, so the first announcement already says whether it can be answered remotely.
     if (remoteFacts) facts.set(a, remoteFacts);
     if (binding) bindings.set(a, binding);
-    const recent = [...entries.values()].filter(x => !(x.status === 'pending' || x.status === 'granted'));
+    const recent = [...entries.values()].filter(x => !['pending', 'granted', 'claimed'].includes(String(x.status)));
     for (const old of recent.slice(0, Math.max(0, recent.length - 40))) entries.delete(old.id);
     onChange();
     emit('approval.pending', { approval: view(a), tab });
@@ -311,7 +316,7 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
   // current page, and full action (queries included only in its hash). Files grant nothing.
   // TX-BIND and FRAME-BIND: the hash covers the transaction digest and the acting document, so an approval spent after
   // either changed is refused here, before anything reaches the page.
-  function consume(id: unknown, action: ApprovalAction, targetSelector?: string, binding?: Binding) {
+  function requireGranted(id: unknown, action: ApprovalAction, targetSelector?: string, binding?: Binding) {
     const a = get(id);
     if (a.actionHash !== actionHash(action)) {
       const was = bindings.get(a), same = (key: keyof Binding) => JSON.stringify(was?.[key]) === JSON.stringify(binding?.[key]);
@@ -325,9 +330,38 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
     if (a.targetSelector !== undefined && a.targetSelector !== targetSelector) throw new GateError('approval-mismatch', `approval ${id} is for a different element`);
     if (a.status === 'pending') throw new GateError('held', `approval ${id} still pending`, approvalRef(a));
     if (a.status === 'denied') throw new GateError('denied', `approval ${id} was denied`);
+    if (a.status === 'ambiguous') throw new GateError('fill-ambiguous', FILL_AMBIGUOUS);
     if (a.status !== 'granted') throw new GateError(`approval-${a.status}`, `approval ${id} is ${a.status}`);
+    return a;
+  }
+  function consume(id: unknown, action: ApprovalAction, targetSelector?: string, binding?: Binding) {
+    const a = requireGranted(id, action, targetSelector, binding);
     resolve(a, 'used', { usedAt: new Date().toISOString() });
     return view(a);
+  }
+  const fillAttempts = new WeakMap<StoredApproval, number>();
+  // SECRET-FILL: claim synchronously before credential IO. Persist before dispatch; only a
+  // confirmed pre-dispatch failure can release this exact claim, without renewing its deadline.
+  function claimFill(id: unknown, action: ApprovalAction, targetSelector: string | undefined, binding?: Binding) {
+    const a = requireGranted(id, action, targetSelector, binding);
+    const attempts = (fillAttempts.get(a) ?? 0) + 1;
+    fillAttempts.set(a, attempts);
+    a.status = 'claimed';
+    onChange();
+    const deadline = Math.min(Date.parse(String(a.expiresAt)), Date.now() + (deadlines.get(a) ?? 0) - performance.now());
+    let settled = false;
+    return { id: String(a.id), deadline, settle(outcome: 'not-dispatched' | 'moved' | 'spent' | 'ambiguous') {
+      if (settled || a.status !== 'claimed') return false;
+      settled = true;
+      if (outcome === 'spent' || outcome === 'ambiguous') {
+        resolve(a, outcome === 'spent' ? 'used' : 'ambiguous', { usedAt: new Date().toISOString() });
+        return false;
+      }
+      if (Date.now() >= deadline || performance.now() >= (deadlines.get(a) ?? 0)) { resolve(a, 'expired'); return false; }
+      if (outcome === 'moved' || attempts >= 5) { resolve(a, 'cancelled'); return false; }
+      resolve(a, 'granted');
+      return true;
+    } };
   }
   function signed(id: unknown, verb: 'grant' | 'deny', proof: unknown, verifier: ReturnType<typeof createProofVerifier>, message: typeof approvalMessage,
     { remember = false, onRemember }: { remember?: unknown; onRemember?: (site: string, send?: SendRule, kind?: string) => void } = {}) {
@@ -399,5 +433,5 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
     return { pending: all.filter(a => (a.status === 'pending' || a.status === 'granted')).map(view),
       recent: all.filter(a => !(a.status === 'pending' || a.status === 'granted')).reverse().slice(0, 20).map(view) };
   }
-  return { pendingFor, grantedFor, waitFor, pendingMatching, pruneImages, hold, attach, remotable, consume, signed, resolveRemote, revokeRemote, cancel, complete, get, list, restore, persistable, stop: () => clearInterval(timer) };
+  return { pendingFor, grantedFor, waitFor, pendingMatching, pruneImages, hold, attach, remotable, consume, claimFill, signed, resolveRemote, revokeRemote, cancel, complete, get, list, restore, persistable, stop: () => clearInterval(timer) };
 }

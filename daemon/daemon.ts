@@ -39,13 +39,14 @@ import type { CoverView } from './grant-origin.ts';
 import { loadPolicy, setKinds, isContainer, setSigninRemember, setSendRemember, setUploadRemember, setZone, setSandbox, zoneSite, sendRule, uploadSite, checkRememberedSend, checkRememberedUpload, checkNavigation, checkClick, checkNames, checkPress, siteKeyVerb, checkType, checkEval, checkUpload, checkSignin, hostOf, UPLOAD_HOLD } from './policy.ts';
 import { runGuardedScript } from './script-guard.ts';
 import { signinSite, listLogins, chooseLogin, runSignin, createLogin, getPassword, opDiagnostic, PASSWORD_UNAVAILABLE } from './signin.ts';
+import type { LoginItem } from './signin.ts';
 import { createSigninSecrets } from './signin-secrets.ts';
 import { createOwnerNotices } from './owner-needed.ts';
 import { redactURLs, redactURLText } from '../shared/url-redaction.ts';
 import { downloadTarget, saveDownload, checkDownload, DOWNLOAD_LIMIT } from './downloads.ts';
 import { readUpload, UPLOAD_CHUNK } from './uploads.ts';
 import type { UploadFile } from './uploads.ts';
-import { createApprovals, GateError, approvalRef, cleanURL, cleanDetail, approvalContext } from './approvals.ts';
+import { createApprovals, GateError, FILL_AMBIGUOUS, approvalRef, cleanURL, cleanDetail, approvalContext } from './approvals.ts';
 import { createProofVerifier, approvalMessage, signinRevokeMessage, sendRevokeMessage, uploadRevokeMessage, zoneAddMessage, sandboxAddMessage } from './proof.ts';
 import { createGrants, checkGrant, checkZone, checkSandbox, checkGitHubOwn, sandboxCovers, zoneCoversRule, parseGrantRequest, grantDetail, isGrantSpec, ruleString, remoteWaivable } from './grants.ts';
 import type { GrantRule } from './grants.ts';
@@ -292,7 +293,7 @@ const guardRefusedScripts = new Map<string, number>();
 const guardScriptKey = (meta: CallMeta, tab: number, page: string, expression: string) =>
   crypto.createHash('sha256').update(JSON.stringify([meta.caller, meta.chat ?? null, tab, cleanURL(page), expression])).digest('hex');
 
-async function gate({ kind, meta, detail, action, check, approval, capture, targetSelector, remoteScope, kindFacts, onWaive, stake }: { kind: string; meta: CallMeta; detail: string; action: ApprovalAction; check: PolicyCheck; approval: unknown; capture?: () => Promise<unknown>; targetSelector?: string;
+async function gate({ kind, meta, detail, action, check, approval, capture, targetSelector, remoteScope, kindFacts, onWaive, stake, secretFill }: { kind: string; meta: CallMeta; detail: string; action: ApprovalAction; check: PolicyCheck; approval: unknown; capture?: () => Promise<unknown>; targetSelector?: string; secretFill?: boolean;
   // The page and the raw name and destination the grant scan reads, kept beside the hold for remote approval.
   remoteScope?: Omit<RemoteFacts, 'reason'>;
   // KIND-TABLE: what the action's kinds are judged from (its names and every address it touches). Without it the kind
@@ -310,7 +311,14 @@ async function gate({ kind, meta, detail, action, check, approval, capture, targ
   if (check.outcome === 'deny') throw new GateError('denied', `denied: ${check.reason} (no approval path)`);
   // A supplied retry ID is always checked, even if the current policy would now allow the action.
   const binding = bindingOf(action);
-  if (approval) return approvals.consume(approval, action, targetRef, binding);
+  const spend = (id: unknown) => {
+    if (secretFill) return approvals.claimFill(id, action, targetRef, binding);
+    approvals.consume(id, action, targetRef, binding);
+  };
+  if (approval) return spend(approval);
+  // Don't raise a fresh card (or fall through to a standing allowance) for an in-flight or uncertain identical fill.
+  const fillReceipt = secretFill ? approvals.grantedFor(action, targetRef) : undefined;
+  if (fillReceipt && fillReceipt.status !== 'granted') return spend(fillReceipt.id);
   if (check.outcome === 'allow') return;
   // KIND-ORDER: deny rules and a retry with an approval came first. Then the user's switches, then this chat's script
   // or checkout grant (kinds.ts, grants.ts:checkKindGrant); remembered sites, upload/post/delete grants, zones, sandboxes
@@ -336,7 +344,7 @@ async function gate({ kind, meta, detail, action, check, approval, capture, targ
   // the id. It spends that approval (consume: single use, within its TTL, the same binding) instead of a second card.
   const granted = approvals.grantedFor(action, targetRef);
   if (granted) {
-    const spent = approvals.consume(granted.id, action, targetRef, binding);
+    const spent = spend(granted.id);
     meta.approved = String(granted.id);
     return spent;
   }
@@ -439,8 +447,8 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
   // the same bridge connection. Replacing/disconnecting the bridge invalidates the operation.
   const connection = bridge.connection();
   const deadline = Date.now() + 25000;
-  const request = async (name: string, args: ChromeParams) => {
-    try { return await bridge.request('chrome.' + name, { ...args, browser: policy.browser }, connection); }
+  const request = async (name: string, args: ChromeParams, until?: number) => {
+    try { return await bridge.request('chrome.' + name, { ...args, browser: policy.browser }, connection, until); }
     catch (error) {
       if (errorMessage(error) === "Chrome's own pages cannot be driven") throw new GateError('denied', errorMessage(error));
       throw error;
@@ -680,7 +688,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     return { check: strictest(own.check, around.check), held: [...new Set([...own.held, ...around.held])] };
   };
   const quoted = (names: string[]) => names.slice(0, 3).map(name => `“${cleanDetail(name)}”`).join(', ') + (names.length > 3 ? ', …' : '');
-  let secretFill: { item: { id: string; title: string; urls: string[] }; site: string } | undefined;
+  let secretFill: { item: LoginItem; target: NonNullable<ChromeParams['fill']> } | undefined;
   // SECRET-FILL-ELSEWHERE: the card's one line naming where the password comes from and where it goes.
   let fillStake: string | undefined;
   if (['click', 'type', 'hover', 'select', 'upload'].includes(method) && !at) args.selector = requiredString(params.selector, 'selector');
@@ -766,7 +774,12 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
       if (typeof params.secret !== 'string' || !params.secret.trim() || params.secret.length > 200) throw new Error('secret must name a 1Password item (title or ID)');
       if (args.frameId !== undefined) throw new Error('secret fills a password field of the tab itself, not inside an embedded document');
       if (info.password !== true) throw new Error('secret fills only a password field; type the other fields with text');
+      if (typeof info.selector !== 'string' || !/^@[A-Za-z0-9_-]{6}:[0-9a-z]+$/.test(info.selector)
+        || typeof info.documentId !== 'string' || !info.documentId || (info.passwordForm !== null && typeof info.passwordForm !== 'string'))
+        throw new Error('1Password fill requires an updated Gaddi extension that can identify the password field and form');
+      targetSelector = info.selector;
       const site = signinSite(pageURL);
+      const target = { site, url: pageURL, documentId: info.documentId, form: info.passwordForm };
       let logins;
       try { logins = await listLogins(); } catch { throw new Error(PASSWORD_UNAVAILABLE); }
       const selection = chooseLogin(logins, site, params.secret);
@@ -784,7 +797,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
         const hosts = [...new Set(item.urls.map(url => { try { return new URL(url).host; } catch { return ''; } }).filter(Boolean))];
         const savedFor = hosts.length ? hosts.slice(0, 3).join(', ') + (hosts.length > 3 ? ', …' : '') : 'no website';
         // The page's own origin: the extension refuses the fill if the tab has moved since the decision (content.ts).
-        secretFill = { item, site };
+        secretFill = { item, target };
         check = { outcome: 'hold', reason: 'fill a password saved for another site' };
         gateKind = 'type';
         // Signed with the card: the login and where it is saved. The page is the card's place line and the action's url.
@@ -793,7 +806,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
       } else {
         if (selection.outcome === 'failed') throw new Error('No 1Password login has that title or ID in the vaults agents can read (Automation or Shared)');
         if (selection.outcome !== 'selected') throw new Error(selection.outcome === 'choose' ? `several logins match: ${selection.reason}` : String(selection.reason));
-        secretFill = { item: selection.item, site };
+        secretFill = { item: selection.item, target };
         check = checkSignin(policy, site);
         gateKind = 'signin';
         kindFacts = { acting: pageURL, urls: [site + '/', pageURL] };
@@ -997,7 +1010,8 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     delete args._description.transaction;
     if (!Object.keys(args._description).length) delete args._description;
   }
-  await gate({ kind: gateKind, meta, detail, check, approval: params.approval, targetSelector, remoteScope, kindFacts, onWaive, ...(guardStake ?? fillStake ? { stake: guardStake ?? fillStake } : {}),
+  const fillClaim = await gate({ kind: gateKind, meta, detail, check, approval: params.approval, targetSelector, remoteScope, kindFacts, onWaive,
+    secretFill: !!secretFill, ...(guardStake ?? fillStake ? { stake: guardStake ?? fillStake } : {}),
     capture: targetSelector ? () => bridge.request('chrome.approvalCapture', { tab: resolvedTab,
       selector: targetSelector, checkedDescription: args._description, ...(method === 'press' ? { key: args.key } : {}),
       // The picture is of the judged option: the page checks the value's option against it.
@@ -1005,7 +1019,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
       connection, Math.min(deadline, Date.now() + 3000)) : undefined,
     // An approval covers this exact file: its name, size and content digest.
     action: { method, caller: meta.caller, url: pageURL, ...args, ...(args._description ? { _description: boundDescription(args._description) } : {}),
-      ...(download ? { download } : {}), ...(secretFill ? { item: secretFill.item.id } : {}),
+      ...(download ? { download } : {}), ...(secretFill ? { item: secretFill.item.id, vault: secretFill.item.vault, field: 'password', fill: secretFill.target } : {}),
       ...(upload ? { file: { name: upload.name, bytes: upload.bytes.length, sha256: upload.sha256 } } : {}) } });
   // A supplied approval went through consume, so only an action the grant itself waived is credited to it.
   if (grantId && !params.approval) meta.grantId = grantId;
@@ -1016,11 +1030,39 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
   if (targetSelector && targetSelector !== ':focus') args.selector = targetSelector;
   delete args._description;
   if (secretFill) {
-    // After the gate, never before: an unapproved fill must not have read the secret at all.
-    let value = '';
-    try { value = await getPassword(secretFill.item); } catch { throw new Error(PASSWORD_UNAVAILABLE); }
-    signinSecrets.remember(resolvedTab, [value]);
-    args.text = value; args.fill = { site: secretFill.site }; value = '';
+    if (fillClaim) meta.approved = fillClaim.id;
+    const noDispatch = (reason: string) => {
+      const reusable = fillClaim?.settle('not-dispatched');
+      return new GateError('fill-not-dispatched', reason + (reusable
+        ? ` Nothing was written. Retry this exact fill with approval ${fillClaim!.id}; no new approval is needed.`
+        : fillClaim ? ' Nothing was written. This approval has expired or reached its retry limit.' : ' Nothing was written.'));
+    };
+    // Read only after claiming. A lookup failure cannot have written anything.
+    let value: string;
+    try { value = await getPassword(secretFill.item); } catch { throw noDispatch(PASSWORD_UNAVAILABLE); }
+    const until = Math.min(deadline, fillClaim?.deadline ?? Infinity);
+    if (Date.now() >= until) throw noDispatch('The fill deadline elapsed.');
+    // Once handed to the extension, silence, errors, or unknown responses mean it may have written.
+    // Only the dedicated extension response can prove that its write command was never attempted.
+    let fillResult: unknown;
+    try {
+      signinSecrets.remember(resolvedTab, [value]);
+      fillResult = await request('secretFill', { ...args, text: value, fill: secretFill.target }, until);
+    } catch { /* Leave unknown: fail closed rather than replaying a potentially delivered write. */ }
+    finally { value = ''; }
+    if (isRecord(fillResult)) {
+      if (fillResult.fillOutcome === 'not-dispatched') throw noDispatch('Gaddi could not focus or prepare the approved field.');
+      if (fillResult.fillOutcome === 'target-unavailable') {
+        fillClaim?.settle('moved');
+        throw new GateError('fill-target-unavailable', 'Gaddi could not confirm the same page, form and field. Nothing was written; look again and request a new approval.');
+      }
+      if (fillResult.typed === true && fillResult.fillOutcome === undefined) {
+        fillClaim?.settle('spent');
+        return fillResult;
+      }
+    }
+    fillClaim?.settle('ambiguous');
+    throw new GateError('fill-ambiguous', FILL_AMBIGUOUS);
   }
   if (upload) {
     const id = crypto.randomUUID(), chunks = Math.max(1, Math.ceil(upload.bytes.length / UPLOAD_CHUNK));
@@ -1787,7 +1829,7 @@ async function handle(input: unknown, conn: Socket) {
         catch (error) {
           // Two identical calls waited on one card: the first spent it, so this one did nothing, which is what was asked.
           if (error instanceof GateError && error.code === 'approval-used') throw new GateError('approval-used',
-            `approval ${approved} was spent by an identical call that waited on the same card: the action ran once; look before acting again`);
+            `approval ${approved} was spent by an identical call that waited on the same card: the action may already have run; look before acting again`);
           throw error;
         }
         meta.approved = approved;

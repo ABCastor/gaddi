@@ -637,14 +637,20 @@ export async function pageTask(action: string, params: ChromeParams = {}): Promi
     const hash = digest();
     return `${performance.timeOrigin}:${hash >>> 0}`;
   }
+  function passwordForm(el: PageElement) {
+    const form = (el as HTMLInputElement).form;
+    return form ? selectorFor(form) : null;
+  }
+  function assertFillScope(el: PageElement) {
+    // Invariant: the broker's secret goes only to the same top-level page, password field and form.
+    const fill = params.fill!, page = new URL(location.href);
+    if (window !== window.top || page.origin !== fill.site || page.href !== fill.url || page.username || page.password
+      || el.tagName !== 'INPUT' || !isPassword(el) || passwordForm(el) !== fill.form)
+      throw new Error('1Password fill refused: the page or password field changed');
+  }
   function assertWritable(el: PageElement) {
-    // Invariant: typed text reaches a password field only as the broker's 1Password fill (params.fill). That fill
-    // names this page's own origin and targets a password field on it; its text came from 1Password, never from an agent.
-    if (params.fill) {
-      const site = params.fill.site, page = new URL(location.href);
-      if (typeof site !== 'string' || page.origin !== site || page.username || page.password) throw new Error('1Password fill refused: the page changed site');
-      if (el.tagName !== 'INPUT' || !isPassword(el)) throw new Error('1Password fills only a password field');
-    } else if (isPassword(el)) throw new Error('Refusing to type into a password field');
+    if (params.fill) assertFillScope(el);
+    else if (isPassword(el)) throw new Error('Refusing to type into a password field');
     if (!visible(el) || el.matches(':disabled') || el.readOnly || el.getAttribute('aria-disabled') === 'true') throw new Error('Element is not writable');
     if (!(el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'INPUT'
       && ['text', 'search', 'email', 'url', 'tel', 'number', ...(params.fill ? ['password'] : [])].includes(el.type || ''))) throw new Error('Element is not a text input');
@@ -1088,11 +1094,13 @@ export async function pageTask(action: string, params: ChromeParams = {}): Promi
   }
   const el = resolve(params.selector);
   // Whether a type whose session Chrome cut mid-insert left the field holding the text.
+  if (params.fill && (action === 'typeLanded' || action === 'describe')) assertFillScope(el);
   if (action === 'typeLanded') return { landed: (!isPassword(el) || !!params.fill)
     && (el.isContentEditable ? el.textContent : el.value) === params.text } satisfies PageResults['typeLanded'];
   // Inside an embedded document the gates judge that document's own site, so it says where it is.
   const topWindow = (globalThis as { top?: unknown }).top, embedded = topWindow != null && topWindow !== globalThis;
   if (action === 'describe') return { ...describe(el), ...gateFacts(el), ...(embedded ? { frameUrl: location.href, origin: location.origin } : {}),
+    ...(el.tagName === 'INPUT' && isPassword(el) ? { passwordForm: passwordForm(el) } : {}),
     matched: (params.denySelectors || []).filter(selector => el.matches(selector)) } satisfies PageResults['describe'];
   if (action === 'captureBox') {
     if (!visible(el)) throw new Error('Capture target is not visible');

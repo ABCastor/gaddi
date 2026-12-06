@@ -79,6 +79,25 @@ const server = http.createServer((req, res) => {
     </script>`); return; }
   if (req.url?.includes('signup') && !signedIn) { res.end(fs.readFileSync(path.join(repo,'tests/signin/fixtures/signup.html'))); return; }
   if (req.url?.startsWith('/register') && !signedIn) { res.end(fs.readFileSync(path.join(repo,'tests/signin/fixtures/register.html'))); return; }
+  if (req.url?.startsWith('/fill-retry')) {
+    res.end(`<!doctype html><title>Fill retry fixture</title><form id="first">
+      <label>First password <input id="credential" type="password"></label></form><form id="other">
+      <label>Second password <input id="other-field" type="password"></label></form>
+      <button id="fallback">Focus fallback</button><button id="move">Move field</button><output>Writes: 0</output>
+      <script>
+      const field = document.querySelector('#credential'), mode = new URL(location.href).search;
+      let failedFocuses = 0, writes = 0;
+      field.addEventListener('focus', () => {
+        if (mode === '?focus' && failedFocuses++ < 4) document.querySelector('#fallback').focus();
+      });
+      field.addEventListener('input', event => {
+        document.querySelector('output').textContent = event.isTrusted ? 'Writes: ' + ++writes : 'Untrusted input';
+        if (mode === '?ambiguous') field.value = '';
+      });
+      document.querySelector('#move').onclick = () => field.setAttribute('form', 'other');
+      </script>`);
+    return;
+  }
   if (req.url?.startsWith('/prefilled')) { res.end(`<!doctype html><title>Prefilled</title><label>Email <input name="username" type="email" value="someone@example.test"></label>
     <label>Password <input name="password" type="password"></label><script>document.querySelector('[name=password]').value=${JSON.stringify(prefilled)};</script>`); return; }
   if (signedIn) { res.end('<!doctype html><title>Account</title><main>Signed in</main>'); return; }

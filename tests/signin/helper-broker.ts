@@ -44,6 +44,8 @@ const env={...process.env,PATH:`${home}:${process.env.PATH}`,GADDI_HOME:home,GAD
     'create-ignores-remember':['daemon/daemon.ts',"check: creating ? creationCheck(site) : checkSignin(policy, site)","check: creating ? { outcome: 'hold', reason: 'create and save a new 1Password login' } : checkSignin(policy, site)"],
     // SECRET-FILL is judged like a sign-in: without that rule it would fill without asking.
     'fill-ungated':['daemon/daemon.ts',"        check = checkSignin(policy, site);\n        gateKind = 'signin';","        gateKind = 'signin';"],
+    'fill-releases-ambiguous':['daemon/daemon.ts',"    fillClaim?.settle('ambiguous');","    fillClaim?.settle('not-dispatched');"],
+    'fill-burns-retry':['daemon/approvals.ts',"      resolve(a, 'granted');\n      return true;", "      resolve(a, 'used');\n      return false;"],
     // SECRET-FILL-ELSEWHERE: another site's login filled with no card; on a sign-in card (Always allow on offer); or
     // waived wherever this page's own logins are remembered.
     'foreign-fill-ungated':['daemon/daemon.ts',"check = { outcome: 'hold', reason: 'fill a password saved for another site' };","check = { outcome: 'allow' };"],
@@ -183,6 +185,72 @@ const env={...process.env,PATH:`${home}:${process.env.PATH}`,GADDI_HOME:home,GAD
     assert.ok(String((await result('look',{tab:loginTab.id}) as {text:string}).text).includes('Signed in'),'ASSERT_FILL_ACCEPTED_BY_SITE');
     await result('close',{tabs:[loginTab.id]});
     console.log('PASS public broker 1Password fill: held like a sign-in; another site’s login held for one owner decision (no Always allow, single use, not waived by a remembered site); password fields only, literal passwords still denied, accepted, never shown');
+
+    // One approval, five focus/write attempts through the real extension, one observed trusted write.
+    {
+      const fixture = async (mode: string) => {
+        const opened = await action('open', { url: site + '/fill-retry?' + mode });
+        assert.ok(isRecord(opened) && typeof opened.id === 'number');
+        const args = { tab: opened.id, selector: '#credential', secret: 'Other site' };
+        const held = await call('type', args);
+        assert.equal(held.error?.code, 'held');
+        const id = held.error!.approval!.id;
+        await approve(id);
+        return { args, id };
+      };
+      const count = async (tab: number, writes: number) => {
+        const page = await result('look', { tab });
+        const observed = isRecord(page) ? String(page.text).match(/Writes: ([0-9]+)/)?.[1] : undefined;
+        assert.equal(observed, String(writes), 'ASSERT_FILL_WRITE_COUNT');
+      };
+      const { args, id } = await fixture('focus');
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const failure = await call('type', attempt === 0 ? { ...args, approval: id } : args);
+        assert.equal(failure.error?.code, 'fill-not-dispatched', 'ASSERT_FILL_RETRY_REUSES_APPROVAL');
+        assert.match(failure.error!.message, new RegExp(`approval ${id}; no new approval`), 'ASSERT_FILL_RETRY_REUSES_APPROVAL');
+        await count(args.tab, 0);
+      }
+      for (const changed of [{ selector: '#other-field' }, { secret: 'Helper fixture' }]) {
+        const denied = await call('type', { ...args, ...changed, approval: id });
+        assert.equal(denied.error?.code, 'approval-mismatch', 'ASSERT_FILL_SCOPE_MISMATCH');
+      }
+      const submissions = await Promise.all([call('type', { ...args, approval: id }), call('type', { ...args, approval: id })]);
+      assert.equal(submissions.filter(reply => isRecord(reply.result) && reply.result.typed === true).length, 1, 'ASSERT_FILL_ONE_WRITE');
+      assert.ok(submissions.some(reply => reply.error?.code === 'approval-used' || reply.error?.code === 'approval-claimed'), 'ASSERT_FILL_ONE_WRITE');
+      await count(args.tab, 1);
+      const receipts = await result('approvals.list') as { pending: Record<string, unknown>[]; recent: Record<string, unknown>[] };
+      const cards = [...receipts.pending, ...receipts.recent].filter(a => a.kind === 'type' && a.url === site + '/fill-retry');
+      assert.deepEqual(cards.map(a => a.id), [id], 'ASSERT_FILL_ONE_CARD');
+      await result('close', { tabs: [args.tab] });
+      console.log('PASS retry: four proven pre-dispatch failures and one success reused one approval; concurrent replay refused, exactly one write');
+
+      const ambiguous = await fixture('ambiguous');
+      const unknownWrite = await call('type', { ...ambiguous.args, approval: ambiguous.id });
+      assert.equal(unknownWrite.error?.code, 'fill-ambiguous', 'ASSERT_FILL_AMBIGUOUS');
+      for (const approval of [undefined, ambiguous.id]) {
+        const denied = await call('type', { ...ambiguous.args, approval });
+        assert.equal(denied.error?.code, 'fill-ambiguous', 'ASSERT_FILL_AMBIGUOUS_REFUSED');
+      }
+      const ambiguousPage = await result('look', { tab: ambiguous.args.tab });
+      assert.ok(isRecord(ambiguousPage) && /Writes: 1\b/.test(String(ambiguousPage.text)), 'ASSERT_FILL_AMBIGUOUS_ONE_WRITE');
+      await result('close', { tabs: [ambiguous.args.tab] });
+      console.log('PASS ambiguous: page received the write but discarded its value; retries refused with or without ID');
+
+      const moved = await fixture('form');
+      await action('click', { tab: moved.args.tab, selector: '#move' });
+      const refusedForm = await call('type', { ...moved.args, approval: moved.id });
+      assert.equal(refusedForm.error?.code, 'approval-mismatch', 'ASSERT_FILL_FORM_MISMATCH');
+      const reloaded = await fixture('reload');
+      await action('goto', { tab: reloaded.args.tab, url: site + '/fill-retry?reload' });
+      const refusedDocument = await call('type', { ...reloaded.args, approval: reloaded.id });
+      assert.equal(refusedDocument.error?.code, 'approval-mismatch', 'ASSERT_FILL_DOCUMENT_MISMATCH');
+      await count(moved.args.tab, 0);
+      await count(reloaded.args.tab, 0);
+      await result('approval.cancel', { id: moved.id });
+      await result('approval.cancel', { id: reloaded.id });
+      await result('close', { tabs: [moved.args.tab, reloaded.args.tab] });
+      console.log('PASS scope: changed item, field, form and same-URL replacement document refused before writing');
+    }
 
     // EVAL-PASSWORDS: evaluation runs on a page with a password field and never returns what it holds.
     {

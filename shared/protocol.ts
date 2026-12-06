@@ -41,7 +41,7 @@ export interface ChromeParams {
   // Broker-only credential actions. Public type/press never forward this authority.
   signin?: { site: string; signup?: boolean; kind?: 'username' | 'usernameConfirmation' | 'password' | 'confirmation' | 'otp' };
   // Broker-only 1Password fill of one password field on this exact site; the text is the item's password.
-  fill?: { site: string };
+  fill?: { site: string; url: string; documentId: string; form: string | null };
   // Internal, origin-bound interception of a page's generated download. No local path crosses this wire.
   downloadCapture?: { id: string; site: string; index?: number };
   // A file the broker vetted, sent in base64 pieces and then attached by reference to them.
@@ -188,7 +188,7 @@ export interface PageResults {
   captureBox: { box: ImageBox; clip: ImageBox; pixelRatio: number; selector: string; beyondViewport: boolean };
   animationSpeed: { animationSpeed: number | undefined };
   describe: Required<ElementDescription> & GateFacts & { role: string; password: boolean; disabled: boolean;
-    frameId?: number; frameUrl?: string; blind?: boolean; origin?: string; documentId?: string };
+    frameId?: number; frameUrl?: string; blind?: boolean; origin?: string; documentId?: string; passwordForm?: string | null };
   // What a point lands on inside one document: the gate's facts, plus the embedded
   // document's content box when the point falls on a frame (bg.ts follows it inwards).
   pointTarget: PointTarget;

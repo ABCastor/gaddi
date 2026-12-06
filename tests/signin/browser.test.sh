@@ -40,7 +40,7 @@ fi
 echo 'FALSIFIED sign-in: a recovery email box in a closed <details> makes the real login form ambiguous again'
 # Each fault removes one guarantee of the public-broker journeys; the run must go red on that guarantee's assertion.
 for row in "fill-ungated|ASSERT_FILL_HELD_LIKE_SIGNIN" "create-ignores-remember|ASSERT_REMEMBERED_CREATE_SUBMITS" \
-  "foreign-fill-ungated|ASSERT_FOREIGN_FILL_HELD" "foreign-fill-signin-card|ASSERT_FOREIGN_FILL_CARD" "foreign-fill-remembered|ASSERT_FOREIGN_FILL_NOT_REMEMBERED"; do
+  "fill-burns-retry|ASSERT_FILL_RETRY_REUSES_APPROVAL" "fill-releases-ambiguous|ASSERT_FILL_AMBIGUOUS_ONE_WRITE" "foreign-fill-ungated|ASSERT_FOREIGN_FILL_HELD" "foreign-fill-signin-card|ASSERT_FOREIGN_FILL_CARD" "foreign-fill-remembered|ASSERT_FOREIGN_FILL_NOT_REMEMBERED"; do
   IFS='|' read -r mutation assertion <<<"$row"
   log="tests/.state/logs/signin-browser-${mutation}.log"
   if GADDI_SIGNIN_HELPER_ONLY=1 GADDI_HELPER_MUTATE="$mutation" node tests/signin/browser.test.ts >"$log" 2>&1; then

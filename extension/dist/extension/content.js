@@ -743,16 +743,20 @@ export async function pageTask(action, params = {}) {
             const hash = digest();
             return `${performance.timeOrigin}:${hash >>> 0}`;
         }
+        function passwordForm(el) {
+            const form = el.form;
+            return form ? selectorFor(form) : null;
+        }
+        function assertFillScope(el) {
+            // Invariant: the broker's secret goes only to the same top-level page, password field and form.
+            const fill = params.fill, page = new URL(location.href);
+            if (window !== window.top || page.origin !== fill.site || page.href !== fill.url || page.username || page.password
+                || el.tagName !== 'INPUT' || !isPassword(el) || passwordForm(el) !== fill.form)
+                throw new Error('1Password fill refused: the page or password field changed');
+        }
         function assertWritable(el) {
-            // Invariant: typed text reaches a password field only as the broker's 1Password fill (params.fill). That fill
-            // names this page's own origin and targets a password field on it; its text came from 1Password, never from an agent.
-            if (params.fill) {
-                const site = params.fill.site, page = new URL(location.href);
-                if (typeof site !== 'string' || page.origin !== site || page.username || page.password)
-                    throw new Error('1Password fill refused: the page changed site');
-                if (el.tagName !== 'INPUT' || !isPassword(el))
-                    throw new Error('1Password fills only a password field');
-            }
+            if (params.fill)
+                assertFillScope(el);
             else if (isPassword(el))
                 throw new Error('Refusing to type into a password field');
             if (!visible(el) || el.matches(':disabled') || el.readOnly || el.getAttribute('aria-disabled') === 'true')
@@ -1319,6 +1323,8 @@ export async function pageTask(action, params = {}) {
         }
         const el = resolve(params.selector);
         // Whether a type whose session Chrome cut mid-insert left the field holding the text.
+        if (params.fill && (action === 'typeLanded' || action === 'describe'))
+            assertFillScope(el);
         if (action === 'typeLanded')
             return { landed: (!isPassword(el) || !!params.fill)
                     && (el.isContentEditable ? el.textContent : el.value) === params.text };
@@ -1326,6 +1332,7 @@ export async function pageTask(action, params = {}) {
         const topWindow = globalThis.top, embedded = topWindow != null && topWindow !== globalThis;
         if (action === 'describe')
             return { ...describe(el), ...gateFacts(el), ...(embedded ? { frameUrl: location.href, origin: location.origin } : {}),
+                ...(el.tagName === 'INPUT' && isPassword(el) ? { passwordForm: passwordForm(el) } : {}),
                 matched: (params.denySelectors || []).filter(selector => el.matches(selector)) };
         if (action === 'captureBox') {
             if (!visible(el))
