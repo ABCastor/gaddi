@@ -1029,9 +1029,10 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
       ...(method === 'select' ? { value: args.value } : {}) },
       connection, Math.min(deadline, Date.now() + 3000))
       // POINT-PICTURE: a click at a point is pictured at that point, checked against the same bound facts (frame,
-      // name, destination, transaction) its press is. A drag has two points and one mark, so it gets no picture.
-      : at && !to && args._description?.frame ? () => bridge.request('chrome.approvalCapture', { tab: resolvedTab, at,
-        checkedDescription: args._description }, connection, Math.min(deadline, Date.now() + 3000)) : undefined,
+      // name, destination, transaction) its press is. DRAG-PICTURE: a drag is pictured with both of its points marked,
+      // its end checked against the drop target it is bound to; the broker keeps a drag's picture only with both marks.
+      : at && args._description?.frame && (!to || args._description.drop) ? () => bridge.request('chrome.approvalCapture', { tab: resolvedTab, at,
+        ...(to ? { to } : {}), checkedDescription: args._description }, connection, Math.min(deadline, Date.now() + 3000)) : undefined,
     // An approval covers this exact file: its name, size and content digest.
     action: { method, caller: meta.caller, url: pageURL, ...args, ...(args._description ? { _description: boundDescription(args._description) } : {}),
       ...(download ? { download } : {}), ...(secretFill ? { item: secretFill.item.id, vault: secretFill.item.vault, field: 'password', fill: secretFill.target } : {}),

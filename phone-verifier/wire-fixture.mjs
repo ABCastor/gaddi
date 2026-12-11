@@ -104,6 +104,41 @@ export async function checkWire(c, b, privateKey) {
       ),
       "phone decision has an audit receipt",
     );
+    // DRAG-PICTURE: a held drag reaches the phone with both of its marks; the decision is the owner's passkey, and the
+    // agent's unchanged retry runs the drag once, still checked against the drop target it was approved for.
+    const drag = { tab: 7, at: { x: 30, y: 30 }, to: { x: 31, y: 31 } };
+    const heldDrag = await c.call("click", drag);
+    assert.equal(heldDrag.error?.code, "held", "a drag onto a bin waits");
+    const dragId = heldDrag.error.approval.id;
+    const pendingDrag = (await rpc("approvals.list", {})).pending.find((a) =>
+      a.id === dragId
+    );
+    assert(pendingDrag.drag && pendingDrag.box === undefined, "ASSERT_DRAG_WIRE: the card carries both marks");
+    assert.equal(pendingDrag.phoneReviewURL, config.origin + "/r/" + dragId);
+    const dragView = await rpc("phone.review.open", {
+      id: dragId,
+      response: await sign(await rpc("phone.review.options", { id: dragId })),
+    });
+    assert(dragView.jpeg, "ASSERT_DRAG_WIRE: the drag's picture reaches the phone");
+    assert.deepEqual(dragView.drag, pendingDrag.drag, "ASSERT_DRAG_WIRE: both marks reach the phone");
+    assert.equal(dragView.box, undefined);
+    const dragArgs = { id: dragId, review: dragView.review, verb: "grant" };
+    const dragResponse = await sign(await rpc("phone.decision.options", dragArgs));
+    assert.equal(
+      (await rpc("phone.decision.finish", { ...dragArgs, response: dragResponse })).status,
+      "granted",
+    );
+    const clicksBeforeDrag = b.calls.filter((x) => x.method === "chrome.click").length;
+    await rpc("click", { ...drag, approval: dragId });
+    const dragClicks = b.calls.filter((x) => x.method === "chrome.click");
+    assert.equal(dragClicks.length, clicksBeforeDrag + 1, "ASSERT_DRAG_WIRE: the approved drag runs once");
+    assert.deepEqual(
+      [dragClicks.at(-1).params.at, dragClicks.at(-1).params.to, dragClicks.at(-1).params.checkedDescription?.drop?.name],
+      [drag.at, drag.to, "Trash"],
+      "ASSERT_DRAG_WIRE: both points and the checked drop are dispatched",
+    );
+    assert((await c.call("click", { ...drag, approval: dragId })).error);
+    assert.equal(b.calls.filter((x) => x.method === "chrome.click").length, clicksBeforeDrag + 1);
     await rpc("phone.disable", {});
   } finally {
     await browser.close();

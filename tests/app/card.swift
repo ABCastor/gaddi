@@ -115,6 +115,25 @@ import SwiftUI
             check(warm > 3000, "\(name): the approve button carries the warm human colour (\(warm) px)")
         }
 
+        // DRAG-PICTURE: a drag card draws its picture with both marks (the production tile, both appearances); a drag
+        // record carrying a lone box beside its marks draws no picture at all, never one mark as if it were the action.
+        for (name, appearance) in appearances {
+            var object: JSONObject = ["id": "dragcard", "kind": "click", "detail": "drag Pay now at 160,130 to Archive at 400,40",
+                "caller": "codex", "url": "https://shop.example.com/checkout", "reason": "verb:pay now", "tab": "12",
+                "expiresAt": Date().addingTimeInterval(540).timeIntervalSince1970 * 1000, "imagePath": path.path,
+                "drag": ["from": ["x": 160, "y": 130, "width": 28, "height": 28], "to": ["x": 400, "y": 40, "width": 28, "height": 28]]]
+            let shot = try shoot(ApprovalTile(approval: Approval(object)!, enabled: true) { _ in }, 528, "card-drag-\(name)", appearance)
+            let pictures = viewDescendants(shot.root).compactMap { $0 as? ApprovalPictureView }
+            check(pictures.count == 1 && pictures[0].isDrag, "\(name): ASSERT_DRAG_MARKS: a drag card shows its picture with both marks")
+            let frames = pictures[0].markFrames(in: pictures[0].bounds).map {
+                $0.offsetBy(dx: shot.frame(pictures[0]).minX, dy: shot.frame(pictures[0]).minY).insetBy(dx: -ApprovalPictureView.ringOffset, dy: -ApprovalPictureView.ringOffset) }
+            check(frames.count == 2 && frames.allSatisfy { isWarm(shot.color(NSPoint(x: $0.midX, y: $0.minY + 0.5)), name) || isWarm(shot.color(NSPoint(x: $0.minX + 0.5, y: $0.midY)), name) },
+                  "\(name): ASSERT_DRAG_MARKS: both ends are outlined in the warm mark on the card")
+            object["box"] = ["x": 160, "y": 130, "width": 28, "height": 28]
+            let lone = try shoot(ApprovalTile(approval: Approval(object)!, enabled: true) { _ in }, 528, "card-drag-lone-\(name)", appearance)
+            check(!viewDescendants(lone.root).contains { $0 is ApprovalPictureView }, "\(name): ASSERT_DRAG_REFUSED: a box beside drag marks shows no picture")
+        }
+
         func make(_ id: String, kind: String = "click", detail: String, reason: String,
                   url: String = "https://workspace.example.com/project/messages", picture: Bool = true, context: JSONObject? = nil) -> Approval {
             var object: JSONObject = ["id": id, "kind": kind, "detail": detail, "caller": "codex",

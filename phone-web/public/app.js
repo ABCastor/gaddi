@@ -19,6 +19,12 @@
     for (const k of kids) if (k) n.append(k);
     return n;
   };
+  const svgEl = (tag, attrs = {}, ...kids) => {
+    const n = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+    for (const k of kids) n.append(k);
+    return n;
+  };
   const show = (...nodes) => { $main.replaceChildren(...nodes.filter(Boolean)); document.querySelector('.actions')?.remove(); };
   const actions = (rows, note) => {
     document.querySelector('.actions')?.remove();
@@ -134,8 +140,18 @@
   function render(r) {
     const expires = expiryMs(r.expiresAt);
     // A click (or anything with a target box) is only approvable with the real screenshot showing the target.
-    const needsPicture = r.kind === 'click' || !!r.box;
+    // DRAG-PICTURE: a drag shows both of its points, where it picks up and where it lets go, or it is not approvable here.
+    const isDrag = r.drag !== undefined;
+    const needsPicture = r.kind === 'click' || !!r.box || isDrag;
     const hasPicture = !!r.jpeg;
+    let pictureReady = !needsPicture, answering = false;
+    const canGrant = () => pictureReady && Date.now() < expires;
+    const normalNote = 'Your next passkey check signs your choice for this request only.';
+    const unavailableNote = 'Denying asks for your passkey. Approving this one needs the Mac.';
+    const pictureChecked = () => {
+      pictureReady = true;
+      if (!answering && canGrant()) { approve.disabled = false; const note = document.querySelector('.actions p'); if (note) note.textContent = normalNote; }
+    };
     $where.textContent = KIND_WORD[r.kind] || 'Approval';
 
     const ctx = contextParts(r.context);
@@ -149,17 +165,57 @@
       blobURL = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
       const img = el('img', { alt: 'Screenshot of the page as Gaddi sees it now' });
       const shot = el('div', { class: 'shot' }, img);
-      figure = el('figure', { class: 'section' }, shot, el('figcaption', { text: r.box
+      figure = el('figure', { class: 'section' }, shot, el('figcaption', { text: isDrag
+        ? 'Real screenshot from the browser Gaddi drives, taken for this request. The drag picks up at box 1 and lets go at box 2, along the arrow.'
+        : r.box
         ? 'Real screenshot from the browser Gaddi drives, taken for this request. The orange box is where it would act.'
         : 'Real screenshot from the browser Gaddi drives, taken for this request.' }));
       img.addEventListener('load', () => {
-        const b = r.box; if (!b) return;
         const W = img.naturalWidth, H = img.naturalHeight;
-        const inside = b.width > 0 && b.height > 0 && b.x >= 0 && b.y >= 0 && b.x + b.width <= W + 1 && b.y + b.height <= H + 1;
-        if (!inside) { markUnreliable(); return; }
+        const inside = b => !!b && b.width > 0 && b.height > 0 && b.x >= 0 && b.y >= 0 && b.x + b.width <= W + 1 && b.y + b.height <= H + 1;
         // CSSOM assignment, not a style attribute: allowed under style-src 'self'.
-        const box = el('div', { class: 'box' }); shot.append(box);
-        Object.assign(box.style, { left: (b.x / W * 100) + '%', top: (b.y / H * 100) + '%', width: (b.width / W * 100) + '%', height: (b.height / H * 100) + '%' });
+        const place = (node, b) => { shot.append(node);
+          Object.assign(node.style, { left: (b.x / W * 100) + '%', top: (b.y / H * 100) + '%', width: (b.width / W * 100) + '%', height: (b.height / H * 100) + '%' }); };
+        if (isDrag) {
+          // Both marks or none: a drag with a lone box, a missing end or a mark off the picture is only approvable on the Mac.
+          const d = r.drag;
+          if (r.box || !d || !inside(d.from) || !inside(d.to)) { markUnreliable(); return; }
+          const centre = b => [b.x + b.width / 2, b.y + b.height / 2];
+          const [x1, y1] = centre(d.from), [x2, y2] = centre(d.to), length = Math.hypot(x2 - x1, y2 - y1);
+          // The arrow runs from the edge of mark 1 to the edge of mark 2, in the picture's own pixels.
+          const gap = Math.max(d.from.width, d.from.height, d.to.width, d.to.height) * 0.6;
+          if (length > 2 * gap) {
+            const ux = (x2 - x1) / length, uy = (y2 - y1) / length, head = Math.min(Math.max(gap * 1.2, W / 40), length / 3);
+            const sx = x1 + ux * gap, sy = y1 + uy * gap, ex = x2 - ux * gap, ey = y2 - uy * gap;
+            const bx = ex - ux * head, by = ey - uy * head, nx = -uy * head * 0.55, ny = ux * head * 0.55;
+            const svg = svgEl('svg', { class: 'path', viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' },
+              svgEl('line', { x1: sx, y1: sy, x2: bx, y2: by, class: 'halo', 'vector-effect': 'non-scaling-stroke' }),
+              svgEl('line', { x1: sx, y1: sy, x2: bx, y2: by, class: 'stroke', 'vector-effect': 'non-scaling-stroke' }),
+              svgEl('polygon', { points: `${ex},${ey} ${bx + nx},${by + ny} ${bx - nx},${by - ny}`, class: 'head' }));
+            shot.append(svg);
+          }
+          place(el('div', { class: 'box drag from', 'aria-label': 'Drag starts here' }), d.from);
+          place(el('div', { class: 'box drag to', 'aria-label': 'Drag lets go here' }), d.to);
+          // Each number sits just outside its mark at the corner away from the arrow; at the picture's edge, at a corner
+          // beside the arrow; in a corner of the picture, pulled inside it. Never on the arrow itself.
+          const size = img.clientWidth ? 22 * W / img.clientWidth : W / 18;
+          const tag = (text, b, other) => {
+            const [cx, cy] = centre(b), [ox, oy] = centre(other), ax = cx < ox ? -1 : 1, ay = cy < oy ? -1 : 1;
+            const at = ([sx, sy]) => [cx + sx * (b.width / 2 + size * 0.6), cy + sy * (b.height / 2 + size * 0.6)];
+            const fits = ([x, y]) => x >= size / 2 && y >= size / 2 && x <= W - size / 2 && y <= H - size / 2;
+            const [x, y] = [[ax, ay], [ax, -ay], [-ax, ay]].map(at).find(fits)
+              ?? at([ax, ay]).map((v, i) => Math.min(Math.max(v, size / 2), (i ? H : W) - size / 2));
+            const n = el('span', { class: 'tag', text }); shot.append(n);
+            Object.assign(n.style, { left: (x / W * 100) + '%', top: (y / H * 100) + '%' });
+          };
+          tag('1', d.from, d.to); tag('2', d.to, d.from);
+          pictureChecked();
+          return;
+        }
+        const b = r.box;
+        if (!b) { if (r.kind === 'click') markUnreliable(); return; }
+        if (!inside(b)) { markUnreliable(); return; }
+        place(el('div', { class: 'box' }), b); pictureChecked();
       }, { once: true });
       img.addEventListener('error', () => markUnreliable(), { once: true });
       img.src = blobURL;
@@ -173,17 +229,20 @@
       stake ? el('div', { class: 'section' }, el('p', { class: 'label', text: 'If you approve' }), el('p', { class: 'stake', text: stake })) : null,
       r.reason ? el('div', { class: 'section' }, el('p', { class: 'label', text: 'The agent says' }), el('p', { class: 'said', text: '“' + r.reason + '”' })) : null);
 
-    const deny = el('button', { text: 'Deny', onclick: () => decide(r, 'deny', deny) });
-    const approve = el('button', { class: 'primary', text: 'Approve once', onclick: () => decide(r, 'grant', approve) });
-    if (needsPicture && !hasPicture) approve.disabled = true;
-    actions(el('div', { class: 'row' }, deny, approve), approve.disabled
-      ? 'Denying asks for your passkey. Approving this one needs the Mac.'
-      : 'Your next passkey check signs your choice for this request only.');
+    const answer = async (verb, btn) => {
+      if (answering || Date.now() >= expires || (verb === 'grant' && !canGrant())) return;
+      answering = true;
+      try { await decide(r, verb, btn, canGrant); } finally { answering = false; }
+    };
+    const deny = el('button', { text: 'Deny', onclick: () => answer('deny', deny) });
+    const approve = el('button', { class: 'primary', text: 'Approve once', onclick: () => answer('grant', approve) });
+    approve.disabled = !canGrant();
+    actions(el('div', { class: 'row' }, deny, approve), !needsPicture ? normalNote : hasPicture ? 'Checking the marked screenshot…' : unavailableNote);
 
     function markUnreliable() {
       if (!needsPicture) return;
-      approve.disabled = true;
-      const n = document.querySelector('.actions p'); if (n) n.textContent = 'Denying asks for your passkey. Approving this one needs the Mac.';
+      pictureReady = false; approve.disabled = true;
+      const n = document.querySelector('.actions p'); if (n) n.textContent = unavailableNote;
       figure.append(el('p', { class: 'error small', text: 'The mark does not fit this screenshot, so this can only be approved on the Mac.' }));
     }
     tick(expires, [deny, approve]);
@@ -206,7 +265,7 @@
     update(); timer = setInterval(update, 1000);
   }
 
-  async function decide(r, verb, btn) {
+  async function decide(r, verb, btn, canGrant) {
     const label = btn.textContent;
     busy(btn, 'Waiting for passkey…');
     try {
@@ -220,9 +279,8 @@
       const n = el('p', { class: 'error', text: explain(e) });
       document.querySelector('#main .error')?.remove();
       $main.prepend(n);
-      document.querySelectorAll('.actions button').forEach(b => { b.disabled = final; });
+      document.querySelectorAll('.actions button').forEach(b => { b.disabled = final || Date.now() >= expiryMs(r.expiresAt) || (b.classList.contains('primary') && !canGrant()); });
       btn.textContent = label;
-      if (!final && r.kind === 'click' && !r.jpeg) document.querySelectorAll('.actions button.primary').forEach(b => { b.disabled = true; });
       window.scrollTo(0, 0);
     }
   }

@@ -136,6 +136,9 @@ try {
   for (const [mode, marker, replacement] of [
     ['scroll', 'const page = { x: view.x + at.x, y: view.y + at.y };', 'const page = { x: at.x, y: at.y };'],
     ['check', 'if (!pointHolds(before, params.checkedDescription))', 'if (false)'],
+    // DRAG-PICTURE: the drag's end placed without the scroll offset, and the end's last check against the bound drop.
+    ['drag-scroll', 'const end = to ? { x: view.x + to.x, y: view.y + to.y } : page;', 'const end = to ? { x: to.x, y: to.y } : page;'],
+    ['drop-check', 'if (beforeEnd && !dropHolds(beforeEnd, params.checkedDescription?.drop))', 'if (false)'],
   ] as const) {
     if (process.env.GADDI_BRIDGE_BREAK_POINT_CAPTURE !== mode) continue;
     const file = path.join(extension, 'dist/extension/bg.js'), source = fs.readFileSync(file, 'utf8');

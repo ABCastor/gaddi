@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { BrowserContext } from 'playwright-core';
-import type { ApprovalCapture } from '../../shared/protocol.ts';
+import type { ApprovalCapture, DragCapture } from '../../shared/protocol.ts';
 import { isRecord } from '../../shared/protocol.ts';
 import { callsFor } from './extension-types.ts';
 import { waitFor, type FakeDaemon } from './fake-daemon.ts';
@@ -299,6 +299,74 @@ export async function pointPicture({ context, daemon, url, pass, captureDirector
   // The unchanged point is still pictured afterwards: the refusals above were the changes, not the page.
   assert.ok(isRecord(await daemon.call('chrome.approvalCapture', { tab: tab.id, at: small, checkedDescription: checked })), 'ASSERT_POINT_CAPTURE_CONTROL');
   assert.deepEqual(await page.evaluate(() => ({ x: scrollX, y: scrollY })), { x: 60, y: 1080 }, 'ASSERT_POINT_CAPTURE_NO_SCROLL: refusals');
-  await call('chrome.close', { tabs: [tab.id] });
   pass('point picture: a changed name, destination or document, an unbound point, a drag and an off-viewport point get no picture');
+
+  // DRAG-PICTURE: a drag is pictured with both of its points marked, in a scrolled viewport, the region grown to hold
+  // both; only while the start still holds what it picks up and the end the drop target the gate judged.
+  // The bin is placed in this window's own viewport (its size differs between the emulated and the native window), far
+  // enough from the card that the region must grow where the viewport allows it.
+  const dragView = await page.evaluate(() => {
+    scrollTo(0, 1100);
+    const view = { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight };
+    Object.assign(document.getElementById('drag-bin')!.style, { left: `${Math.round(view.width * .95) - 180}px`, top: `${1100 + Math.round(view.height * .9) - 70}px` });
+    return view;
+  });
+  await page.screenshot({ timeout: 3000 });
+  const spot = (selector: string, fx: number, fy: number) => page.locator(selector).evaluate((el, [fx, fy]) => {
+    const r = el.getBoundingClientRect(); return { x: Math.round(r.left + r.width * fx), y: Math.round(r.top + r.height * fy) };
+  }, [fx, fy] as const);
+  const dragAt = await spot('#drag-card', .15, .8), dragTo = await spot('#drag-bin', .85, .8); // Away from their labels.
+  const dropOf = async (at: { x: number; y: number }) => {
+    const d = await daemon.call('chrome.describe', { tab: tab.id, at }) as Record<string, unknown>;
+    return { name: d.name as string, frame: { id: typeof d.frameId === 'number' ? d.frameId : 0, origin: d.origin as string, document: d.documentId as string } };
+  };
+  const dragChecked = { ...await checkedAt(dragAt), drop: await dropOf(dragTo) };
+  assert.equal(dragChecked.drop.name, 'Trash', 'drag fixture: the end lands on the bin');
+  const dragInitial = await state();
+  const dragRaw = await daemon.call('chrome.approvalCapture', { tab: tab.id, at: dragAt, to: dragTo, checkedDescription: dragChecked });
+  assert.ok(isRecord(dragRaw) && isRecord(dragRaw.drag) && dragRaw.box === undefined, 'ASSERT_DRAG_CAPTURE_MARKS: a drag has two marks and no lone box');
+  const dragShot = dragRaw as unknown as DragCapture;
+  assert.deepEqual(await state(), dragInitial, 'ASSERT_DRAG_CAPTURE_NO_SCROLL');
+  assert.equal((await call('chrome.active')).id, active.id, 'ASSERT_DRAG_CAPTURE_BACKGROUND');
+  assert.ok(dragShot.width <= 1200 && dragShot.height <= 720, 'ASSERT_DRAG_CAPTURE_LIMIT');
+  for (const mark of [dragShot.drag.from, dragShot.drag.to])
+    assert.ok(mark.x >= 0 && mark.y >= 0 && mark.width > 0 && mark.x + mark.width <= dragShot.width + 0.01 && mark.y + mark.height <= dragShot.height + 0.01,
+      `ASSERT_DRAG_CAPTURE_MARKS: both marks inside the picture ${JSON.stringify(dragShot.drag)} in ${dragShot.width}x${dragShot.height}`);
+  // The two marks are as far apart, and in the same direction, as the drag's two points (scaled into the picture).
+  const dragScale = dragShot.drag.from.width / 28;
+  const centreOf = (b: { x: number; y: number; width: number; height: number }): [number, number] => [b.x + b.width / 2, b.y + b.height / 2];
+  const [fromX, fromY] = centreOf(dragShot.drag.from), [toX, toY] = centreOf(dragShot.drag.to);
+  assert.ok(Math.abs((toX - fromX) - (dragTo.x - dragAt.x) * dragScale) < 2 && Math.abs((toY - fromY) - (dragTo.y - dragAt.y) * dragScale) < 2,
+    `ASSERT_DRAG_CAPTURE_DIRECTION: from ${[fromX, fromY]} to ${[toX, toY]} for ${JSON.stringify([dragAt, dragTo])}`);
+  // The region grew past the usual 720 by 420 CSS pixels to show 120 pixels of page around each end, never past the viewport.
+  const grown = { width: Math.min(dragView.width, Math.max(720, Math.abs(dragTo.x - dragAt.x) + 240)), height: Math.min(dragView.height, Math.max(420, Math.abs(dragTo.y - dragAt.y) + 240)) };
+  assert.ok(Math.abs(dragShot.width / dragScale - grown.width) < 2 && Math.abs(dragShot.height / dragScale - grown.height) < 2,
+    `ASSERT_DRAG_CAPTURE_MARKS: the region holds both ends (${dragShot.width / dragScale}x${dragShot.height / dragScale} CSS px, expected ${JSON.stringify(grown)} in ${JSON.stringify(dragView)})`);
+  assert.ok(grown.width > 720 || grown.height > 420 || dragView.width <= 720, 'drag fixture: the ends are far enough apart to grow the region');
+  const dragPixels = await sample(dragShot as unknown as ApprovalCapture, [[fromX, fromY], [toX, toY], [fromX, fromY - (dragAt.y - (await spot('#drag-card', 0, 0)).y + 12) * dragScale]]);
+  assert.ok(near(dragPixels.pixels[0], [40, 90, 220]), `ASSERT_DRAG_CAPTURE_COLOUR: the start mark is on the card ${dragPixels.pixels[0]}`);
+  assert.ok(near(dragPixels.pixels[1], [240, 140, 20]), `ASSERT_DRAG_CAPTURE_COLOUR: the end mark is on the bin ${dragPixels.pixels[1]}`);
+  assert.ok(near(dragPixels.pixels[2], background), `ASSERT_DRAG_CAPTURE_COLOUR: above the card is page background ${dragPixels.pixels[2]}`);
+  if (captureDirectory) {
+    fs.mkdirSync(captureDirectory, { recursive: true });
+    fs.writeFileSync(path.join(captureDirectory, 'drag.jpg'), Buffer.from(dragShot.data, 'base64'));
+    fs.writeFileSync(path.join(captureDirectory, 'drag.json'), JSON.stringify({ at: dragAt, to: dragTo, width: dragShot.width, height: dragShot.height, drag: dragShot.drag }));
+  }
+  console.log(`DRAG_CAPTURE at=${JSON.stringify(dragAt)} to=${JSON.stringify(dragTo)} ${dragShot.width}x${dragShot.height} drag=${JSON.stringify(dragShot.drag)}`);
+  pass('drag picture: both points of a scrolled drag are marked on their own targets, without scroll, focus or input');
+  // Refusals: a changed drop, an end on something else, an end in another document, an end off the viewport, a
+  // changed start and a drag with no checked drop all leave the card without a picture.
+  await page.locator('#drag-bin').evaluate(el => el.setAttribute('aria-label', 'Archive'));
+  await refused({ at: dragAt, to: dragTo, checkedDescription: dragChecked }, /drop point changed since it was checked/, 'ASSERT_DRAG_CAPTURE_CHANGED');
+  await page.locator('#drag-bin').evaluate(el => el.removeAttribute('aria-label'));
+  await refused({ at: dragAt, to: { x: dragTo.x, y: dragTo.y - 120 }, checkedDescription: dragChecked }, /drop point changed since it was checked/, 'ASSERT_DRAG_CAPTURE_CHANGED');
+  await refused({ at: dragAt, to: dragTo, checkedDescription: { ...dragChecked, drop: { ...dragChecked.drop, frame: { ...dragChecked.drop.frame, document: 'another-document' } } } },
+    /drop point changed since it was checked/, 'ASSERT_DRAG_CAPTURE_DOCUMENT');
+  await refused({ at: dragAt, to: { x: 5000, y: dragTo.y }, checkedDescription: dragChecked }, /outside the viewport/, 'ASSERT_DRAG_CAPTURE_OUTSIDE');
+  await refused({ at: dragAt, to: dragTo, checkedDescription: { ...dragChecked, name: 'Something else' } }, /changed since it was checked/, 'ASSERT_DRAG_CAPTURE_START');
+  await refused({ at: dragAt, to: dragTo, checkedDescription: { ...dragChecked, drop: undefined } }, /drag/, 'ASSERT_POINT_CAPTURE_DRAG');
+  assert.ok(isRecord(await daemon.call('chrome.approvalCapture', { tab: tab.id, at: dragAt, to: dragTo, checkedDescription: dragChecked })), 'ASSERT_DRAG_CAPTURE_CONTROL');
+  assert.deepEqual(await page.evaluate(() => ({ x: scrollX, y: scrollY })), { x: 0, y: 1100 }, 'ASSERT_DRAG_CAPTURE_NO_SCROLL: refusals');
+  await call('chrome.close', { tabs: [tab.id] });
+  pass('drag picture: a changed drop, a moved or off-viewport end, another document, a changed start and an unbound drop get no picture');
 }

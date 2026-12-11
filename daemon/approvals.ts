@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ImageBox } from '../shared/protocol.ts';
+import type { DragMarks, ImageBox } from '../shared/protocol.ts';
 import type { CoverView } from './grant-origin.ts';
 import { isRecord } from '../shared/protocol.ts';
 import { redactURLText } from '../shared/url-redaction.ts';
@@ -14,7 +14,9 @@ import { durationText } from './grants.ts';
 import { AT_STAKE, rememberedKind } from './kinds.ts';
 import type { Kind } from './kinds.ts';
 
-export interface ApprovalRecord { id: string; kind: string; tab: number | null; caller: string; url: string; detail: string; reason: string; actionHash: string; status: string; createdAt: string; expiresAt: string; resolvedAt?: string; by?: string; decidedAt?: string; usedAt?: string; imagePath?: string; box?: ImageBox; targetSelector?: string; rememberable?: boolean; grant?: GrantSpec; context?: ApprovalContext; scope?: CoverView;
+export interface ApprovalRecord { id: string; kind: string; tab: number | null; caller: string; url: string; detail: string; reason: string; actionHash: string; status: string; createdAt: string; expiresAt: string; resolvedAt?: string; by?: string; decidedAt?: string; usedAt?: string; imagePath?: string; box?: ImageBox;
+  // DRAG-PICTURE: a drag's two marks (where it picks up, where it lets go), in place of `box`, never beside it.
+  drag?: DragMarks; targetSelector?: string; rememberable?: boolean; grant?: GrantSpec; context?: ApprovalContext; scope?: CoverView;
   // KIND-TABLE and KIND-CARD: what could go wrong, the one at-stake line of an always-asking kind, the "Always allow <kind>
   // on <site>" this card offers, and the session-grant rules an agent may ask for instead. Display and offer only: none of
   // it is in the action hash; an Always allow is signed with its kind and site (proof.ts approvalMessage).
@@ -143,19 +145,26 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
       try { fs.rmSync(file, { force: true }); }
       catch { log('approval capture cleanup failed'); }
     }
-    delete a.imagePath; delete a.box;
+    delete a.imagePath; delete a.box; delete a.drag;
   }
-  function savePicture(a: StoredApproval, picture: unknown) {
+  // DRAG-PICTURE: a drag (an action with `to`) keeps its picture only with both of its marks and no lone `box`; any other
+  // pictured action keeps it only with one `box` and no drag marks. A picture that could show one end of a drag as the
+  // whole action, or two marks for one point, is dropped and the card shows none.
+  function savePicture(a: StoredApproval, picture: unknown, drag: boolean) {
     if (picture === undefined || !imageRoot) return;
     try {
       if (!isRecord(picture) || picture.mimeType !== 'image/jpeg' || typeof picture.data !== 'string'
-        || picture.data.length > 1400000 || !isRecord(picture.box)) throw new Error('invalid capture');
-      const { width, height, box } = picture;
-      if (typeof width !== 'number' || typeof height !== 'number' || !Number.isInteger(width) || !Number.isInteger(height)
+        || picture.data.length > 1400000) throw new Error('invalid capture');
+      const marks = drag ? isRecord(picture.drag) && picture.box === undefined ? [picture.drag.from, picture.drag.to] : []
+        : picture.drag === undefined ? [picture.box] : [] /* DRAG_PICTURE_TEST_POINT */;
+      const { width, height } = picture;
+      if (!marks.length || typeof width !== 'number' || typeof height !== 'number' || !Number.isInteger(width) || !Number.isInteger(height)
         || width < 1 || height < 1 || width > 1200 || height > 720
-        || !['x', 'y', 'width', 'height'].every(key => typeof box[key] === 'number' && Number.isFinite(box[key]))) throw new Error('invalid capture');
-      const b = box as unknown as ImageBox;
-      if (b.x < 0 || b.y < 0 || b.width <= 0 || b.height <= 0 || b.x + b.width > width + 0.01 || b.y + b.height > height + 0.01) throw new Error('invalid box');
+        || !marks.every(box => isRecord(box) && ['x', 'y', 'width', 'height'].every(key => typeof box[key] === 'number' && Number.isFinite(box[key]))))
+        throw new Error('invalid capture');
+      const [b, end] = (marks as unknown as ImageBox[]).map(m => ({ x: m.x, y: m.y, width: m.width, height: m.height }));
+      for (const m of end ? [b, end] : [b])
+        if (m.x < 0 || m.y < 0 || m.width <= 0 || m.height <= 0 || m.x + m.width > width + 0.01 || m.y + m.height > height + 0.01) throw new Error('invalid box');
       const bytes = Buffer.from(picture.data, 'base64');
       if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes.at(-2) !== 0xff || bytes.at(-1) !== 0xd9) throw new Error('invalid JPEG');
       fs.mkdirSync(imageRoot, { recursive: true, mode: 0o700 });
@@ -163,7 +172,8 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
       const file = imageFile(a.id)!;
       fs.writeFileSync(file, bytes, { mode: 0o600, flag: 'wx' });
       captureHashes.set(a, crypto.createHash('sha256').update(bytes).digest('hex'));
-      a.imagePath = file; a.box = { x: b.x, y: b.y, width: b.width, height: b.height };
+      a.imagePath = file;
+      if (end) a.drag = { from: b, to: end }; else a.box = b;
     } catch {
       removePicture(a);
       log('approval capture unavailable: invalid image or storage failure');
@@ -173,13 +183,13 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
     if (!imageRoot || !fs.existsSync(imageRoot)) return;
     expire();
     const keep = new Set([...entries.values()].filter(a => (a.status === 'pending' || a.status === 'granted')
-      && a.imagePath === imageFile(a.id) && isRecord(a.box)).map(a => path.basename(String(a.imagePath))));
+      && a.imagePath === imageFile(a.id) && (isRecord(a.box) || isRecord(a.drag))).map(a => path.basename(String(a.imagePath))));
     for (const name of fs.readdirSync(imageRoot)) if (name.endsWith('.jpg') && !keep.has(name)) {
       try { fs.rmSync(path.join(imageRoot, name), { force: true }); }
       catch { log('approval capture orphan cleanup failed'); }
     }
     for (const a of entries.values()) if (a.imagePath && !keep.has(path.basename(String(a.imagePath)))) {
-      delete a.imagePath; delete a.box;
+      delete a.imagePath; delete a.box; delete a.drag;
     }
   }
   // Invariant: a session grant request is never written to disk. It names a chat by its session key,
@@ -289,7 +299,7 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
       // EVAL-READONLY: a script to approve is shown as it runs (cleanDetail would eat `?.` and `a ? b : c`), only its
       // credential-bearing URL values redacted, as every broker output is.
       ...(kind === 'eval' ? { detail: redactURLText(detail) } : {}) };
-    savePicture(a, picture);
+    savePicture(a, picture, action.to !== undefined);
     if (oneShot && kind !== 'grant') livePhone.add(a);
     entries.set(a.id, a);
     deadlines.set(a, performance.now() + (extendedWait ? waitMinutes : ttlMinutes) * 60000);

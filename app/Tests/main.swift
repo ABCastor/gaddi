@@ -34,6 +34,19 @@ for invalid: Any in [NSNull(), "box", ["x": 1, "y": 2, "width": 3],
     let decoded = Approval(invalidPicture)
     check(decoded != nil && decoded?.box == nil, "malformed picture box ignored without dropping approval")
 }
+// DRAG-PICTURE: a drag's two marks decode together; half a drag, or a box beside drag marks, keeps no mark at all.
+var dragged = object
+dragged["imagePath"] = "/disposable/approval.jpg"
+dragged["drag"] = ["from": ["x": 1, "y": 2, "width": 28, "height": 28], "to": ["x": 300, "y": 120, "width": 28, "height": 28]]
+let dragApproval = Approval(dragged)!
+check(dragApproval.drag?.from.x == 1 && dragApproval.drag?.to.x == 300 && dragApproval.drag?.to.y == 120 && dragApproval.box == nil,
+      "drag start and end marks decode")
+check(try! dragApproval.signingMessage(verb: "grant", timestamp: 1) == approval.signingMessage(verb: "grant", timestamp: 1),
+      "display-only drag marks leave signing message unchanged")
+var halfDrag = dragged; halfDrag["drag"] = ["from": ["x": 1, "y": 2, "width": 28, "height": 28]]
+check(Approval(halfDrag)?.drag == nil, "half a drag keeps no marks")
+var bothMarks = dragged; bothMarks["box"] = ["x": 1, "y": 2, "width": 28, "height": 28]
+check(Approval(bothMarks)?.drag == nil && Approval(bothMarks)?.box == nil, "a box beside drag marks is ambiguous and keeps neither")
 for invalid: Any in [NSNull(), 123, ""] {
     var invalidPicture = pictured; invalidPicture["imagePath"] = invalid
     let decoded = Approval(invalidPicture)

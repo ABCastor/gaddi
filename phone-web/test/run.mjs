@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import { validateConfig, isTailnetIP } from '../src/config.mjs';
 import { whoisIdentifier } from '../src/identity.mjs';
 import { brokerClient } from '../src/broker.mjs';
-import { createHandler, SECURITY_HEADERS } from '../src/server.mjs';
+import { createHandler, SECURITY_HEADERS, cleanReview } from '../src/server.mjs';
 import { fakeBroker } from './fake-broker.mjs';
 
 const here = path.dirname(new URL(import.meta.url).pathname);
@@ -77,6 +77,16 @@ let jpeg, box;
   const bb = await p.getByRole('button').boundingBox();
   jpeg = (await p.screenshot({ type: 'jpeg', quality: 80 })).toString('base64');
   box = { x: bb.x * 2, y: bb.y * 2, width: bb.width * 2, height: bb.height * 2 }; await p.close(); }
+// DRAG-PICTURE: a board with a card to pick up and a bin to drop it on; the marks are 28 CSS px around each point, as the
+// extension computes them (bg.ts pointCapture), in the screenshot's own pixels (2x).
+let dragJPEG, drag;
+{ const p = await browser.newPage({ viewport: { width: 390, height: 300 }, deviceScaleFactor: 2 });
+  await p.setContent(`<body style="font:15px -apple-system,system-ui;margin:0;background:#f2ecd8;color:#152924"><div id="card" style="position:absolute;left:24px;top:40px;width:120px;height:70px;background:#d6238f;color:#fff;border-radius:8px;padding:8px">Card A</div><div id="bin" style="position:absolute;left:250px;top:190px;width:110px;height:80px;background:#14aa64;color:#fff;border-radius:8px;padding:8px">Trash</div></body>`);
+  const point = async sel => { const r = await p.locator(sel).boundingBox(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; };
+  const mark = q => ({ x: (q.x - 14) * 2, y: (q.y - 14) * 2, width: 56, height: 56 });
+  const from = await point('#card'), to = await point('#bin');
+  dragJPEG = (await p.screenshot({ type: 'jpeg', quality: 80 })).toString('base64');
+  drag = { from: mark(from), to: mark(to), points: { from, to } }; await p.close(); }
 
 // ---------------------------------------------------------------- gateway + fake broker
 const socketPath = path.join(tmp, 'gaddi.sock');
@@ -90,13 +100,24 @@ const fixtures = {
   'c1b2c3d4e5f60718': () => ({ kind: 'upload', detail: 'Upload report.pdf (220 KB)', url: 'https://docs.example/new', reason: 'You asked me to file the report.', atStake: 'The file becomes visible to the document\'s readers.', context: 'Codex · quarterly report', expiresAt: T(10 * 60000) }),
   'd1b2c3d4e5f60718': () => ({ kind: 'click', detail: 'Click “Send”', url: 'https://mail.example/', reason: 'Reply', atStake: 'Sends one email.', context: ctx, expiresAt: T(4000), box, jpeg }),
   'e1b2c3d4e5f60718': () => ({ kind: 'click', detail: 'Click “Pay”', url: 'https://shop.example/', reason: 'r', atStake: 's', context: ctx, expiresAt: T(600000), box: { x: 5000, y: 5000, width: 10, height: 10 }, jpeg }),
+  // DRAG-PICTURE: a drag with both marks; then a drag whose picture is not both marks, each only approvable on the Mac.
+  'f1b2c3d4e5f60718': () => ({ kind: 'click', detail: 'drag Card A at 84,75 to Trash at 305,230', url: 'https://board.example/b/1', reason: 'Clear the finished card.',
+    atStake: 'Deletes this card.', context: ctx, expiresAt: T(10 * 60000), drag: { from: drag.from, to: drag.to }, jpeg: dragJPEG }),
+  'f2b2c3d4e5f60718': () => ({ kind: 'click', detail: 'drag Card A at 84,75 to Trash at 305,230', url: 'https://board.example/b/1', reason: 'r', atStake: 's', context: ctx,
+    expiresAt: T(10 * 60000), box: drag.from, drag: { from: drag.from, to: drag.to }, jpeg: dragJPEG }),
+  'f3b2c3d4e5f60718': () => ({ kind: 'click', detail: 'drag Card A at 84,75 to Trash at 305,230', url: 'https://board.example/b/1', reason: 'r', atStake: 's', context: ctx,
+    expiresAt: T(10 * 60000), drag: { from: drag.from }, jpeg: dragJPEG }),
+  'f4b2c3d4e5f60718': () => ({ kind: 'click', detail: 'drag Card A at 84,75 to Trash at 305,230', url: 'https://board.example/b/1', reason: 'r', atStake: 's', context: ctx,
+    expiresAt: T(10 * 60000), drag: { from: drag.from, to: { ...drag.to, x: 5000 } }, jpeg: dragJPEG }),
+  'f5b2c3d4e5f60718': () => ({ kind: 'click', detail: 'Click “Pay”', url: 'https://shop.example/', reason: 'r', atStake: 's', context: ctx, expiresAt: T(600000), jpeg }),
 };
 let allow = true; const logs = [];
 const server = https.createServer({ cert: certPem, key: keyPem });
 await new Promise(r => server.listen(0, '127.0.0.1', r));
 const port = server.address().port, origin = `https://localhost:${port}`;
 const handler = createHandler({ config: { origin, host: 'localhost', port }, identify: async s => allow ? { ok: true } : { ok: false, reason: 'other-node' },
-  broker: brokerClient(socketPath), log: l => logs.push(l) });
+  // The journeys below make more than the production 120 requests a minute; the limit itself is not under test here.
+  broker: brokerClient(socketPath), log: l => logs.push(l), limitPerMinute: 240 });
 server.on('request', handler);
 const fb = await fakeBroker({ socket: socketPath, origin, rpId: 'localhost', fixtures });
 
@@ -227,6 +248,65 @@ await check('review: mark outside the screenshot -> Approve disabled', async () 
   await page.getByText('The mark does not fit').waitFor();
   assert(await page.getByRole('button', { name: 'Approve once' }).isDisabled());
 });
+await check('gateway: a drag\'s two marks pass together or not at all', () => {
+  const base = { id: 'f1b2c3d4e5f60718', review: 'f'.repeat(64), expiresAt: T(60000) };
+  assert.deepEqual(cleanReview({ ...base, drag: { from: drag.from, to: drag.to, extra: 1 } }, base.id).drag, { from: drag.from, to: drag.to });
+  assert.equal(cleanReview({ ...base, drag: { from: drag.from } }, base.id).drag, null);
+  assert.equal(cleanReview({ ...base, drag: { from: drag.from, to: { ...drag.to, x: 'x' } } }, base.id).drag, null);
+  assert.equal(cleanReview({ ...base, drag: 'x' }, base.id).drag, null);
+  assert.equal('drag' in cleanReview({ ...base, box }, base.id), false);
+});
+await check('review: a drag shows where it picks up (1) and lets go (2), joined by an arrow, on the real screenshot', async () => {
+  await page.goto(origin + '/r/f1b2c3d4e5f60718'); await page.getByRole('button', { name: 'Unlock with passkey' }).click();
+  await page.locator('.shot .box.drag.to').waitFor();
+  const g = await page.evaluate(() => {
+    const rect = n => { const r = n.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; };
+    const line = document.querySelector('.shot svg.path line.stroke');
+    return { img: rect(document.querySelector('.shot img')), from: rect(document.querySelector('.shot .box.drag.from')), to: rect(document.querySelector('.shot .box.drag.to')),
+      tags: [...document.querySelectorAll('.shot .tag')].map(t => t.textContent), boxes: document.querySelectorAll('.shot .box').length,
+      line: line && ['x1', 'y1', 'x2', 'y2'].map(k => Number(line.getAttribute(k))), caption: document.querySelector('figcaption').textContent };
+  });
+  const s = g.img[2] / 780;
+  for (const [name, b] of [['from', drag.from], ['to', drag.to]]) {
+    const shown = g[name];
+    assert(Math.abs(shown[0] - (g.img[0] + b.x * s)) < 2 && Math.abs(shown[1] - (g.img[1] + b.y * s)) < 2 && Math.abs(shown[2] - b.width * s) < 2,
+      `ASSERT_DRAG_MARKS: ${name} ${JSON.stringify(g)}`);
+  }
+  assert.deepEqual(g.tags, ['1', '2'], 'ASSERT_DRAG_MARKS: the start is 1, the end is 2');
+  assert.equal(g.boxes, 2, 'ASSERT_DRAG_MARKS: exactly two marks');
+  // The arrow points from the start to the end: it begins nearer mark 1 and ends nearer mark 2.
+  const c = b => [b.x + b.width / 2, b.y + b.height / 2], [fx, fy] = c(drag.from), [tx, ty] = c(drag.to);
+  assert(g.line && Math.hypot(g.line[0] - fx, g.line[1] - fy) < Math.hypot(g.line[0] - tx, g.line[1] - ty)
+    && Math.hypot(g.line[2] - tx, g.line[3] - ty) < Math.hypot(g.line[2] - fx, g.line[3] - fy), `ASSERT_DRAG_DIRECTION: ${JSON.stringify(g.line)}`);
+  assert(/box 1.*box 2/.test(g.caption), g.caption);
+  // What is under each mark is the page's own card and bin (pixels of the real screenshot, not of the page's DOM).
+  const sampler = await browser.newPage();
+  const pixel = await sampler.evaluate(async ({ jpeg, points }) => {
+    const bitmap = await createImageBitmap(await (await fetch('data:image/jpeg;base64,' + jpeg)).blob());
+    const canvas = document.createElement('canvas'); canvas.width = bitmap.width; canvas.height = bitmap.height;
+    const ctx = canvas.getContext('2d'); ctx.drawImage(bitmap, 0, 0);
+    return points.map(([x, y]) => [...ctx.getImageData(x, y, 1, 1).data].slice(0, 3));
+  }, { jpeg: dragJPEG, points: [c(drag.from), c(drag.to)].map(([x, y]) => [Math.round(x), Math.round(y)]) }).finally(() => sampler.close());
+  assert(pixel[0][0] > 180 && pixel[0][1] < 80 && pixel[1][1] > 140 && pixel[1][0] < 60, `ASSERT_DRAG_MARKS: marks sit on the card and the bin ${JSON.stringify(pixel)}`);
+  assert(!(await page.getByRole('button', { name: 'Approve once' }).isDisabled()), 'a fully marked drag is approvable');
+  await shot('14-drag'); await page.screenshot({ path: path.join(OUT, '14-drag-full.png'), fullPage: true });
+  await page.getByRole('button', { name: 'Approve once' }).click(); await page.getByRole('heading', { name: 'Approved once' }).waitFor();
+  assert.deepEqual(fb.st.decisions.at(-1), { id: 'f1b2c3d4e5f60718', verb: 'grant' });
+});
+for (const [id, what] of [['f2b2c3d4e5f60718', 'a lone box beside the drag marks'], ['f3b2c3d4e5f60718', 'only the start of the drag'],
+  ['f4b2c3d4e5f60718', 'an end mark off the picture'], ['f5b2c3d4e5f60718', 'a click picture with no mark']])
+  await check(`review: ${what} -> no misleading mark, Approve disabled`, async () => {
+    await page.goto(origin + '/r/' + id); await page.getByRole('button', { name: 'Unlock with passkey' }).click();
+    await page.getByText('The mark does not fit').waitFor();
+    assert(await page.getByRole('button', { name: 'Approve once' }).isDisabled(), 'ASSERT_DRAG_REFUSED');
+    assert.equal(await page.locator('.shot .box').count(), 0, 'ASSERT_DRAG_REFUSED: no mark is drawn');
+    if (id.startsWith('f4')) {
+      await page.route('**/api/decision/options', rt => rt.abort(), { times: 1 });
+      await page.getByRole('button', { name: 'Deny' }).click();
+      await page.getByText('Cannot reach the Mac.').waitFor();
+      assert(await page.getByRole('button', { name: 'Approve once' }).isDisabled(), 'failed Deny cannot unlock an unreadable drag');
+    }
+  });
 await check('review: expiry disables both answers', async () => {
   await page.goto(origin + '/r/d1b2c3d4e5f60718'); await page.getByRole('button', { name: 'Unlock with passkey' }).click();
   await page.getByText('Click “Send”').waitFor(); await page.getByText('Expired', { exact: true }).waitFor({ timeout: 8000 });

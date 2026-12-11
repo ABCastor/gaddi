@@ -224,7 +224,8 @@ done
 
 # POINT-PICTURE: a point pictured without the scroll offset, or without its last check of what the point holds, fails
 # its check by name (targeted run: only the point picture checks).
-for pair in scroll:ASSERT_POINT_CAPTURE_COLOUR check:ASSERT_POINT_CAPTURE_CHANGED; do
+# DRAG-PICTURE: a drag's end pictured without the scroll offset, or without its check against the bound drop, likewise.
+for pair in scroll:ASSERT_POINT_CAPTURE_COLOUR check:ASSERT_POINT_CAPTURE_CHANGED drag-scroll:ASSERT_DRAG_CAPTURE_DIRECTION drop-check:ASSERT_DRAG_CAPTURE_CHANGED; do
   mode=${pair%%:*} assertion=${pair#*:}
   LOG=tests/.state/logs/bridge-point-capture-$mode-falsified.log
   if GADDI_POINT_PICTURE_ONLY=1 GADDI_BRIDGE_BREAK_POINT_CAPTURE=$mode node tests/bridge/extension.ts >"$LOG" 2>&1; then

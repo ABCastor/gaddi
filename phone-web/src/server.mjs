@@ -78,8 +78,11 @@ export function cleanReview(r, id) {
     context: str(r.context, 2000) ?? plainJSON(r.context, 4000) ?? null,
     expiresAt: num(r.expiresAt) ?? str(r.expiresAt, 40) ?? null };
   if (out.expiresAt === null) throw new BrokerError('broker-garbled', true);
-  const b = r.box;
-  if (b && ['x', 'y', 'width', 'height'].every(k => num(b[k]) !== undefined)) out.box = { x: b.x, y: b.y, width: b.width, height: b.height };
+  const box = b => b && typeof b === 'object' && ['x', 'y', 'width', 'height'].every(k => num(b[k]) !== undefined)
+    ? { x: b.x, y: b.y, width: b.width, height: b.height } : undefined;
+  if (box(r.box)) out.box = box(r.box);
+  // DRAG-PICTURE: a drag's two marks travel together or not at all; the page refuses a click with both kinds or neither.
+  if (r.drag !== undefined) out.drag = box(r.drag?.from) && box(r.drag?.to) ? { from: box(r.drag.from), to: box(r.drag.to) } : null;
   if (typeof r.jpeg === 'string' && r.jpeg.length <= 6 * 1024 * 1024 && /^[A-Za-z0-9+/]+={0,2}$/.test(r.jpeg) && isJPEG(r.jpeg)) out.jpeg = r.jpeg;
   return out;
 }

@@ -14,6 +14,9 @@
   #top-left { left: 8px; top: 8px; }
   #bottom-right { left: 1272px; top: 3552px; }
   #oversized { left: 160px; top: 2200px; width: 1080px; height: 500px; background: rgb(20, 170, 100); }
+  /* DRAG-PICTURE: a card to pick up and a bin to drop it on, both in one scrolled viewport. */
+  #drag-card { left: 80px; top: 1320px; width: 120px; height: 50px; background: rgb(40, 90, 220); }
+  #drag-bin { left: 760px; top: 1560px; width: 180px; height: 70px; background: rgb(240, 140, 20); }
 </style>
 <h1>Review this purchase</h1>
 <button id="near" aria-label="Pay now">Visible purchase</button>
@@ -25,6 +28,8 @@
 <button id="top-left">Send</button>
 <button id="bottom-right">Send</button>
 <button id="oversized">Confirm order</button>
+<button id="drag-card">Card A</button>
+<button id="drag-bin">Trash</button>
 
 <div id="clipping" style="position:absolute;top:450px;left:200px;width:400px;height:100px;overflow:auto"><div style="position:relative;height:900px"><button id="clipped" style="top:400px;left:10px;background:blue">Pay hidden</button></div></div>
 <div id="scaled-clipping" style="position:absolute;top:3200px;left:200px;width:400px;height:100px;overflow:auto;transform:scale(.5);transform-origin:top left"><div style="position:relative;height:900px"><button id="scaled-clipped" style="top:150px;left:10px;height:20px;background:blue">Pay hidden</button></div></div>

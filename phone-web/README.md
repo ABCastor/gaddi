@@ -65,8 +65,10 @@ hot-reloaded.
   URL, the real JPEG (shown from a `blob:` URL) with the orange target box, *If you approve* (`atStake`), *The agent
   says* (`reason`, quoted, teal = agent's words), countdown to `expiresAt`. *Deny* and *Approve once* each take a fresh
   passkey assertion (`decision/options` → `get()` → `decision/finish`).
-- **Click with no image, or a box outside the image:** Approve is disabled ("can only be approved on the Mac"); Deny
-  still works.
+- **Drag:** the screenshot shows where it picks up (solid box, 1) and where it lets go (dashed box, 2), with an arrow
+  from 1 to 2. Both marks come from the broker's `drag: {from, to}`; the gateway passes them together or not at all.
+- **Click with no image, a box outside the image, a click image with no mark, or a drag without both marks (or with a
+  lone box beside them):** Approve is disabled ("can only be approved on the Mac"); Deny still works.
 - **Receipt:** grant → "Approved once. Gaddi has not done it yet. It will happen only when the agent tries again, once,
   before the request runs out." plus `Gaddi: <status>`. It never says clicked/sent/done.
 - **Errors** (code → sentence): used/withdrawn, expired, revoked, disabled, proof-invalid, broker down, offline,

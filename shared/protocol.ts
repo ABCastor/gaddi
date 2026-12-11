@@ -164,7 +164,10 @@ export function isControlPosition(value: unknown): value is ControlPosition {
     && ['x', 'y', 'width', 'height'].every(key => typeof value[key] === 'number' && Number.isFinite(value[key])
       && (key === 'x' || key === 'y' || value[key] >= 0));
 }
+// DRAG-PICTURE: a drag's picture carries two marks, where it picks up and where it lets go, and never a lone `box`.
+export interface DragMarks { from: ImageBox; to: ImageBox }
 export interface ApprovalCapture { data: string; mimeType: string; width: number; height: number; box: ImageBox }
+export type DragCapture = Omit<ApprovalCapture, 'box'> & { drag: DragMarks };
 export interface SigninProbe { url: string; signature: string; username?: string; usernameConfirmation?: string; password?: string; confirmation?: string; passwordPresent?: boolean; otp?: string; challenge?: boolean;
   // Sign-up only: the button that sends the form, pressed by the broker as an ordinary gated click.
   submit?: string }

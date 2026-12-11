@@ -584,9 +584,14 @@ async function resolvePoint(tab, at, check) {
 // transaction and chosen options), so a changed target leaves the card without a picture; (2) it shows the tab's own
 // viewport as it is now: no scroll, focus, emulation or input, and the region never leaves the visible viewport;
 // (3) the mark is the point itself, in the image's pixels, and the app draws it, not the page; (4) a target, scroll or
-// zoom that changes while the picture is taken discards it; (5) a drag has two points and the card one mark, so a drag
-// is never pictured. A picture is only shown on the card: it never authorizes, aims or changes the click.
-const POINT_MARK = 28, POINT_CLIP = { width: 720, height: 420 };
+// zoom that changes while the picture is taken discards it; (5) a drag is pictured only by DRAG-PICTURE, never with
+// one mark. A picture is only shown on the card: it never authorizes, aims or changes the click.
+// DRAG-PICTURE: a drag from `at` to `to` is pictured with both points marked, its start as `drag.from` and where it lets
+// go as `drag.to`, never as a lone `box`. Both points must lie in the visible viewport, the start must hold what the
+// gate judged (POINT-PICTURE above) and the end the drop target it judged (the same document, origin, frame and name the
+// press checks, DRAG-HOLD); a drag without its checked drop, a blind or changed end point, or either point moving while
+// the picture is taken leaves the card without a picture. The region grows to show both ends, never past the viewport.
+const POINT_MARK = 28, POINT_CLIP = { width: 720, height: 420 }, DRAG_CONTEXT = 120;
 function pointHolds(resolved, checked) {
     const frame = checked?.frame;
     if (!checked || !frame || typeof checked.name !== 'string' || resolved.blind)
@@ -598,14 +603,21 @@ function pointHolds(resolved, checked) {
         && (checked.href === undefined || target.href === checked.href)
         && (checked.committed === undefined || JSON.stringify(target.committed ?? null) === JSON.stringify(checked.committed));
 }
+// DRAG-PICTURE: the end point still falls on the drop target the gate judged, as the press checks it (DROP_CHECK).
+function dropHolds(resolved, drop) {
+    return !!drop && typeof drop.name === 'string' && !resolved.blind && (resolved.frameId ?? 0) === drop.frame.id
+        && resolved.target.origin === drop.frame.origin && resolved.target.documentId === drop.frame.document
+        && resolved.target.name === drop.name;
+}
 // The facts of a point that must not change while its picture is taken (the page's signature may: a clock ticks).
 const pointFacts = ({ target: { signature, ...target }, frameId, frameUrl, blind }) => JSON.stringify({ target, frameId, frameUrl, blind });
 async function pointCapture(tab, params, check, route, result) {
-    const at = params.at;
-    if (params.to)
-        throw new Error('A drag has two points and is not pictured');
-    if (!Number.isFinite(at.x) || !Number.isFinite(at.y))
-        throw new Error('Capture point is not a point');
+    const at = params.at, to = params.to;
+    if (to && !params.checkedDescription?.drop)
+        throw new Error('A drag is pictured only with the drop target it was checked on');
+    for (const point of to ? [at, to] : [at])
+        if (!isRecord(point) || !Number.isFinite(point.x) || !Number.isFinite(point.y))
+            throw new Error('Capture point is not a point');
     return withDebugger(tab, async (send) => {
         // The tab's viewport in document CSS pixels, which is where a viewport point lies in the page and what the clip
         // is measured in. A pinch zoom (visual viewport moved or scaled against the layout one) or a page zoom would
@@ -617,11 +629,15 @@ async function pointCapture(tab, params, check, route, result) {
             return { x: layout.pageX, y: layout.pageY, width: visual.clientWidth, height: visual.clientHeight };
         };
         const view = await viewport();
-        if (at.x < 0 || at.y < 0 || at.x >= view.width || at.y >= view.height || view.width < POINT_MARK || view.height < POINT_MARK)
+        const outside = (point) => point.x < 0 || point.y < 0 || point.x >= view.width || point.y >= view.height;
+        if (outside(at) || (to && outside(to)) || view.width < POINT_MARK || view.height < POINT_MARK)
             throw new Error('Capture point is outside the viewport');
         const before = await resolvePoint(tab, at, check);
         if (!pointHolds(before, params.checkedDescription))
             throw new Error('Capture point changed since it was checked');
+        const beforeEnd = to ? await resolvePoint(tab, to, check) : undefined;
+        if (beforeEnd && !dropHolds(beforeEnd, params.checkedDescription?.drop))
+            throw new Error('Capture drop point changed since it was checked');
         // The device pixel ratio from the extension's own world, where the page cannot redefine it.
         const [ratio] = await chrome.scripting.executeScript({ target: { tabId: tab }, injectImmediately: true, world: 'ISOLATED',
             func: () => devicePixelRatio, args: [] });
@@ -629,25 +645,34 @@ async function pointCapture(tab, params, check, route, result) {
         const pixelRatio = ratio?.result;
         if (typeof pixelRatio !== 'number' || !Number.isFinite(pixelRatio) || pixelRatio <= 0 || pixelRatio > 8)
             throw new Error('Capture pixel ratio unknown');
-        // Around the point, inside the visible viewport; the point stays in the picture even at an edge.
+        // Around the point, inside the visible viewport; the point stays in the picture even at an edge. A drag's region is
+        // around both points, grown (never past the viewport) until each end has DRAG_CONTEXT pixels of page around it.
         const page = { x: view.x + at.x, y: view.y + at.y };
-        const width = Math.min(view.width, POINT_CLIP.width), height = Math.min(view.height, POINT_CLIP.height);
-        const clip = { x: Math.min(Math.max(view.x, page.x - width / 2), view.x + view.width - width),
-            y: Math.min(Math.max(view.y, page.y - height / 2), view.y + view.height - height), width, height };
+        const end = to ? { x: view.x + to.x, y: view.y + to.y } : page;
+        const width = Math.min(view.width, Math.max(POINT_CLIP.width, Math.abs(end.x - page.x) + 2 * DRAG_CONTEXT));
+        const height = Math.min(view.height, Math.max(POINT_CLIP.height, Math.abs(end.y - page.y) + 2 * DRAG_CONTEXT));
+        const middle = { x: (page.x + end.x) / 2, y: (page.y + end.y) / 2 };
+        const clip = { x: Math.min(Math.max(view.x, middle.x - width / 2), view.x + view.width - width),
+            y: Math.min(Math.max(view.y, middle.y - height / 2), view.y + view.height - height), width, height };
         const scale = Math.min(1, 1200 / clip.width, 720 / clip.height) / pixelRatio;
         const { data } = await send('Page.captureScreenshot', { format: 'jpeg', quality: 70, captureBeyondViewport: false, clip: { ...clip, scale } });
         const after = await resolvePoint(tab, at, check);
-        if (pointFacts(after) !== pointFacts(before) || JSON.stringify(await viewport()) !== JSON.stringify(view))
+        const afterEnd = to ? await resolvePoint(tab, to, check) : undefined;
+        if (pointFacts(after) !== pointFacts(before) || (beforeEnd && afterEnd && pointFacts(afterEnd) !== pointFacts(beforeEnd))
+            || JSON.stringify(await viewport()) !== JSON.stringify(view))
             throw new Error('Capture target moved');
         const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: 'image/jpeg' }));
         const { width: pixelsWide, height: pixelsHigh } = bitmap;
         bitmap.close();
         check();
-        const mark = { x: Math.min(Math.max(clip.x, page.x - POINT_MARK / 2), clip.x + clip.width - POINT_MARK),
-            y: Math.min(Math.max(clip.y, page.y - POINT_MARK / 2), clip.y + clip.height - POINT_MARK) };
-        const box = { x: (mark.x - clip.x) * pixelsWide / clip.width, y: (mark.y - clip.y) * pixelsHigh / clip.height,
-            width: POINT_MARK * pixelsWide / clip.width, height: POINT_MARK * pixelsHigh / clip.height };
-        return { ...result, data, mimeType: 'image/jpeg', width: pixelsWide, height: pixelsHigh, box };
+        const markAt = (point) => {
+            const mark = { x: Math.min(Math.max(clip.x, point.x - POINT_MARK / 2), clip.x + clip.width - POINT_MARK),
+                y: Math.min(Math.max(clip.y, point.y - POINT_MARK / 2), clip.y + clip.height - POINT_MARK) };
+            return { x: (mark.x - clip.x) * pixelsWide / clip.width, y: (mark.y - clip.y) * pixelsHigh / clip.height,
+                width: POINT_MARK * pixelsWide / clip.width, height: POINT_MARK * pixelsHigh / clip.height };
+        };
+        const picture = { ...result, data, mimeType: 'image/jpeg', width: pixelsWide, height: pixelsHigh };
+        return to ? { ...picture, drag: { from: markAt(page), to: markAt(end) } } : { ...picture, box: markAt(page) };
     }, check, false, route);
 }
 // While an agent's input runs in a tab the user is not looking at, a tab the page asks

@@ -191,6 +191,77 @@ try {
   await assert.rejects(call("decision.finish", proof));
   await assert.rejects(review(c.id));
   assert.equal(store.get(c.id).status, "pending");
+  // DRAG-PICTURE: a held drag is reviewable with both of its marks, and the decision is bound to both: a mark that
+  // changes after the review refuses the answer. A drag picture with one box, or half of its marks, is never offered.
+  const dragPicture = {
+    ...picture,
+    box: undefined,
+    drag: {
+      from: { x: 1, y: 2, width: 7, height: 9 },
+      to: { x: 60, y: 70, width: 7, height: 9 },
+    },
+  };
+  const dragHold = (tag, pic) => {
+    const action = {
+      method: "click",
+      url: "https://example.test/board",
+      caller: "pib",
+      tag,
+      at: { x: 4, y: 6 },
+      to: { x: 63, y: 74 },
+    };
+    const a = store.hold({
+      kind: "click",
+      oneShot: true,
+      caller: "pib",
+      url: action.url,
+      tab: 1,
+      detail: "drag Card A at 4,6 to Trash at 63,74",
+      reason: "verb:delete",
+      action,
+      picture: pic,
+    });
+    return { id: a.id, action };
+  };
+  const dg = dragHold("drag", dragPicture);
+  const dv = await review(dg.id);
+  assert.deepEqual(dv.drag, dragPicture.drag, "ASSERT_DRAG_REVIEW: both marks are shown");
+  assert.equal(dv.box, undefined, "ASSERT_DRAG_REVIEW: never a lone box");
+  assert.equal(dv.jpeg, picture.data);
+  const dp = await decision(dg.id, dv.review);
+  assert.equal((await call("decision.finish", dp)).status, "granted");
+  store.consume(dg.id, dg.action);
+  const moved = dragHold("drag-moved", dragPicture);
+  const mv = await review(moved.id);
+  const mp = await decision(moved.id, mv.review);
+  store.get(moved.id).drag.to = { x: 10, y: 10, width: 7, height: 9 };
+  await assert.rejects(call("decision.finish", mp), "ASSERT_DRAG_BOUND: a changed end mark refuses the decision");
+  assert.equal(store.get(moved.id).status, "pending");
+  for (
+    const [tag, pic] of [
+      ["drag-lone-box", picture],
+      ["drag-half", { ...dragPicture, drag: { from: dragPicture.drag.from } }],
+      ["drag-and-box", { ...dragPicture, box: picture.box }],
+    ]
+  ) {
+    const { id } = dragHold(tag, pic);
+    assert.equal(store.get(id).imagePath, undefined, `${tag}: no picture kept`);
+    assert.equal(
+      store.list().pending.find((a) => a.id === id).phoneReviewURL,
+      undefined,
+      `ASSERT_DRAG_REFUSED: ${tag} is not offered to the phone`,
+    );
+    await assert.rejects(review(id));
+  }
+  // A record that somehow carries both kinds of mark is never shown either.
+  const both = dragHold("drag-both-marks", dragPicture);
+  store.get(both.id).box = picture.box;
+  assert.equal(
+    store.list().pending.find((a) => a.id === both.id).phoneReviewURL,
+    undefined,
+    "ASSERT_DRAG_REFUSED: box and drag marks together are ambiguous",
+  );
+  await assert.rejects(review(both.id));
   const d = hold("press", "once");
   const p = await decision(d.id, (await review(d.id)).review);
   const outcomes = await Promise.allSettled([
@@ -224,6 +295,9 @@ try {
   );
   console.log(
     "PASS: standing/grant exclusions; missing/changed click image, replay/concurrent use, signed decline, restart, revocation refused or cancelled as expected.",
+  );
+  console.log(
+    "PASS: a drag is reviewed with both marks and its decision bound to them; a lone box, half a drag or both kinds of mark are never offered.",
   );
 } finally {
   await browser?.close();

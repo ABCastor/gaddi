@@ -46,6 +46,16 @@ struct ApprovalBox: Equatable {
     }
 }
 
+/// DRAG-PICTURE: a drag's two marks, where it picks up and where it lets go, in the capture's pixels. Both or none.
+struct ApprovalDrag: Equatable {
+    let from: ApprovalBox
+    let to: ApprovalBox
+    init?(_ value: Any?) {
+        guard let object = value as? JSONObject, let from = ApprovalBox(object["from"]), let to = ApprovalBox(object["to"]) else { return nil }
+        self.from = from; self.to = to
+    }
+}
+
 struct Approval: Equatable {
     let id: String
     let kind: String
@@ -59,6 +69,9 @@ struct Approval: Equatable {
     let expiresAt: Date?
     let imagePath: String?
     let box: ApprovalBox?
+    /// DRAG-PICTURE: a drag's start and end marks, in place of `box`. A record carrying both kinds of mark is ambiguous,
+    /// so neither is kept and the card shows no picture.
+    let drag: ApprovalDrag?
     /// Who asked and why, as the broker cleaned it (daemon/approvals.ts ApprovalContext). Display only: the
     /// agent harness, its chat and project as the harness named them, and the agent's own one-line purpose.
     /// None of it is in the signed message below.
@@ -104,7 +117,9 @@ struct Approval: Equatable {
         rememberable = object["rememberable"] as? Bool ?? false
         expiresAt = instant(object["expiresAt"] ?? object["expires"])
         imagePath = (object["imagePath"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        box = ApprovalBox(object["box"])
+        let ambiguous = object["box"] != nil && object["drag"] != nil
+        box = ambiguous ? nil : ApprovalBox(object["box"])
+        drag = ambiguous ? nil : ApprovalDrag(object["drag"])
     }
     var sendPermission: SendPermission? {
         guard rememberable, let site else { return nil }

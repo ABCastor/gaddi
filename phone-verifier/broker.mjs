@@ -31,6 +31,16 @@ function persisted(file, data) {
     fs.rmSync(tmp, { force: true });
   }
 }
+// DRAG-PICTURE: a click is reviewable only with exactly one kind of mark: a target `box`, or a drag's two marks (where it
+// picks up and where it lets go). Both, neither, or half a drag is never shown as the action.
+const isBox = (b) =>
+  !!b && typeof b === "object" &&
+  ["x", "y", "width", "height"].every((k) => Number.isFinite(b[k]));
+const marked = (a) =>
+  a.drag === undefined
+    ? isBox(a.box)
+    : a.box === undefined && !!a.drag && isBox(a.drag.from) &&
+      isBox(a.drag.to);
 function client(response) {
   const encoded = response?.response?.clientDataJSON;
   if (typeof encoded !== "string" || encoded.length > 12000) fail();
@@ -163,7 +173,8 @@ export function createPhone(
         fs.closeSync(fd);
       }
     }
-    if (a.kind === "click" && (!jpeg || !a.box)) fail();
+    if (a.kind === "click" && (!jpeg || !marked(a))) fail();
+    if (jpeg && (a.box !== undefined || a.drag !== undefined) && !marked(a)) fail();
     const view = redact({
       id: a.id,
       kind: a.kind,
@@ -176,6 +187,8 @@ export function createPhone(
       caller: a.caller,
       expiresAt: a.expiresAt,
       box: jpeg ? a.box : undefined,
+      // DRAG-PICTURE: both marks are in the view, so the review and decision digest bind both ends of the drag.
+      drag: jpeg ? a.drag : undefined,
     });
     return {
       view,
@@ -225,7 +238,7 @@ export function createPhone(
   }
   function url(a) {
     return active && lease > clock() && a.status === "pending" &&
-        (a.kind !== "click" || (a.imagePath && a.box))
+        (a.kind !== "click" || (a.imagePath && marked(a)))
       ? origin + "/r/" + a.id
       : undefined;
   }

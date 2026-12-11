@@ -125,6 +125,8 @@ async function cli<M extends string>(method: M, ...args: string[]): Promise<Test
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=';
 const JPEG = fs.readFileSync(path.join(repo, 'tests/mcp/fixtures/pixel.jpg')).toString('base64');
 const pictureBox = { x: 1, y: 2, width: 4, height: 3 };
+// DRAG-PICTURE: where a drag picks up and where it lets go, in the 8x8 fixture picture.
+const dragMarks = { from: { x: 1, y: 2, width: 3, height: 3 }, to: { x: 4, y: 4, width: 3, height: 3 } };
 // What a point lands on, one distinguishable case each. `choice` is what a radio's own words are;
 // `frameUrl` is the address of the embedded document that would act; `blind` is a document the
 // extension could not look inside.
@@ -196,7 +198,9 @@ async function fakeBridge() {
     pointNames: {} as Record<string, string>,
     // What Chrome says an extension is (remote approval checks: an extension operation is never answered remotely).
     extension: undefined as Record<string, unknown> | undefined,
-    capture: 'none' as 'none' | 'image' | 'error' | 'missing-box' | 'hang', captureWidth: 8, captureHeight: 8 };
+    // DRAG-PICTURE: 'lone-box' answers a drag with one target box, 'half-drag' with only its start, 'point-drag' answers a
+    // single point with two marks; each must leave the card without a picture.
+    capture: 'none' as 'none' | 'image' | 'error' | 'missing-box' | 'hang' | 'lone-box' | 'half-drag' | 'point-drag', captureWidth: 8, captureHeight: 8 };
   let buffer = '', nextTab = 11;
   let ready: () => void;
   const attached = new Promise<void>((resolve, reject) => {
@@ -274,7 +278,9 @@ async function fakeBridge() {
         case 'chrome.screenshot': result = { tab: tab.id, data: control.screenshot, mimeType: 'image/png' }; break;
         case 'chrome.approvalCapture': result = control.capture === 'none' ? {} : {
           data: JPEG, mimeType: 'image/jpeg', width: control.captureWidth, height: control.captureHeight,
-          ...(control.capture === 'missing-box' ? {} : { box: pictureBox }),
+          // As the extension answers (bg.ts pointCapture): a drag with both of its marks, anything else with one box.
+          ...(control.capture === 'missing-box' ? {} : control.capture === 'half-drag' ? { drag: { from: dragMarks.from } }
+            : control.capture === 'point-drag' || (msg.params.to && control.capture !== 'lone-box') ? { drag: dragMarks } : { box: pictureBox }),
         }; break;
         case 'chrome.open': { assert.ok(typeof msg.params.url === 'string' && typeof msg.params.foreground === 'boolean'); const t = { id: nextTab++, url: msg.params.url, active: msg.params.foreground, group: msg.params.group }; tabs.push(t); result = { ...t }; break; }
         case 'chrome.goto': assert.ok(typeof msg.params.url === 'string'); tab.url = msg.params.url; result = { ...tab }; break;
@@ -1377,15 +1383,43 @@ async function approvalPictures(c: Client, b: Bridge) {
   assert.deepEqual(pointCaptures().at(-1)!.params.at, { x: 36, y: 36 }, 'ASSERT_POINT_CAPTURE: a held hold at a point is pictured');
   await result(c, 'approval.cancel', { id: holdCard.id });
   pass('a-held-point-click-and-hold-are-pictured-at-their-point-with-the-binding-unchanged');
-  // A drag has a start and an end and the card one mark: it is held without a picture, never with half of one.
+  // DRAG-PICTURE: a held drag is pictured with both of its points marked, the end checked against the drop target the
+  // drag is bound to; the card carries both marks and never a lone box. The picture changes nothing the approval binds.
   const capturesBeforeDrag = pointCaptures().length;
   const dragCard = await pending(c, await rejected(c, 'click', { tab: 7, at: { x: 30, y: 30 }, to: { x: 31, y: 31 } }, 'held'));
-  assert.equal(pointCaptures().length, capturesBeforeDrag, 'ASSERT_POINT_CAPTURE_DRAG: a drag requests no picture');
-  assert.equal(dragCard.imagePath, undefined, 'ASSERT_POINT_CAPTURE_DRAG: a drag card has no picture');
-  assert.equal(dragCard.box, undefined, 'ASSERT_POINT_CAPTURE_DRAG: a drag card has no mark');
-  await result(c, 'approval.cancel', { id: dragCard.id });
-  assert.equal(b.calls.filter(m => m.method === 'chrome.click').length, clicksBefore + 1, 'held point actions never reached Chrome');
-  pass('a-held-drag-gets-no-picture');
+  assert.equal(pointCaptures().length, capturesBeforeDrag + 1, 'ASSERT_DRAG_PICTURE: a held drag requests one picture');
+  const dragCapture = pointCaptures().at(-1)!;
+  assert.deepEqual([dragCapture.params.at, dragCapture.params.to, dragCapture.params.selector], [{ x: 30, y: 30 }, { x: 31, y: 31 }, undefined],
+    'ASSERT_DRAG_PICTURE: the picture is requested at both of the drag\'s points, never a selector');
+  assert.deepEqual(dragCapture.params.checkedDescription?.drop, { name: 'Trash', frame: { id: 0, origin: 'https://unseen.example', document: 'doc-top' } },
+    'ASSERT_DRAG_PICTURE: the end is pictured only against the drop target the drag is bound to');
+  assert.ok(dragCapture.params.checkedDescription?.name === 'Card A' && dragCapture.params.checkedDescription.frame?.document === 'doc-top',
+    'ASSERT_DRAG_PICTURE: the start is pictured only against what the drag picks up');
+  assert.equal(dragCard.imagePath, path.join(home, 'approvals', dragCard.id + '.jpg'), 'ASSERT_DRAG_PICTURE: a held drag card has its picture');
+  assert.deepEqual(dragCard.drag, dragMarks, 'ASSERT_DRAG_PICTURE: the card carries where the drag picks up and where it lets go');
+  assert.equal(dragCard.box, undefined, 'ASSERT_POINT_CAPTURE_DRAG: a drag card never has a single mark');
+  const dragPath = dragCard.imagePath;
+  await result(c, 'approval.grant', { id: dragCard.id, proof: proof(dragCard) });
+  await result(c, 'click', { tab: 7, at: { x: 30, y: 30 }, to: { x: 31, y: 31 }, approval: dragCard.id });
+  const dragClick = b.calls.filter(m => m.method === 'chrome.click');
+  assert.equal(dragClick.length, clicksBefore + 2, 'ASSERT_DRAG_PICTURE: the approved drag runs once');
+  assert.deepEqual([dragClick.at(-1)!.params.at, dragClick.at(-1)!.params.to, dragClick.at(-1)!.params.checkedDescription?.drop?.name], [{ x: 30, y: 30 }, { x: 31, y: 31 }, 'Trash'],
+    'ASSERT_DRAG_PICTURE: the approved drag keeps both points and its checked drop');
+  assert.equal(fs.existsSync(dragPath), false, 'ASSERT_APPROVAL_CLEANUP: a spent drag approval removes its picture');
+  pass('a-held-drag-is-pictured-with-both-marks-and-the-binding-unchanged');
+  // A drag answered with one box or half of its marks, or a point answered with two, is held without a picture.
+  for (const [capture, params] of [['lone-box', { at: { x: 30, y: 30 }, to: { x: 32, y: 32 } }], ['half-drag', { at: { x: 30, y: 30 }, to: { x: 120, y: 240 } }],
+    ['point-drag', { at: { x: 18, y: 18 } }]] as const) {
+    b.control.capture = capture;
+    const card = await pending(c, await rejected(c, 'click', { tab: 7, ...params }, 'held'));
+    assert.equal(card.imagePath, undefined, `ASSERT_POINT_CAPTURE_DRAG: ${capture} leaves the card without a picture`);
+    assert.equal(card.box, undefined, `ASSERT_POINT_CAPTURE_DRAG: ${capture} leaves the card without a mark`);
+    assert.equal(card.drag, undefined, `ASSERT_POINT_CAPTURE_DRAG: ${capture} leaves the card without drag marks`);
+    await result(c, 'approval.cancel', { id: card.id });
+  }
+  b.control.capture = 'image';
+  assert.equal(b.calls.filter(m => m.method === 'chrome.click').length, clicksBefore + 2, 'held point actions never reached Chrome');
+  pass('a-drag-picture-without-both-marks-is-dropped');
   const retained = await pending(c, await rejected(c, 'click', { selector: '#pay' }, 'held'));
   const retainedPath = assertPicture(retained);
   for (const conn of [...clients, ...bridges]) conn.destroy();
