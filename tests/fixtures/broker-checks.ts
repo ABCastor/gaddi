@@ -50,6 +50,8 @@ fs.writeFileSync(path.join(home, 'policy.json'), JSON.stringify({ ...(scenario =
   held_wait_seconds: scenario === 'held-wait' ? 2 : 0, ttl_minutes: scenario === 'held-wait' ? 0.1 : scenario === 'approval-wait' ? 0.1 : scenario === 'approval' ? 0.03 : scenario === 'approval-picture' ? 0.1 : 10 }, deny: { type_into: ['input[type=password]', 'input[autocomplete=current-password]', '.sensitive'] },
   // KEY-EFFECT: a Send button the user remembered on one site, so Cmd+Enter in its composer can be read as that click.
   ...(scenario === 'choice-gates' ? { sends: { remember: [{ site: 'https://remembered.example', kind: 'click', reason: 'verb:send' }] } } : {}) }));
+const phoneFixture = new URL('../../phone-verifier/wire-fixture.mjs', import.meta.url).href;
+if (scenario === 'phone-passkey') fs.writeFileSync(path.join(home, 'phone-web-config.json'), JSON.stringify((await import(phoneFixture)).config));
 if (scenario === 'eval-overlay') fs.copyFileSync(path.join(repo, 'tests/fixtures/eval-overlay.json'), path.join(home, 'policy.json'));
 fs.writeFileSync(path.join(home, 'agent-cred'), 'agent-value-from-file\n', { mode: 0o600 });
 const env = { ...process.env, GADDI_APP_LAUNCHER: launcher, OMNIREAD_BIN: path.join(home, 'missing-omniread'), GADDI_HOME: home, GADDI_SOCKET: socket, GADDI_APPROVER_PUB: publicPath,
@@ -3694,6 +3696,7 @@ try {
   else if (scenario === 'approval') await approvalChecks(c, b);
   else if (scenario === 'approval-wait') await approvalWait(c, b);
   else if (scenario === 'approval-picture') await approvalPictures(c, b);
+  else if (scenario === 'phone-passkey') { await (await import(phoneFixture)).checkWire(c, b, privateKey); pass('broker-socket-UV-to-single-checked-dispatch'); }
   else if (scenario === 'signed-grant') await signedGrant(c);
   else if (scenario === 'advice') await adviceChecks(c, b);
   else if (scenario === 'sessions') await sessionChecks(c, b);

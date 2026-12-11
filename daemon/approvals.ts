@@ -102,14 +102,17 @@ export function remoteDigest(a: { kind?: unknown; id?: unknown; detail?: unknown
 }
 function actionHash(action: ApprovalAction) { return crypto.createHash('sha256').update(JSON.stringify(action)).digest('hex'); }
 
-export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onChange = () => {}, emit = () => {}, imageRoot, log = () => {}, remote = () => false, remoteEpoch = () => undefined }:
+export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onChange = () => {}, emit = () => {}, imageRoot, log = () => {}, remote = () => false, remoteEpoch = () => undefined, phoneURL = () => undefined }:
   { ttlMinutes?: number; waitMinutes?: number; onChange?: () => void; emit?: Emit; imageRoot?: string; log?: (...args: unknown[]) => void;
     // Whether the user's other device may answer this record right now (remote.ts decides, from live state).
-    remote?: (a: StoredApproval, facts: RemoteFacts | undefined) => boolean; remoteEpoch?: () => string | undefined }) {
+    remote?: (a: StoredApproval, facts: RemoteFacts | undefined) => boolean; remoteEpoch?: () => string | undefined; phoneURL?: (a: StoredApproval) => string | undefined }) {
   const entries = new Map<unknown, StoredApproval>();
   // Invariant: remote approval's facts live here and nowhere else (see RemoteFacts). A record restored after a
   // restart has none, so it can only be answered with Touch ID until the agent's retry attaches them again.
   const facts = new WeakMap<StoredApproval, RemoteFacts>();
+  // Only live gate-created one-shot records can enter the passkey flow. Never infer this from restored JSON.
+  const livePhone = new WeakSet<StoredApproval>();
+  const captureHashes = new WeakMap<StoredApproval, string>();
   // AUTH-WAIT: monotonic deadlines prevent a backward wall-clock correction extending authority.
   const deadlines = new WeakMap<StoredApproval, number>();
   // TX-BIND and FRAME-BIND: what each live record bound, so a refused retry can say what changed. The action hash
@@ -127,7 +130,8 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
     // "At most": approving late in a short wait leaves less, because approval never extends the request's deadline.
     : `This one action, once, within ${ttlMinutes} minutes at most.`;
   const view = (a: StoredApproval) => {
-    const shown = { ...publicView(a), allows: allows(a) };
+    const phoneReviewURL = livePhone.has(a) ? phoneURL(a) : undefined;
+    const shown = { ...publicView(a), allows: allows(a), ...(phoneReviewURL ? { phoneReviewURL } : {}) };
     return remote(a, facts.get(a)) ? { ...shown, remote: true, epoch: remoteEpoch(), digest: remoteDigest(a) } : shown;
   };
   // Derive file names ourselves; a persisted path never authorizes deletion elsewhere.
@@ -158,6 +162,7 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
       fs.chmodSync(imageRoot, 0o700);
       const file = imageFile(a.id)!;
       fs.writeFileSync(file, bytes, { mode: 0o600, flag: 'wx' });
+      captureHashes.set(a, crypto.createHash('sha256').update(bytes).digest('hex'));
       a.imagePath = file; a.box = { x: b.x, y: b.y, width: b.width, height: b.height };
     } catch {
       removePicture(a);
@@ -256,7 +261,7 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
       abort?.then(finish, finish);
     });
   }
-  function hold({ kind, tab = null, caller, url, detail, reason, action, picture, targetSelector, rememberable = false, grant, remoteFacts, extendedWait = false, context, binding, scope, holdKind, choices, stake }: { kind: string; tab?: unknown; caller: string; url: unknown; detail: string; reason?: string; action: ApprovalAction; picture?: unknown; targetSelector?: string; rememberable?: boolean; grant?: GrantSpec; remoteFacts?: RemoteFacts; extendedWait?: boolean; context?: ApprovalContext; binding?: Binding; scope?: CoverView;
+  function hold({ oneShot = false, kind, tab = null, caller, url, detail, reason, action, picture, targetSelector, rememberable = false, grant, remoteFacts, extendedWait = false, context, binding, scope, holdKind, choices, stake }: { oneShot?: boolean; kind: string; tab?: unknown; caller: string; url: unknown; detail: string; reason?: string; action: ApprovalAction; picture?: unknown; targetSelector?: string; rememberable?: boolean; grant?: GrantSpec; remoteFacts?: RemoteFacts; extendedWait?: boolean; context?: ApprovalContext; binding?: Binding; scope?: CoverView;
     holdKind?: Kind; choices?: { alwaysKind?: { kind: string; site: string }; grantRules?: string[] };
     // A fixed line from the broker that replaces the kind's at-stake line. Display only.
     stake?: string }) {
@@ -285,6 +290,7 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
       // credential-bearing URL values redacted, as every broker output is.
       ...(kind === 'eval' ? { detail: redactURLText(detail) } : {}) };
     savePicture(a, picture);
+    if (oneShot && kind !== 'grant') livePhone.add(a);
     entries.set(a.id, a);
     deadlines.set(a, performance.now() + (extendedWait ? waitMinutes : ttlMinutes) * 60000);
     // Attached before the event goes out, so the first announcement already says whether it can be answered remotely.
@@ -389,9 +395,9 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
   // The user's other device answered. Its signature was checked and spent by remote.ts before this runs.
   // Invariant: only a pending record is resolved, and `by` says who decided, so the record, the events and the
   // owner's panel can always tell a Touch ID answer from a remote one.
-  function resolveRemote(id: unknown, verb: 'grant' | 'deny') {
+  function resolveRemote(id: unknown, verb: 'grant' | 'deny', by: 'remote' | 'phone-passkey' = 'remote') {
     const a = get(id);
-    if (a.status === 'pending') resolve(a, verb === 'grant' ? 'granted' : 'denied', { by: 'remote', decidedAt: new Date().toISOString() });
+    if (a.status === 'pending') resolve(a, verb === 'grant' ? 'granted' : 'denied', { by, decidedAt: new Date().toISOString() });
     else throw new GateError('approval-invalid', `approval ${id} is not pending`);
     return view(a);
   }
@@ -401,10 +407,10 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
     resolve(a, 'cancelled');
     return view(a);
   }
-  function revokeRemote() {
+  function revokeRemote(by: 'remote' | 'phone-passkey' = 'remote') {
     // AUTH-PHONE: remove every affected authority before any fallible save, cleanup or event.
     // Do not call list/get here: an unrelated expiry sweep may fail while saving its own change.
-    const revoked = [...entries.values()].filter(a => a.status === 'granted' && a.by === 'remote');
+    const revoked = [...entries.values()].filter(a => a.status === 'granted' && a.by === by);
     for (const a of revoked) Object.assign(a, { status: 'cancelled', resolvedAt: new Date().toISOString() });
     for (const a of revoked) removePicture(a);
     if (revoked.length) onChange();
@@ -433,5 +439,5 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
     return { pending: all.filter(a => (a.status === 'pending' || a.status === 'granted')).map(view),
       recent: all.filter(a => !(a.status === 'pending' || a.status === 'granted')).reverse().slice(0, 20).map(view) };
   }
-  return { pendingFor, grantedFor, waitFor, pendingMatching, pruneImages, hold, attach, remotable, consume, claimFill, signed, resolveRemote, revokeRemote, cancel, complete, get, list, restore, persistable, stop: () => clearInterval(timer) };
+  return { phoneRecord: (id: unknown) => { const a = get(id); if (!livePhone.has(a)) throw new GateError('approval-invalid', 'not a live one-time request'); return { ...a, captureHash: captureHashes.get(a) }; }, pendingFor, grantedFor, waitFor, pendingMatching, pruneImages, hold, attach, remotable, consume, claimFill, signed, resolveRemote, revokeRemote, cancel, complete, get, list, restore, persistable, stop: () => clearInterval(timer) };
 }

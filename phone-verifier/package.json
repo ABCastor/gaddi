@@ -1,0 +1,1 @@
+{"name":"gaddi-phone-verifier","private":true,"version":"0.1.0","type":"module","engines":{"node":">=22"},"dependencies":{"@simplewebauthn/server":"14.2.0"}}

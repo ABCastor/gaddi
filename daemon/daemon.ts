@@ -100,7 +100,7 @@ const signinSecrets = createSigninSecrets();
 // One sink for responses, errors, events and stored metadata, independent of policy or sign-in.
 const publicOutput = (value: unknown) => redactURLs(signinSecrets.redact(value, undefined, false));
 const subscribers = new Set<Socket>(), connections = new Set<Socket>();
-const nonAuditedMethods = new Set(['status', 'approvals.list', 'signin.remembered', 'sends.remembered', 'uploads.remembered', 'zones.list', 'kinds.get', 'kinds.preview', 'bridge.status', 'bridge.health', 'events.subscribe', 'session.begin', 'remote.status', 'owner.notices']);
+const nonAuditedMethods = new Set(['status', 'approvals.list', 'signin.remembered', 'sends.remembered', 'uploads.remembered', 'zones.list', 'kinds.get', 'kinds.preview', 'bridge.status', 'bridge.health', 'events.subscribe', 'session.begin', 'remote.status', 'owner.notices', 'phone.status', 'phone.ready']);
 interface Session { caller: string; owned: Set<number>; lastActivity: number; endedAt?: number }
 const sessions = new Map<string, Session>();
 // TAB-LIFECYCLE: a tab the user has a stake in is never closed by the broker, whichever agent touched it: one put in
@@ -240,7 +240,8 @@ const proofs = createProofVerifier({ publicKeyPath: process.env.GADDI_APPROVER_P
 // choice is read back here. The drop-in file is only a candidate key: it authorizes nothing by itself.
 const remote = createRemote({ statePath: path.join(home, 'remote.json'),
   keyPath: process.env.GADDI_REMOTE_KEY || path.join(home, 'remote-approver.pub'), proofs, emit, log });
-const approvals = createApprovals({ waitMinutes: policy.approvals.wait_minutes, imageRoot: path.join(home, 'approvals'), log, ttlMinutes: Number(policy.approvals.ttl_minutes) > 0 ? Number(policy.approvals.ttl_minutes) : 10,
+let phone: { url: (a: StoredApproval) => string | undefined; call: (method: string, p: IncomingParams) => Promise<unknown> } | undefined;
+const approvals = createApprovals({ phoneURL: a => phone?.url(a), waitMinutes: policy.approvals.wait_minutes, imageRoot: path.join(home, 'approvals'), log, ttlMinutes: Number(policy.approvals.ttl_minutes) > 0 ? Number(policy.approvals.ttl_minutes) : 10,
   onChange: () => {
     fs.writeFileSync(statePath + '.tmp', JSON.stringify(publicOutput({ approvals: approvals.persistable() })), { mode: 0o600 });
     fs.renameSync(statePath + '.tmp', statePath);
@@ -254,6 +255,16 @@ try {
 }
 catch (e) { if (!hasErrorCode(e, 'ENOENT')) throw e; }
 approvals.pruneImages();
+// Optional dependency island: a fresh or disabled install neither loads a verifier nor starts a network service.
+try {
+  const config = parseJSON(fs.readFileSync(path.join(home, 'phone-web-config.json'), 'utf8'));
+  const moduleURL = new URL('../phone-verifier/broker.mjs', import.meta.url).href;
+  const { createPhone } = await import(moduleURL);
+  phone = createPhone({ home, config, proofs, get: approvals.phoneRecord, redact: publicOutput,
+    ownerPublicKey: () => fs.readFileSync(process.env.GADDI_APPROVER_PUB || path.join(home, 'approver.pub')),
+    resolve: (id: string, verb: 'grant' | 'deny') => approvals.resolveRemote(id, verb, 'phone-passkey'),
+    revoke: () => approvals.revokeRemote('phone-passkey') });
+} catch (e) { if (!hasErrorCode(e, 'ENOENT')) log('Chrome phone approvals unavailable: check configuration and verifier installation'); }
 // TX-BIND invariant: an approval binds the transaction around its control only as an HMAC of the page's digest under
 // this key, which lives in this process alone and is never written, logged or sent. The approval state on disk therefore
 // cannot be brute-forced back into an amount or a recipient, and an approval restored after a restart can never match
@@ -355,7 +366,7 @@ async function gate({ kind, meta, detail, action, check, approval, capture, targ
     catch (error) { log('approval capture unavailable:', /deadline|timeout|within 25 seconds/.test(errorMessage(error)) ? 'deadline exceeded' : 'bridge failed'); }
   }
   const remoteFacts = remoteScope ? { ...remoteScope, reason: check.reason } : undefined;
-  const a = existing || approvals.hold({ kind, ...meta, detail, action, reason: check.reason, rememberable: check.rememberable, picture, targetSelector: targetRef, remoteFacts, context: meta.context, binding,
+  const a = existing || approvals.hold({ kind, ...meta, oneShot: true, detail, action, reason: check.reason, rememberable: check.rememberable, picture, targetSelector: targetRef, remoteFacts, context: meta.context, binding,
     // GRANT-ORIGIN: the exact site a remembered permission or a test zone from this card would cover. Display only.
     scope: actionCover(meta, meta.chat, remoteScope?.pageURL),
     // KIND-CARD: the kind, and what the card may offer beyond Allow once (Always allow <kind> on <site>, grant rules).
@@ -1836,6 +1847,10 @@ async function handle(input: unknown, conn: Socket) {
       }
       if (meta.approved && isRecord(result)) result = { ...result, approved: meta.approved };
       if (recovery && isRecord(result)) result = { ...result, recovery };
+    }
+    else if (methodName.startsWith('phone.')) {
+      if (!phone) { if (methodName === 'phone.status') result = { enabled: false, ready: false }; else throw new GateError('denied', 'Chrome phone approvals are not configured'); }
+      else { try { result = await phone.call(methodName, params); } catch { throw new GateError('denied', 'Phone request refused. Reopen the current review link or check pairing at the Mac.'); } }
     }
     else if (Object.hasOwn(methods, methodName)) {
       if (typeof method === 'string' && ['approval.grant', 'approval.deny', 'approval.cancel'].includes(method)) {
