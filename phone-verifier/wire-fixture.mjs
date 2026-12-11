@@ -1,4 +1,5 @@
 // Invoked by the disposable broker harness, not a live socket. Only the extension's page is simulated here.
+import { enrollmentMessage } from "./enrollment.mjs";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { chromium } from "playwright-core";
@@ -61,7 +62,7 @@ export async function checkWire(c, b, privateKey) {
     const ts = Date.now();
     const sig = crypto.sign(
       "sha256",
-      Buffer.from(`gaddi.phone.enable|${comparison}|${ts}`),
+      Buffer.from(enrollmentMessage(comparison, ts)),
       privateKey,
     ).toString("base64");
     await rpc("phone.enable", { comparison, proof: { ts, sig } });
@@ -93,6 +94,16 @@ export async function checkWire(c, b, privateKey) {
     assert.equal(b.calls.filter((x) => x.method === "chrome.click").length, 1);
     assert((await c.call("click", { selector: "#pay", approval: id })).error);
     assert.equal(b.calls.filter((x) => x.method === "chrome.click").length, 1);
+    const audit = (await rpc("audit.tail", { limit: 100 })).entries;
+    assert(
+      audit.some((entry) =>
+        entry.method === "phone.decision.finish" &&
+        entry.approver === "phone-passkey" && entry.approval === id &&
+        entry.kind === "click" && entry.verb === "grant" &&
+        /^[a-f0-9]{16}$/.test(entry.fingerprint)
+      ),
+      "phone decision has an audit receipt",
+    );
     await rpc("phone.disable", {});
   } finally {
     await browser.close();

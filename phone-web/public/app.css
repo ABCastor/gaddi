@@ -1,0 +1,99 @@
+/* Gaddi phone review. Tokens are app/Sources/Theme.swift: paper/ink neutrals, human (orange) = the owner's
+   decision, machine (teal) = words that came from the agent. System face, as the Mac app. */
+:root {
+  --paper: #FAF9F4; --sunk: #EFEDE6; --tile: #FFFFFF; --ink: #14130F; --quiet: #5E594E; --faint: #8A8478;
+  --rule: #E2DDD2; --rule-strong: #8C877C; --machine-text: #006770; --human: #C4552A; --human-pressed: #A8461F;
+  --human-text: #A2441F; --human-wash: rgba(196, 85, 42, .10); --between-text: #4F6322; --between-wash: rgba(102, 125, 47, .12);
+  --button: #EAE7DE; --button-pressed: #E0DCD1; --on-warm: #FAF9F4; --lift: rgba(20, 19, 15, .16);
+  --s1: 4px; --s2: 8px; --s3: 16px; --s4: 24px; --s5: 40px;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #1B1A17; --sunk: #131210; --tile: #22211D; --ink: #ECE9E2; --quiet: #B4AFA6; --faint: #8C877E;
+    --rule: #36332D; --rule-strong: #777268; --machine-text: #5DB3BA; --human: #D9693D; --human-pressed: #C85B31;
+    --human-text: #EC9672; --human-wash: rgba(217, 105, 61, .16); --between-text: #B3C97A; --between-wash: rgba(143, 168, 79, .16);
+    --button: #34322D; --button-pressed: #3E3B35; --lift: rgba(0, 0, 0, .6);
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; background: var(--paper); }
+body {
+  margin: 0; min-height: 100vh; background: var(--paper); color: var(--ink);
+  font: 400 17px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+::selection { background: var(--human-wash); color: var(--ink); }
+:focus-visible { outline: 2px solid var(--human); outline-offset: 2px; border-radius: 6px; }
+
+.bar {
+  display: flex; align-items: center; gap: var(--s2); padding: calc(var(--s2) + env(safe-area-inset-top)) var(--s3) var(--s2);
+  border-bottom: 1px solid var(--rule); font-size: 15px; position: sticky; top: 0; background: var(--paper); z-index: 2;
+}
+.mark { width: 14px; height: 14px; border: 3px solid var(--human); border-radius: 3px; }
+.brand { font-weight: 600; }
+.where { color: var(--quiet); }
+.clock { margin-left: auto; color: var(--quiet); font-size: 15px; }
+.clock.soon { color: var(--human-text); font-weight: 600; }
+
+main { max-width: 560px; margin: 0 auto; padding: var(--s4) var(--s3) calc(140px + env(safe-area-inset-bottom)); }
+h1 { font-size: 24px; line-height: 1.25; font-weight: 600; margin: 0 0 var(--s2); text-wrap: balance; overflow-wrap: anywhere; }
+p { margin: 0 0 var(--s3); }
+.quiet { color: var(--quiet); }
+.small { font-size: 15px; }
+.lede { color: var(--quiet); margin-bottom: var(--s4); }
+
+.from { color: var(--machine-text); font-size: 15px; margin: 0 0 var(--s2); }
+.from b { font-weight: 600; }
+.site { margin: 0 0 var(--s4); }
+.site .host { font-weight: 600; }
+.site .url { display: block; color: var(--quiet); font-size: 15px; overflow-wrap: anywhere; }
+
+.section { margin: var(--s4) 0 0; }
+.label { font-size: 13px; font-weight: 600; color: var(--quiet); margin: 0 0 var(--s1); }
+.said { color: var(--machine-text); }
+.stake { font-weight: 500; }
+
+figure { margin: 0; }
+.shot { position: relative; border-radius: 8px; overflow: hidden; border: 1px solid var(--rule); background: var(--sunk); }
+.shot img { display: block; width: 100%; height: auto; }
+.shot .box {
+  position: absolute; border: 3px solid var(--human); border-radius: 4px;
+  box-shadow: 0 0 0 9999px rgba(20, 19, 15, .12);
+}
+figcaption { font-size: 13px; color: var(--quiet); margin-top: var(--s2); }
+.noshot { border: 1px dashed var(--rule-strong); border-radius: 8px; padding: var(--s3); color: var(--quiet); font-size: 15px; }
+.noshot b { color: var(--ink); font-weight: 600; }
+
+.actions {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 3;
+  padding: var(--s3) var(--s3) calc(var(--s3) + env(safe-area-inset-bottom));
+  background: var(--paper); border-top: 1px solid var(--rule);
+}
+.actions .row { max-width: 560px; margin: 0 auto; display: grid; grid-template-columns: 1fr 1.6fr; gap: var(--s2); }
+.actions .row.one { grid-template-columns: 1fr; }
+.actions p { max-width: 560px; margin: var(--s2) auto 0; font-size: 13px; color: var(--quiet); text-align: center; }
+
+button {
+  font: inherit; font-weight: 600; min-height: 50px; padding: 0 var(--s3); border-radius: 12px; border: 0;
+  background: var(--button); color: var(--ink); cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+button:active { background: var(--button-pressed); }
+button.primary { background: var(--human); color: var(--on-warm); box-shadow: 0 1px 2px var(--lift); }
+button.primary:active { background: var(--human-pressed); }
+button:disabled { opacity: .45; cursor: default; box-shadow: none; }
+main > button { width: 100%; }
+
+.outcome { padding: var(--s3); border-radius: 10px; margin: 0 0 var(--s4); }
+.outcome.granted { background: var(--human-wash); }
+.outcome.denied, .outcome.neutral { background: var(--sunk); }
+.outcome h1 { margin-bottom: var(--s1); }
+.outcome p { margin: 0; }
+.receipt { font: 13px/1.4 ui-monospace, "SF Mono", Menlo, monospace; color: var(--quiet); margin-top: var(--s2); }
+
+.code {
+  font: 600 22px/1.5 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .02em;
+  display: grid; grid-template-columns: repeat(4, auto); justify-content: start; column-gap: var(--s3);
+  padding: var(--s3); background: var(--tile); border: 1px solid var(--rule); border-radius: 10px; margin: 0 0 var(--s3);
+}
+.error { color: var(--human-text); }

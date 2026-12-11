@@ -1,4 +1,5 @@
 // Optional broker module. Authority comes from a verified WebAuthn assertion, never the web gateway or Telegram.
+import { enrollmentMessage } from "./enrollment.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -70,7 +71,7 @@ export function createPhone(
     sha(
       JSON.stringify(["gaddi-phone-credential-v1", scope, c.id, c.key, c.user]),
     );
-  const message = (comparison, ts) => `gaddi.phone.enable|${comparison}|${ts}`;
+  const message = enrollmentMessage;
   const revocation = (a) => sha("phone.revoked|" + cmp(a) + "|" + a.proof.ts);
   try {
     const a = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -358,7 +359,7 @@ export function createPhone(
         ) fail();
         proofs.spend([sha(`phone|${epoch}|${p.review}`)]);
         const row = resolve(p.id, p.verb);
-        return { status: row.status };
+        return { status: row.status, fingerprint: cmp(active).slice(0, 16) };
       }
       default:
         fail();

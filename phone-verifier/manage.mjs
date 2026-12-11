@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Owner-only local UI. A phone registration is inert until the owner compares both screens and signs it on the Mac.
+import { enrollmentMessage } from "./enrollment.mjs";
 import net from "node:net";
 import path from "node:path";
 import os from "node:os";
@@ -74,7 +75,7 @@ try {
     }
     console.log(
       "On your iPhone, use Chrome to open " + a.origin +
-        "/pair and create the Gaddi passkey.",
+        "/enroll and create the Gaddi passkey.",
     );
     const rl = createInterface({
       input: process.stdin,
@@ -90,15 +91,15 @@ try {
           "No current registration candidate. Start again on the iPhone.",
         );
       }
-      const short = b.comparison.slice(0, 16).match(/.{4}/g).join(" ");
+      const short = b.comparison.match(/.{4}/g).join(" ");
       console.log("Mac comparison code: " + short);
       if (
         (await rl.question(
-          "Only if the iPhone shows the same four groups, type pair: ",
+          "Only if the iPhone shows the same comparison code, type pair: ",
         )).trim() !== "pair"
       ) throw Error("Cancelled. No credential enabled.");
       const ts = Date.now();
-      const msg = `gaddi.phone.enable|${b.comparison}|${ts}`;
+      const msg = enrollmentMessage(b.comparison, ts);
       const sig = execFileSync(
         path.join(os.homedir(), "Applications/Gaddi.app/Contents/MacOS/Gaddi"),
         ["--sign", msg],

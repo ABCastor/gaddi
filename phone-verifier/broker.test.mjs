@@ -1,4 +1,5 @@
 // An isolated real browser supplies WebAuthn wire objects. Its virtual authenticator is NOT evidence about a physical iPhone.
+import { enrollmentMessage } from "./enrollment.mjs";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -90,7 +91,7 @@ try {
   const ts = Date.now();
   const sig = crypto.sign(
     "sha256",
-    Buffer.from(`gaddi.phone.enable|${comparison}|${ts}`),
+    Buffer.from(enrollmentMessage(comparison, ts)),
     mac.privateKey,
   ).toString("base64");
   await call("enable", { comparison, proof: { ts, sig } });

@@ -19,7 +19,7 @@ interface CallMeta { ownerFocus?: boolean; caller: string; tab: unknown; url: un
   to?: { x: number; y: number }; holdMs?: number;
   // The document a screenshot cropped to, so the audit says which document was pictured.
   shot?: { frameId: number; url?: string };
-  decision?: { approval: string; kind?: string; verb?: string }; remoteKey?: string;
+  decision?: { approval: string; kind?: string; verb?: string; approver?: 'phone-passkey' }; remoteKey?: string;
   // Shown on the card if this call is held (approvals.ts ApprovalContext); never audited, never part of the action.
   context?: ApprovalContext;
   // The asking chat's session key (as for grants); never audited or shown, only bound into a held action.
@@ -1851,7 +1851,17 @@ async function handle(input: unknown, conn: Socket) {
     }
     else if (methodName.startsWith('phone.')) {
       if (!phone) { if (methodName === 'phone.status') result = { enabled: false, ready: false }; else throw new GateError('denied', 'Chrome phone approvals are not configured'); }
-      else { try { result = await phone.call(methodName, params); } catch { throw new GateError('denied', 'Phone request refused. Reopen the current review link or check pairing at the Mac.'); } }
+      else {
+        try {
+          result = await phone.call(methodName, params);
+          if (methodName === 'phone.decision.finish' && typeof params.id === 'string' && isRecord(result)) {
+            const row = approvals.get(params.id);
+            meta.decision = { approval: params.id, kind: String(row.kind), verb: result.status === 'granted' ? 'grant' : 'deny', approver: 'phone-passkey' };
+            if (typeof result.fingerprint === 'string') meta.remoteKey = result.fingerprint;
+            result = { status: result.status };
+          }
+        } catch { throw new GateError('denied', 'Phone request refused. Reopen the current review link or check pairing at the Mac.'); }
+      }
     }
     else if (Object.hasOwn(methods, methodName)) {
       if (typeof method === 'string' && ['approval.grant', 'approval.deny', 'approval.cancel'].includes(method)) {
@@ -1916,7 +1926,7 @@ function callAudit(method: unknown, params: IncomingParams, meta: CallMeta, resu
     ...(meta.shot ? { shot: meta.shot } : {}),
     ...(meta.reason ? { reason: meta.reason } : {}),
     // A decision from another device names who, which request and what was decided: never its signature or nonce.
-    ...(meta.decision ? { approver: 'remote', kind: meta.decision.kind, verb: meta.decision.verb } : {}),
+    ...(meta.decision ? { approver: meta.decision.approver ?? 'remote', kind: meta.decision.kind, verb: meta.decision.verb } : {}),
     ...(meta.remoteKey ? { fingerprint: meta.remoteKey } : {}),
     ...(typeof method === 'string' && ['click', 'hover', 'type', 'press', 'select', 'scroll', 'upload'].includes(method)
       && isRecord(result) && typeof result.changed === 'boolean' ? { changed: result.changed } : {}),
