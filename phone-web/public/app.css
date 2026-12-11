@@ -30,7 +30,7 @@ body {
   display: flex; align-items: center; gap: var(--s2); padding: calc(var(--s2) + env(safe-area-inset-top)) var(--s3) var(--s2);
   border-bottom: 1px solid var(--rule); font-size: 15px; position: sticky; top: 0; background: var(--paper); z-index: 2;
 }
-.mark { width: 14px; height: 14px; border: 3px solid var(--human); border-radius: 3px; }
+.mark { width: 28px; height: 28px; flex: none; background: url("/icon.svg") center / contain no-repeat; }
 .brand { font-weight: 600; }
 .where { color: var(--quiet); }
 .clock { margin-left: auto; color: var(--quiet); font-size: 15px; }

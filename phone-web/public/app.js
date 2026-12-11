@@ -80,7 +80,7 @@
     'review-expired': 'This view is too old. Unlock again to see the current request.',
     'broker-unavailable': 'Gaddi on the Mac is not answering. Check the Mac is awake, then try again.',
     'broker-timeout': 'Gaddi on the Mac took too long to answer. Nothing was approved. Try again.',
-    offline: 'The phone cannot reach the Mac. Check that Tailscale is on, then try again.',
+    offline: 'Cannot reach the Mac. Open Tailscale on this device and check it says Connected. Then return to Chrome and try again. The Mac must be awake and online.',
     'not-this-phone': 'This page only opens on the phone enrolled with Gaddi.',
     cancelled: 'Passkey cancelled. Nothing was sent.',
     // An iPad only reuses the iPhone's synced passkey (PHONE-DEVICE-SLOT); WebAuthn reports a missing one as a cancel.
@@ -104,7 +104,7 @@
   function locked() {
     $where.textContent = 'Approval';
     show(el('h1', { text: 'A request is waiting for you' }),
-      el('p', { class: 'lede', text: 'Unlock with your passkey to see exactly what the agent wants to do. Nothing about it is shown before that.' }));
+      el('p', { class: 'lede', text: 'First, unlock the private screenshot and request details. This does not approve anything. After you review them, your passkey confirms your answer.' }));
     if (!passkeyOK()) { show(el('h1', { text: 'Open this in Chrome' }), el('p', { text: MESSAGES['no-passkey'] })); return; }
     const btn = el('button', { class: 'primary', text: 'Unlock with passkey', onclick: () => unlock(btn) });
     actions(el('div', { class: 'row one' }, btn));
@@ -178,7 +178,7 @@
     if (needsPicture && !hasPicture) approve.disabled = true;
     actions(el('div', { class: 'row' }, deny, approve), approve.disabled
       ? 'Denying asks for your passkey. Approving this one needs the Mac.'
-      : 'Each answer asks for your passkey. Approving allows this one action, once; it does not do it yet.');
+      : 'Your next passkey check signs your choice for this request only.');
 
     function markUnreliable() {
       if (!needsPicture) return;

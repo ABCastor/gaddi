@@ -122,7 +122,7 @@ export function createHandler({ config, identify, broker, log = () => {}, limitP
       if (req.headers.host !== hostHeader || req.socket.servername !== config.host) return send(421, 'Misdirected request');
       // 2. Phone identity from the connection itself.
       const who = await identify(req.socket);
-      if (!who.ok) { route = 'identity:' + who.reason; return send(403, 'This page only opens on the enrolled phone.'); }
+      if (!who.ok) { route = 'identity:' + who.reason; return send(403, 'This device is not authorized by Gaddi. If this is your iPad, finish adding it on the Mac, then reload this page.'); }
       if (!health.ok) return send(503, 'Gaddi phone review is not available right now.');
       const minute = Math.floor(Date.now() / 60000), key = minute, n = (buckets.get(key) || 0) + 1;
       buckets.clear(); buckets.set(key, n);
