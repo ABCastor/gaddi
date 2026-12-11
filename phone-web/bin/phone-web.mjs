@@ -11,7 +11,7 @@ import { execFile } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { loadConfig, defaultSocket, configPath } from '../src/config.mjs';
 import { brokerClient } from '../src/broker.mjs';
-import { whoisIdentifier, tailscaleJSON } from '../src/identity.mjs';
+import { whoisIdentifier, tailscaleJSON, deviceAllowlist } from '../src/identity.mjs';
 import { createHandler } from '../src/server.mjs';
 
 const log = o => process.stdout.write(JSON.stringify({ ts: new Date().toISOString(), ...o }) + '\n');
@@ -34,7 +34,7 @@ async function preflight() {
   const hp = `${config.host}:${config.port}`;
   if (serve?.TCP?.[String(config.port)] || serve?.Web?.[hp] || serve?.AllowFunnel?.[hp]) throw new Error(`port ${config.port} is already used by tailscale serve/funnel`);
   checkCert();
-  return selfIPs;
+  return { selfIPs, selfIDs: [self.ID, self.StableID].filter(Boolean) };
 }
 
 function checkCert() {
@@ -51,9 +51,11 @@ function renewCert() {
     { timeout: 120000 }, err => { log({ cert: err ? 'renew-failed' : 'ok' }); resolve(); }));
 }
 
-const selfIPs = await preflight().catch(e => die(e.message));
+const { selfIPs, selfIDs } = await preflight().catch(e => die(e.message));
 const broker = brokerClient(process.env.GADDI_SOCKET || defaultSocket());
-const identify = whoisIdentifier({ tailscale: config.tailscale, nodeID: config.nodeID, selfIPs });
+// The iPad slot comes only from the broker's status (refreshed every 10 s, void after 25 s without a good answer).
+const devices = deviceAllowlist({ primary: config.nodeID, selfIDs });
+const identify = whoisIdentifier({ tailscale: config.tailscale, nodeID: config.nodeID, selfIPs, extraNodes: devices.nodes });
 const handler = createHandler({ config, identify, broker, log });
 const tlsOpts = () => ({ cert: fs.readFileSync(config.certFile), key: fs.readFileSync(config.keyFile), minVersion: 'TLSv1.2' });
 const servers = config.listen.map(() => https.createServer({ ...tlsOpts(), requestTimeout: 30000, headersTimeout: 10000 }, handler));
@@ -68,10 +70,11 @@ async function tick() {
     const st = await broker('phone.status', {});
     const ok = st?.origin === config.origin;
     handler.setHealth({ ok });
-    if (!ok) { if (lastReady !== 'origin-mismatch') log({ ready: 'origin-mismatch' }); lastReady = 'origin-mismatch'; return; }
+    if (!ok) { devices.clear(); if (lastReady !== 'origin-mismatch') log({ ready: 'origin-mismatch' }); lastReady = 'origin-mismatch'; return; }
+    devices.update(st);
     await broker('phone.ready', { origin: config.origin, nodeID: config.nodeID });
     if (lastReady !== 'ok') log({ ready: 'ok' }); lastReady = 'ok';
-  } catch (e) { if (lastReady !== e.code) log({ ready: e.code || 'error' }); lastReady = e.code; }
+  } catch (e) { devices.clear(); if (lastReady !== e.code) log({ ready: e.code || 'error' }); lastReady = e.code; }
 }
 await tick(); setInterval(tick, 10000);
 

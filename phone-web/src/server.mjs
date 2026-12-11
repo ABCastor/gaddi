@@ -149,6 +149,8 @@ export function createHandler({ config, identify, broker, log = () => {}, limitP
       if (!b || typeof b !== 'object' || Array.isArray(b)) return json(400, { error: 'bad-request' });
       const [build, shape] = ROUTES[name];
       const [method, params] = build(b);
+      // Only a connection-derived second node travels to the broker; never accept it from the JSON body.
+      if (who.secondNode) params.secondNode = who.secondNode;
       const result = await broker(method, params);
       return json(200, shape(result, config, b));
     } catch (e) {

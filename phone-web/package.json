@@ -5,5 +5,5 @@
   "description": "Private tailnet HTTPS gateway for Gaddi phone reviews (passkey in Chrome on iPhone).",
   "engines": { "node": ">=22" },
   "bin": { "gaddi-phone-web": "bin/phone-web.mjs", "gaddi-phone-web-setup": "bin/phone-web-setup.mjs" },
-  "scripts": { "start": "node bin/phone-web.mjs", "test": "node test/run.mjs" }
+  "scripts": { "start": "node bin/phone-web.mjs", "test": "node test/devices.test.mjs && node test/run.mjs" }
 }

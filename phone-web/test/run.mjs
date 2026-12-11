@@ -159,11 +159,20 @@ await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2
 const shot = name => page.screenshot({ path: path.join(OUT, name + '.png'), fullPage: false });
 
 await check('enroll: passkey created, full comparison digest shown and equal to the broker\'s', async () => {
+  fb.st.status.enabled = false; // as the real broker: nothing is enabled until the Mac signs
   await page.goto(origin + '/enroll'); await shot('1-enroll');
   await page.getByRole('button', { name: 'Create passkey' }).click();
   await page.getByText('Now check the Mac').waitFor();
   const shown = (await page.locator('.code span').allTextContents()).join('');
   assert.equal(shown, fb.st.comparison); assert.equal(shown.length, 64); await shot('2-enroll-code');
+  fb.st.status.enabled = true;
+});
+await check('enroll: already paired (e.g. on an added iPad) -> no second passkey offered, actionable message', async () => {
+  const n = fb.st.log.filter(l => l.method === 'phone.register.options').length;
+  await page.goto(origin + '/enroll'); await page.getByText('Already paired').waitFor();
+  await page.getByText('let the passkey sync').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Create passkey' }).count(), 0);
+  assert.equal(fb.st.log.filter(l => l.method === 'phone.register.options').length, n); await shot('2b-enroll-already-paired');
 });
 await check('review: before unlock nothing about the request is fetched or shown', async () => {
   apiSeen.length = 0; await page.goto(origin + '/r/a1b2c3d4e5f60718');
@@ -237,7 +246,9 @@ await check('dark mode render', async () => {
   const fb2 = await fakeBroker({ socket: socketPath, origin, rpId: 'localhost', fixtures });
   await page.emulateMedia({ colorScheme: 'dark' });
   // re-enroll on the new fake broker, then open a review
+  fb2.st.status.enabled = false;
   await page.goto(origin + '/enroll'); await page.getByRole('button', { name: 'Create passkey' }).click(); await page.getByText('Now check the Mac').waitFor();
+  fb2.st.status.enabled = true;
   await page.goto(origin + '/r/a1b2c3d4e5f60718'); await page.getByRole('button', { name: 'Unlock with passkey' }).click();
   await page.locator('.shot .box').waitFor(); await shot('12-review-dark');
   for (const w of [320, 768]) { await page.setViewportSize({ width: w, height: 700 });

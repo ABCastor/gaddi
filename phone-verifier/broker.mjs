@@ -1,5 +1,5 @@
 // Optional broker module. Authority comes from a verified WebAuthn assertion, never the web gateway or Telegram.
-import { enrollmentMessage } from "./enrollment.mjs";
+import { deviceMessage, enrollmentMessage, NODE_ID } from "./enrollment.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -62,8 +62,9 @@ export function createPhone(
     new URL(origin).protocol !== "https:" || !rpID.endsWith(".ts.net") ||
     !/^n[A-Za-z0-9]{3,48}$/.test(nodeID)
   ) fail();
-  const file = path.join(home, "phone-passkey.json");
-  let active, pair, register, lease = 0;
+  const file = path.join(home, "phone-passkey.json"),
+    devicesFile = path.join(home, "phone-devices.json");
+  let active, pair, register, device, deviceProblem, lease = 0;
   const tickets = new Map(),
     reviews = new Map(),
     scope = sha(JSON.stringify([origin, nodeID]));
@@ -73,6 +74,14 @@ export function createPhone(
     );
   const message = enrollmentMessage;
   const revocation = (a) => sha("phone.revoked|" + cmp(a) + "|" + a.proof.ts);
+  // The creation identity of one signed enrollment: re-enrolling (even the same credential) yields a new generation,
+  // so a second-device record signed for an earlier enrollment can never be honoured again.
+  const generation = (a) =>
+    sha(JSON.stringify(["gaddi-phone-generation-v1", cmp(a), a.proof.ts, sha(a.proof.sig)]));
+  const deviceRevocation = (d) =>
+    sha("phone.device.revoked|" + d.node + "|" + d.generation + "|" + d.proof.ts);
+  const deviceText = (a, node, ts) =>
+    deviceMessage({ origin, primary: nodeID, node, credential: cmp(a), generation: generation(a), ts });
   try {
     const a = JSON.parse(fs.readFileSync(file, "utf8"));
     if (
@@ -93,6 +102,32 @@ export function createPhone(
         "Saved phone enrollment could not be verified; phone approval remains off.",
       );
     }
+  }
+  // PHONE-DEVICE-SLOT load. Invariant: a saved second device is honoured only while the exact enrollment it was signed
+  // for is active, under this origin and primary node, with a valid owner signature over deviceMessage, and not
+  // journalled as revoked. Anything else leaves the iPhone exactly as before and the second device off.
+  try {
+    const d = JSON.parse(fs.readFileSync(devicesFile, "utf8"));
+    if (!active) deviceProblem = "stale";
+    else if (
+      d?.v !== 1 || d.origin !== origin || d.primary !== nodeID ||
+      typeof d.node !== "string" || !NODE_ID.test(d.node) || d.node === nodeID ||
+      typeof d.proof?.sig !== "string" || !Number.isSafeInteger(d.proof.ts)
+    ) deviceProblem = "unverified";
+    else if (d.credential !== cmp(active) || d.generation !== generation(active)) {
+      deviceProblem = "stale";
+    } else if (
+      !crypto.verify(
+        "sha256",
+        Buffer.from(deviceText(active, d.node, d.proof.ts)),
+        ownerPublicKey(),
+        Buffer.from(d.proof.sig, "base64"),
+      )
+    ) deviceProblem = "unverified";
+    else if (proofs.wasSpent(deviceRevocation(d))) deviceProblem = "revoked";
+    else device = d;
+  } catch (e) {
+    if (e.code !== "ENOENT") deviceProblem = "unverified";
   }
   function prune() {
     for (const m of [tickets, reviews]) {
@@ -163,7 +198,30 @@ export function createPhone(
       enabled: !!active,
       comparison: pair?.until > clock() ? pair.comparison : null,
       ready: !!active && lease > clock(),
+      // The only source of the gateway's second-node allowlist. Empty unless a verified slot belongs to `active`.
+      devices: active && device ? [{ nodeID: device.node, since: device.proof.ts }] : [],
+      ...(active
+        ? { primary: nodeID, credential: cmp(active), generation: generation(active) }
+        : {}),
+      ...(deviceProblem ? { deviceProblem } : {}),
     };
+  }
+  // Removes the second device only. The iPhone enrollment is untouched. Because both devices share one credential,
+  // a decision cannot be attributed to a device, so every unspent phone approval and open review is withdrawn too.
+  function dropDevice() {
+    const previous = device;
+    device = deviceProblem = undefined;
+    reviews.clear();
+    tickets.clear();
+    try {
+      try {
+        if (previous) proofs.spend([deviceRevocation(previous)]);
+      } finally {
+        fs.rmSync(devicesFile, { force: true });
+      }
+    } finally {
+      if (previous) revoke();
+    }
   }
   function url(a) {
     return active && lease > clock() && a.status === "pending" &&
@@ -177,14 +235,19 @@ export function createPhone(
     reviews.clear();
     tickets.clear();
     try {
-      // Persist invalidation of this exact signed enrollment, even if an old enrollment backup reappears.
-      try {
-        if (previous) proofs.spend([revocation(previous)]);
-      } finally {
-        fs.rmSync(file, { force: true });
-      }
+      // Revoking the enrollment also ends any second-device membership; it is journalled before files go.
+      dropDevice();
     } finally {
-      revoke();
+      try {
+        // Persist invalidation of this exact signed enrollment, even if an old enrollment backup reappears.
+        try {
+          if (previous) proofs.spend([revocation(previous)]);
+        } finally {
+          fs.rmSync(file, { force: true });
+        }
+      } finally {
+        revoke();
+      }
     }
     return status();
   }
@@ -262,6 +325,10 @@ export function createPhone(
     return s;
   }
   async function call(method, p) {
+    // Gateway membership caches may outlive revocation. Check the actual signed slot here, including across awaits.
+    const slot = device;
+    const guard = () => { if (p?.secondNode !== undefined && (!slot || device !== slot || slot.node !== p.secondNode)) fail(); };
+    guard();
     switch (method) {
       case "phone.status":
         return status();
@@ -330,10 +397,39 @@ export function createPhone(
       }
       case "phone.disable":
         return stop();
+      case "phone.device.add": {
+        // Owner-led only: a fresh Touch ID signature over deviceMessage for this exact node, origin, credential and
+        // generation. One slot: replacing the iPad needs an explicit revoke first, so no old membership carries over.
+        const a = active;
+        if (
+          !a || device || typeof p.nodeID !== "string" || !NODE_ID.test(p.nodeID) ||
+          p.nodeID === nodeID
+        ) fail();
+        proofs.verify(p.proof, deviceText(a, p.nodeID, p.proof?.ts));
+        if (active !== a || device) fail();
+        const value = {
+          v: 1,
+          origin,
+          primary: nodeID,
+          node: p.nodeID,
+          credential: cmp(a),
+          generation: generation(a),
+          proof: { ts: p.proof.ts, sig: p.proof.sig },
+        };
+        persisted(devicesFile, value);
+        device = value;
+        deviceProblem = undefined;
+        return status();
+      }
+      case "phone.device.revoke":
+        // Only removes authority, so like phone.disable it needs no signature.
+        dropDevice();
+        return status();
       case "phone.review.options":
         return authOptions(p.id, "read");
       case "phone.review.open": {
         const s = await check(p.id, p.response, "read");
+        guard();
         const review = random();
         insert(reviews, review, {
           id: p.id,
@@ -350,6 +446,7 @@ export function createPhone(
         return authOptions(p.id, "decision", p.review, p.verb);
       case "phone.decision.finish": {
         const s = await check(p.id, p.response, "decision", p.review, p.verb);
+        guard();
         const r = reviews.get(p.review);
         reviews.delete(p.review);
         if (

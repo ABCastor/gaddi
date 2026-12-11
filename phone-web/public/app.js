@@ -83,10 +83,13 @@
     offline: 'The phone cannot reach the Mac. Check that Tailscale is on, then try again.',
     'not-this-phone': 'This page only opens on the phone enrolled with Gaddi.',
     cancelled: 'Passkey cancelled. Nothing was sent.',
+    // An iPad only reuses the iPhone's synced passkey (PHONE-DEVICE-SLOT); WebAuthn reports a missing one as a cancel.
+    'no-synced-passkey': 'No Gaddi passkey was used. On an iPad this passkey must sync from your iPhone: use the same Apple Account with iCloud Keychain (Settings > Apple Account > iCloud > Passwords), or the same Google Password Manager account in Chrome on both, then try again. Do not create a new passkey here; your iPhone stays the paired device.',
+    'already-paired': 'Gaddi already has a paired passkey. This page cannot add a second one or replace your iPhone. To use an iPad, let the passkey sync to it and add the iPad on the Mac.',
     'no-passkey': 'This browser cannot use a passkey here. Open the link in Chrome, not inside Telegram.',
   };
   const explain = e => {
-    if (e?.name === 'NotAllowedError' || e?.name === 'AbortError') return MESSAGES.cancelled;
+    if (e?.name === 'NotAllowedError' || e?.name === 'AbortError') return /iPad/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent)) ? MESSAGES['no-synced-passkey'] : MESSAGES.cancelled;
     if (e?.name === 'SecurityError' || e?.name === 'NotSupportedError') return MESSAGES['no-passkey'];
     return MESSAGES[e?.code] || `Something went wrong (${String(e?.code || e?.name || 'error').slice(0, 40)}). Nothing was approved.`;
   };
@@ -242,8 +245,12 @@
     show(el('h1', { text: 'Add this phone to Gaddi' }),
       el('p', { class: 'lede', text: 'This creates a passkey for Gaddi on this phone. It allows nothing until you confirm it on the Mac.' }));
     if (!passkeyOK()) { show(el('h1', { text: 'Open this in Chrome' }), el('p', { text: MESSAGES['no-passkey'] })); return; }
-    const btn = el('button', { class: 'primary', text: 'Create passkey', onclick: () => create(btn) });
-    actions(el('div', { class: 'row one' }, btn));
+    // Never offer to create a second credential while one is enrolled (the broker refuses it too).
+    api('status').then(s => {
+      if (s.enabled) return failure('Already paired', { code: 'already-paired' });
+      const btn = el('button', { class: 'primary', text: 'Create passkey', onclick: () => create(btn) });
+      actions(el('div', { class: 'row one' }, btn));
+    }).catch(e => failure('Not available', e, () => location.reload()));
   }
   async function create(btn) {
     busy(btn, 'Waiting for passkey…');

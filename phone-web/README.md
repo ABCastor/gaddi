@@ -90,8 +90,28 @@ node bin/phone-web-setup.mjs launchagent > ~/Library/LaunchAgents/com.gaddi.phon
 Stop it: `launchctl bootout gui/$(id -u)/com.gaddi.phone-web` (owner), or kill the PID from the log. Revoking the phone
 is a broker action; removing `nodeID`/config makes the gateway refuse to start.
 
+## Second device: the owner's iPad (PHONE-DEVICE-SLOT)
+
+One more node may open these pages: the owner's iPad, with the **same** passkey as the iPhone, synced by iCloud Keychain
+or Google Password Manager. Nothing about the iPhone changes, and there is never a second passkey.
+
+```sh
+node phone-web/bin/phone-web-setup.mjs doctor            # read-only: find the iPad's stable node ID (n…)
+node phone-verifier/manage.mjs device-add --node <iPad ID> # in Terminal: compare, type "add ipad", Touch ID
+node phone-verifier/manage.mjs status                    # shows the second device, or why a saved one was ignored
+node phone-verifier/manage.mjs device-revoke             # in Terminal: removes the iPad; the iPhone stays paired
+```
+
+The gateway learns the iPad's node only from the broker's `phone.status` (every 10 s) and forgets it when the broker
+stops listing it, after 25 s without a good answer, or on any broker error. The iPad must also pass a tenant check
+against `tailscale status` (same user as the Mac, in the network map, unexpired, iOS/iPadOS, owning the address).
+Without the synced passkey the iPad cannot answer; the page says how to sync it and never offers to create one. If a
+separate iPad credential is ever wanted, that is a second step: a new enrollment kind with its own signed scope and its
+own revocation, not an extension of this slot.
+
 ## Tests
 
+`node test/devices.test.mjs`: the iPad slot's identity rules (injected whois/status, fake clock; no network).
 `node test/run.mjs`: synthetic only. Temp dir, fake broker on a temp Unix socket (checks clientData type/challenge/
 origin, does **not** verify signatures), localhost TLS with a throwaway cert trusted only by that Chrome instance
 (`--ignore-certificate-errors-spki-list`), headless Chrome with a CDP virtual authenticator at 390×844, 320, 768, plus
