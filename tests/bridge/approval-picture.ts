@@ -186,4 +186,119 @@ export async function approvalPicture({ context, daemon, url, pass, captureDirec
   }
   await call('chrome.close', { tabs: [tab.id] });
   pass('approval JPEG target colours and boxes, including offscreen and focused targets, preserve scroll/focus/background');
+  await pointPicture({ context, daemon, url, pass });
+}
+
+// POINT-PICTURE: a click at a point is pictured at that point, in the tab's own viewport, including a scrolled one, and
+// only while the point still holds what the gate judged. Every refusal leaves the card without a picture, never the
+// click without its checks (the click re-checks the same facts before its press).
+export async function pointPicture({ context, daemon, url, pass, captureDirectory }: {
+  context: BrowserContext; daemon: FakeDaemon; url: string; pass: (message: string) => void; captureDirectory?: string;
+}) {
+  const call = callsFor(daemon), active = await call('chrome.active');
+  const tab = await call('chrome.open', { url: `${url}approval.html#point` });
+  const page = await waitFor(() => context.pages().find(page => page.url() === `${url}approval.html#point`), 'point picture fixture page');
+  await page.waitForLoadState('load');
+  const background = [242, 236, 216];
+  const near = (pixel: readonly number[], colour: readonly number[]) => colour.every((component, index) => Math.abs(pixel[index] - component) < 14);
+  // What the gate binds for a point click (daemon.ts FRAME-BIND, TX-BIND), read from the same describe the broker uses.
+  const checkedAt = async (at: { x: number; y: number }) => {
+    const d = await daemon.call('chrome.describe', { tab: tab.id, at }) as Record<string, unknown>;
+    assert.equal(typeof d.documentId, 'string', 'describe by point names its document');
+    return { name: d.name, href: d.href, ...(Array.isArray(d.committed) ? { committed: d.committed } : {}),
+      frame: { id: typeof d.frameId === 'number' ? d.frameId : 0, origin: d.origin, document: d.documentId },
+      ...(typeof d.transaction === 'string' && d.transaction ? { transaction: d.transaction } : {}) };
+  };
+  const state = () => page.evaluate(() => ({ x: scrollX, y: scrollY, focus: document.activeElement?.id, hidden: document.hidden }));
+  const sample = (shot: ApprovalCapture, points: [number, number][]) => page.evaluate(async ({ shot, points }) => {
+    const bitmap = await createImageBitmap(await (await fetch(`data:image/jpeg;base64,${shot.data}`)).blob());
+    const canvas = document.createElement('canvas'); canvas.width = bitmap.width; canvas.height = bitmap.height;
+    const ctx = canvas.getContext('2d')!; ctx.drawImage(bitmap, 0, 0); bitmap.close();
+    return { width: canvas.width, height: canvas.height,
+      pixels: points.map(([x, y]) => [...ctx.getImageData(Math.floor(x), Math.floor(y), 1, 1).data]) };
+  }, { shot, points });
+  for (const [name, selector, scroll, colour] of [
+    ['top', '#near', [0, 0], [214, 35, 143]],
+    ['scrolled', '#small', [60, 1080], [214, 35, 143]],
+    ['scrolled-wide', '#wide', [200, 1700], [20, 170, 100]],
+    ['bottom-right-edge', '#bottom-right', [1400, 3600], [214, 35, 143]],
+  ] as const) {
+    await page.evaluate(([x, y]) => { scrollTo(x, y); }, scroll);
+    await page.screenshot({ timeout: 3000 }); // Paint the deliberate scroll; discarded.
+    const geometry = await page.locator(selector).evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return { left: r.left, top: r.top, width: r.width, height: r.height, viewWidth: document.documentElement.clientWidth, viewHeight: document.documentElement.clientHeight, scrollX, scrollY };
+    });
+    // A point inside the target away from its label, or near the viewport's edge for the edge case, so the mark is clamped into the picture.
+    const at = name === 'bottom-right-edge'
+      ? { x: Math.round(Math.min(geometry.left + geometry.width - 6, geometry.viewWidth - 3)), y: Math.round(Math.min(geometry.top + geometry.height - 6, geometry.viewHeight - 3)) }
+      : { x: Math.round(geometry.left + geometry.width * .2), y: Math.round(geometry.top + geometry.height * .8) };
+    assert.ok(at.x > geometry.left && at.y > geometry.top && at.x < geometry.viewWidth && at.y < geometry.viewHeight, `point fixture ${name} lies on its target ${JSON.stringify([at, geometry])}`);
+    if (name !== 'top') assert.ok(geometry.scrollY > 0, `ASSERT_POINT_CAPTURE_SCROLLED: ${name} fixture is scrolled`);
+    const checkedDescription = await checkedAt(at);
+    const initial = await state();
+    await page.evaluate(() => {
+      document.body.dataset.captureEvents = '';
+      const events = ['scroll', 'focusin', 'focusout', 'click', 'input', 'keydown', 'pointerdown', 'mousedown', 'mousemove'];
+      const record = (event: Event) => { document.body.dataset.captureEvents += event.type + ','; };
+      events.forEach(event => document.addEventListener(event, record, true));
+      Object.assign(window, { endPointObservation: () => events.forEach(event => document.removeEventListener(event, record, true)) });
+    });
+    const raw = await daemon.call('chrome.approvalCapture', { tab: tab.id, at, checkedDescription });
+    assert.ok(isRecord(raw) && isRecord(raw.box), `ASSERT_POINT_CAPTURE_BOX: ${name}`);
+    const shot = raw as unknown as ApprovalCapture;
+    assert.deepEqual(await state(), initial, `ASSERT_POINT_CAPTURE_NO_SCROLL: ${name}`);
+    assert.equal(await page.evaluate(() => document.body.dataset.captureEvents), '', `ASSERT_POINT_CAPTURE_NO_INPUT: ${name}`);
+    await page.evaluate(() => (window as unknown as { endPointObservation: () => void }).endPointObservation());
+    assert.equal((await call('chrome.active')).id, active.id, `ASSERT_POINT_CAPTURE_BACKGROUND: ${name}`);
+    assert.equal(shot.mimeType, 'image/jpeg');
+    assert.ok(shot.width >= 1 && shot.height >= 1 && shot.width <= 1200 && shot.height <= 720, `ASSERT_POINT_CAPTURE_LIMIT: ${name}`);
+    const { box } = shot;
+    assert.ok(box.x >= 0 && box.y >= 0 && box.width > 0 && box.height > 0 && box.x + box.width <= shot.width + 0.01 && box.y + box.height <= shot.height + 0.01,
+      `ASSERT_POINT_CAPTURE_BOX: ${name} mark inside the picture ${JSON.stringify(box)} in ${shot.width}x${shot.height}`);
+    // Pixels per CSS pixel; the mark is 28 CSS pixels square around the point.
+    const scale = box.width / 28;
+    // Where the point itself is in the picture: the mark's centre unless the viewport edge clamped it.
+    const pointInImage: [number, number] = name === 'bottom-right-edge'
+      ? [shot.width - (geometry.viewWidth - at.x) * scale, shot.height - (geometry.viewHeight - at.y) * scale]
+      : [box.x + box.width / 2, box.y + box.height / 2];
+    assert.ok(pointInImage[0] >= box.x - 0.5 && pointInImage[0] <= box.x + box.width + 0.5 && pointInImage[1] >= box.y - 0.5 && pointInImage[1] <= box.y + box.height + 0.5,
+      `ASSERT_POINT_CAPTURE_MARK: ${name} the point lies inside its mark ${JSON.stringify([pointInImage, box])}`);
+    // Above the target's top edge is page background: the mark sits on the target, not merely on some pink.
+    const above: [number, number] = [pointInImage[0], pointInImage[1] - (at.y - geometry.top + 12) * scale];
+    const decoded = await sample(shot, above[1] >= 0 ? [pointInImage, above] : [pointInImage]);
+    assert.equal(decoded.width, shot.width); assert.equal(decoded.height, shot.height);
+    assert.ok(near(decoded.pixels[0], colour), `ASSERT_POINT_CAPTURE_COLOUR: ${name} point pixel ${decoded.pixels[0]} expected ${colour}`);
+    if (decoded.pixels[1]) assert.ok(near(decoded.pixels[1], background), `ASSERT_POINT_CAPTURE_COLOUR: ${name} above the target ${decoded.pixels[1]} expected page background`);
+    if (captureDirectory) {
+      fs.mkdirSync(captureDirectory, { recursive: true });
+      fs.writeFileSync(path.join(captureDirectory, `${name}.jpg`), Buffer.from(shot.data, 'base64'));
+      fs.writeFileSync(path.join(captureDirectory, `${name}.json`), JSON.stringify({ at, scroll, width: shot.width, height: shot.height, box }));
+    }
+    console.log(`POINT_CAPTURE ${name} at=${JSON.stringify(at)} scroll=${JSON.stringify(scroll)} ${shot.width}x${shot.height} box=${JSON.stringify(box)}`);
+  }
+  pass('point picture: top, scrolled and edge points are marked on their own target without scroll, focus or input');
+  // Refusals: each leaves the card without a picture.
+  await page.evaluate(() => { scrollTo(60, 1080); });
+  await page.screenshot({ timeout: 3000 });
+  const small = await page.locator('#small').evaluate(el => { const r = el.getBoundingClientRect(); return { x: Math.round(r.left + r.width * .2), y: Math.round(r.top + r.height * .8) }; });
+  const checked = await checkedAt(small);
+  const refused = async (params: Record<string, unknown>, pattern: RegExp, assertion: string) => {
+    const reply = await daemon.request('chrome.approvalCapture', { tab: tab.id, ...params });
+    assert.equal(reply.result, undefined, `${assertion}: no picture`);
+    assert.match(reply.error?.message || '', pattern, `${assertion}: ${reply.error?.message}`);
+  };
+  await page.locator('#small').evaluate(el => el.setAttribute('aria-label', 'Keep forever'));
+  await refused({ at: small, checkedDescription: checked }, /changed since it was checked/, 'ASSERT_POINT_CAPTURE_CHANGED');
+  await page.locator('#small').evaluate(el => el.removeAttribute('aria-label'));
+  await refused({ at: small, checkedDescription: { ...checked, frame: { ...checked.frame, document: 'another-document' } } }, /changed since it was checked/, 'ASSERT_POINT_CAPTURE_DOCUMENT');
+  await refused({ at: small, checkedDescription: { ...checked, href: 'https://elsewhere.example/' } }, /changed since it was checked/, 'ASSERT_POINT_CAPTURE_CHANGED');
+  await refused({ at: small, checkedDescription: { name: checked.name, href: checked.href } }, /changed since it was checked/, 'ASSERT_POINT_CAPTURE_UNBOUND');
+  await refused({ at: small, to: { x: small.x + 40, y: small.y }, checkedDescription: checked }, /drag/, 'ASSERT_POINT_CAPTURE_DRAG');
+  await refused({ at: { x: 5000, y: 10 }, checkedDescription: checked }, /outside the viewport/, 'ASSERT_POINT_CAPTURE_OUTSIDE');
+  // The unchanged point is still pictured afterwards: the refusals above were the changes, not the page.
+  assert.ok(isRecord(await daemon.call('chrome.approvalCapture', { tab: tab.id, at: small, checkedDescription: checked })), 'ASSERT_POINT_CAPTURE_CONTROL');
+  assert.deepEqual(await page.evaluate(() => ({ x: scrollX, y: scrollY })), { x: 60, y: 1080 }, 'ASSERT_POINT_CAPTURE_NO_SCROLL: refusals');
+  await call('chrome.close', { tabs: [tab.id] });
+  pass('point picture: a changed name, destination or document, an unbound point, a drag and an off-viewport point get no picture');
 }

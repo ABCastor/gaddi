@@ -578,6 +578,78 @@ async function resolvePoint(tab, at, check) {
     }
     throw new Error('That point is inside more than four nested documents; click it with a selector inside the frame instead');
 }
+// POINT-PICTURE: the approval picture of a click at a point, which has no selector because the point is the click.
+// Invariants: (1) the picture is taken only while the point still holds what the gate judged, by the same FRAME-BIND
+// and TX-BIND facts the click checks before its press (same Chrome frame, origin and document; same name, destination,
+// transaction and chosen options), so a changed target leaves the card without a picture; (2) it shows the tab's own
+// viewport as it is now: no scroll, focus, emulation or input, and the region never leaves the visible viewport;
+// (3) the mark is the point itself, in the image's pixels, and the app draws it, not the page; (4) a target, scroll or
+// zoom that changes while the picture is taken discards it; (5) a drag has two points and the card one mark, so a drag
+// is never pictured. A picture is only shown on the card: it never authorizes, aims or changes the click.
+const POINT_MARK = 28, POINT_CLIP = { width: 720, height: 420 };
+function pointHolds(resolved, checked) {
+    const frame = checked?.frame;
+    if (!checked || !frame || typeof checked.name !== 'string' || resolved.blind)
+        return false;
+    const target = resolved.target;
+    return (resolved.frameId ?? 0) === frame.id && target.origin === frame.origin && target.documentId === frame.document
+        && target.name === checked.name
+        && (checked.transaction === undefined || target.transaction === checked.transaction)
+        && (checked.href === undefined || target.href === checked.href)
+        && (checked.committed === undefined || JSON.stringify(target.committed ?? null) === JSON.stringify(checked.committed));
+}
+// The facts of a point that must not change while its picture is taken (the page's signature may: a clock ticks).
+const pointFacts = ({ target: { signature, ...target }, frameId, frameUrl, blind }) => JSON.stringify({ target, frameId, frameUrl, blind });
+async function pointCapture(tab, params, check, route, result) {
+    const at = params.at;
+    if (params.to)
+        throw new Error('A drag has two points and is not pictured');
+    if (!Number.isFinite(at.x) || !Number.isFinite(at.y))
+        throw new Error('Capture point is not a point');
+    return withDebugger(tab, async (send) => {
+        // The tab's viewport in document CSS pixels, which is where a viewport point lies in the page and what the clip
+        // is measured in. A pinch zoom (visual viewport moved or scaled against the layout one) or a page zoom would
+        // put the press and the picture in different pixels, so neither is pictured.
+        const viewport = async () => {
+            const { cssLayoutViewport: layout, cssVisualViewport: visual } = await send('Page.getLayoutMetrics');
+            if (visual.scale !== 1 || (visual.zoom ?? 1) !== 1 || visual.offsetX !== 0 || visual.offsetY !== 0)
+                throw new Error('Capture viewport is zoomed');
+            return { x: layout.pageX, y: layout.pageY, width: visual.clientWidth, height: visual.clientHeight };
+        };
+        const view = await viewport();
+        if (at.x < 0 || at.y < 0 || at.x >= view.width || at.y >= view.height || view.width < POINT_MARK || view.height < POINT_MARK)
+            throw new Error('Capture point is outside the viewport');
+        const before = await resolvePoint(tab, at, check);
+        if (!pointHolds(before, params.checkedDescription))
+            throw new Error('Capture point changed since it was checked');
+        // The device pixel ratio from the extension's own world, where the page cannot redefine it.
+        const [ratio] = await chrome.scripting.executeScript({ target: { tabId: tab }, injectImmediately: true, world: 'ISOLATED',
+            func: () => devicePixelRatio, args: [] });
+        check();
+        const pixelRatio = ratio?.result;
+        if (typeof pixelRatio !== 'number' || !Number.isFinite(pixelRatio) || pixelRatio <= 0 || pixelRatio > 8)
+            throw new Error('Capture pixel ratio unknown');
+        // Around the point, inside the visible viewport; the point stays in the picture even at an edge.
+        const page = { x: view.x + at.x, y: view.y + at.y };
+        const width = Math.min(view.width, POINT_CLIP.width), height = Math.min(view.height, POINT_CLIP.height);
+        const clip = { x: Math.min(Math.max(view.x, page.x - width / 2), view.x + view.width - width),
+            y: Math.min(Math.max(view.y, page.y - height / 2), view.y + view.height - height), width, height };
+        const scale = Math.min(1, 1200 / clip.width, 720 / clip.height) / pixelRatio;
+        const { data } = await send('Page.captureScreenshot', { format: 'jpeg', quality: 70, captureBeyondViewport: false, clip: { ...clip, scale } });
+        const after = await resolvePoint(tab, at, check);
+        if (pointFacts(after) !== pointFacts(before) || JSON.stringify(await viewport()) !== JSON.stringify(view))
+            throw new Error('Capture target moved');
+        const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: 'image/jpeg' }));
+        const { width: pixelsWide, height: pixelsHigh } = bitmap;
+        bitmap.close();
+        check();
+        const mark = { x: Math.min(Math.max(clip.x, page.x - POINT_MARK / 2), clip.x + clip.width - POINT_MARK),
+            y: Math.min(Math.max(clip.y, page.y - POINT_MARK / 2), clip.y + clip.height - POINT_MARK) };
+        const box = { x: (mark.x - clip.x) * pixelsWide / clip.width, y: (mark.y - clip.y) * pixelsHigh / clip.height,
+            width: POINT_MARK * pixelsWide / clip.width, height: POINT_MARK * pixelsHigh / clip.height };
+        return { ...result, data, mimeType: 'image/jpeg', width: pixelsWide, height: pixelsHigh, box };
+    }, check, false, route);
+}
 // While an agent's input runs in a tab the user is not looking at, a tab the page asks
 // for opens behind their work instead of bringing Chrome to the front (popups.ts).
 const NEW_CONTEXT_MS = 10000, NEW_CONTEXT_WAIT_MS = 500;
@@ -1616,6 +1688,8 @@ async function dispatchAction({ method, params = {} }, scope) {
                     ...(after ? { position: { before, after } } : {}) };
             });
         }
+        if (action === 'approvalCapture' && params.at)
+            return pointCapture(tab, params, check, route, result);
         if (action === 'approvalCapture')
             return withDebugger(tab, async (send) => {
                 const target = await onPage(tab, 'captureBox', params, check);

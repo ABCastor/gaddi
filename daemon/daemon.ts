@@ -1027,7 +1027,11 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
       selector: targetSelector, checkedDescription: args._description, ...(method === 'press' ? { key: args.key } : {}),
       // The picture is of the judged option: the page checks the value's option against it.
       ...(method === 'select' ? { value: args.value } : {}) },
-      connection, Math.min(deadline, Date.now() + 3000)) : undefined,
+      connection, Math.min(deadline, Date.now() + 3000))
+      // POINT-PICTURE: a click at a point is pictured at that point, checked against the same bound facts (frame,
+      // name, destination, transaction) its press is. A drag has two points and one mark, so it gets no picture.
+      : at && !to && args._description?.frame ? () => bridge.request('chrome.approvalCapture', { tab: resolvedTab, at,
+        checkedDescription: args._description }, connection, Math.min(deadline, Date.now() + 3000)) : undefined,
     // An approval covers this exact file: its name, size and content digest.
     action: { method, caller: meta.caller, url: pageURL, ...args, ...(args._description ? { _description: boundDescription(args._description) } : {}),
       ...(download ? { download } : {}), ...(secretFill ? { item: secretFill.item.id, vault: secretFill.item.vault, field: 'password', fill: secretFill.target } : {}),

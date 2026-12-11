@@ -25,7 +25,7 @@ import { chromium } from 'playwright-core';
 import { FakeDaemon, waitFor } from './fake-daemon.ts';
 import { visibleChecks } from './visible.ts';
 import { waitChecks } from './wait.ts';
-import { approvalPicture } from './approval-picture.ts';
+import { approvalPicture, pointPicture } from './approval-picture.ts';
 import { versionPage, instrumentVersion } from './version-page.ts';
 import { pageStateRead, pageStateInput } from './page-state.ts';
 import { pageRecovery } from './page-recovery.ts';
@@ -58,6 +58,8 @@ let backgroundGuard: ReturnType<typeof watchHeadless> | undefined, context: Brow
 const fixtureTimers = new Set<ReturnType<typeof setTimeout>>();
 const pass = (label: string) => { passed++; console.log(`PASS ${label}`); };
 const restartOnly = process.env.GADDI_BRIDGE_RESTART_ONLY === '1';
+// POINT-PICTURE: only the point picture checks, right after the extension attaches (targeted runs and their mutations).
+const pointPictureOnly = process.env.GADDI_POINT_PICTURE_ONLY === '1';
 const broken = process.env.GADDI_BRIDGE_BREAK_NAMES === '1';
 const brokenExplicitClose = process.env.GADDI_BRIDGE_BREAK_EXPLICIT_CLOSE === '1';
 const brokenScreenshot = process.env.GADDI_BRIDGE_BREAK_SCREENSHOT === '1';
@@ -128,6 +130,16 @@ try {
     if (process.env.GADDI_BRIDGE_BREAK_GESTURE !== mode) continue;
     const file = path.join(extension, 'dist/extension/bg.js'), source = fs.readFileSync(file, 'utf8');
     assert.ok(source.includes(marker), `${mode} gesture mutation point exists`);
+    fs.writeFileSync(file, source.replace(marker, replacement));
+  }
+  // POINT-PICTURE: the point's place in the scrolled document, and the last check of what the point holds, each removed.
+  for (const [mode, marker, replacement] of [
+    ['scroll', 'const page = { x: view.x + at.x, y: view.y + at.y };', 'const page = { x: at.x, y: at.y };'],
+    ['check', 'if (!pointHolds(before, params.checkedDescription))', 'if (false)'],
+  ] as const) {
+    if (process.env.GADDI_BRIDGE_BREAK_POINT_CAPTURE !== mode) continue;
+    const file = path.join(extension, 'dist/extension/bg.js'), source = fs.readFileSync(file, 'utf8');
+    assert.equal(source.split(marker).length, 2, `${mode} point capture mutation point exists once`);
     fs.writeFileSync(file, source.replace(marker, replacement));
   }
   // TX-BIND and FRAME-BIND: each last check before a press, and the churn the digest leaves out, must be able to fail.
@@ -346,6 +358,9 @@ try {
   await foreground.bringToFront();
   if (restartOnly) {
     await restartDeadline({ context, worker, daemon, page, url, id, pass });
+  } else if (pointPictureOnly) {
+    await pointPicture({ context, daemon, url, pass, captureDirectory: path.join(repo, 'tests/.state/point-captures') });
+    backgroundGuard.check();
   } else {
   const { tabs } = await call('chrome.tabs');
   const tab = tabs.find(tab => tab.url === url)?.id;

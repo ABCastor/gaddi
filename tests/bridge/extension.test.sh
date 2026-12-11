@@ -222,6 +222,18 @@ for pair in intercept:ASSERT_DRAG_DROP buttons:ASSERT_DRAG_SELECTS_TEXT wait:ASS
   echo "FALSIFIED gestures: the $mode mutation fails $assertion"
 done
 
+# POINT-PICTURE: a point pictured without the scroll offset, or without its last check of what the point holds, fails
+# its check by name (targeted run: only the point picture checks).
+for pair in scroll:ASSERT_POINT_CAPTURE_COLOUR check:ASSERT_POINT_CAPTURE_CHANGED; do
+  mode=${pair%%:*} assertion=${pair#*:}
+  LOG=tests/.state/logs/bridge-point-capture-$mode-falsified.log
+  if GADDI_POINT_PICTURE_ONLY=1 GADDI_BRIDGE_BREAK_POINT_CAPTURE=$mode node tests/bridge/extension.ts >"$LOG" 2>&1; then
+    echo "FAIL the $mode point capture mutation did not fail $assertion"; exit 1
+  fi
+  if ! rg -q "AssertionError.*$assertion" "$LOG"; then cat "$LOG"; echo "FAIL $mode point capture falsification failed for an unrelated reason"; exit 1; fi
+  echo "FALSIFIED point picture: the $mode mutation fails $assertion"
+done
+
 LOG=tests/.state/logs/bridge-hscroll-falsified.log
 if GADDI_BRIDGE_BREAK_HSCROLL=1 node tests/bridge/extension.ts >"$LOG" 2>&1; then
   echo 'FAIL horizontal scroll mutation passed'; exit 1

@@ -1351,6 +1351,41 @@ async function approvalPictures(c: Client, b: Bridge) {
   }
   b.control.captureWidth = 8; b.control.captureHeight = 8;
   pass('context-image-size-limit-accepts-1200-by-720-and-refuses-either-overflow-with-action-still-held');
+  // POINT-PICTURE: a click at a point (no selector) is pictured at that point, against the facts its press is bound to.
+  const pointCaptures = () => b.calls.filter(m => m.method === 'chrome.approvalCapture');
+  const clicksBefore = b.calls.filter(m => m.method === 'chrome.click').length;
+  const pointCard = await pending(c, await rejected(c, 'click', { tab: 7, at: { x: 120, y: 240 } }, 'held'));
+  const pointPath = assertPicture(pointCard);
+  const pointCapture = pointCaptures().at(-1)!;
+  assert.deepEqual(pointCapture.params.at, { x: 120, y: 240 }, 'ASSERT_POINT_CAPTURE: a held point click requests the picture at its point');
+  assert.equal(pointCapture.params.selector, undefined, 'ASSERT_POINT_CAPTURE: the point is never swapped for a selector');
+  assert.equal(pointCapture.params.to, undefined);
+  const bound = pointCapture.params.checkedDescription;
+  assert.ok(bound?.name === 'Procedi al pagamento' && bound.frame?.id === 0 && bound.frame.document === 'doc-top' && typeof bound.frame.origin === 'string',
+    `ASSERT_POINT_CAPTURE: the picture is checked against the point's bound facts ${JSON.stringify(bound)}`);
+  assert.ok(pointCapture.deadline && pointCapture.deadline <= Date.now() + 3000, 'ASSERT_APPROVAL_CAPTURE_BUDGET: point capture');
+  // The picture changes nothing the approval binds: the approved point click runs once, as before, and the picture goes.
+  await result(c, 'approval.grant', { id: pointCard.id, proof: proof(pointCard) });
+  await result(c, 'click', { tab: 7, at: { x: 120, y: 240 }, approval: pointCard.id });
+  const pointClick = b.calls.filter(m => m.method === 'chrome.click');
+  assert.equal(pointClick.length, clicksBefore + 1);
+  assert.deepEqual([pointClick.at(-1)!.params.at, pointClick.at(-1)!.params.selector], [{ x: 120, y: 240 }, undefined]);
+  assert.equal(fs.existsSync(pointPath), false, 'ASSERT_APPROVAL_CLEANUP: a spent point approval removes its picture');
+  // A hold at one point is one point too.
+  const holdCard = await pending(c, await rejected(c, 'click', { tab: 7, at: { x: 36, y: 36 }, holdMs: 2000 }, 'held'));
+  assertPicture(holdCard);
+  assert.deepEqual(pointCaptures().at(-1)!.params.at, { x: 36, y: 36 }, 'ASSERT_POINT_CAPTURE: a held hold at a point is pictured');
+  await result(c, 'approval.cancel', { id: holdCard.id });
+  pass('a-held-point-click-and-hold-are-pictured-at-their-point-with-the-binding-unchanged');
+  // A drag has a start and an end and the card one mark: it is held without a picture, never with half of one.
+  const capturesBeforeDrag = pointCaptures().length;
+  const dragCard = await pending(c, await rejected(c, 'click', { tab: 7, at: { x: 30, y: 30 }, to: { x: 31, y: 31 } }, 'held'));
+  assert.equal(pointCaptures().length, capturesBeforeDrag, 'ASSERT_POINT_CAPTURE_DRAG: a drag requests no picture');
+  assert.equal(dragCard.imagePath, undefined, 'ASSERT_POINT_CAPTURE_DRAG: a drag card has no picture');
+  assert.equal(dragCard.box, undefined, 'ASSERT_POINT_CAPTURE_DRAG: a drag card has no mark');
+  await result(c, 'approval.cancel', { id: dragCard.id });
+  assert.equal(b.calls.filter(m => m.method === 'chrome.click').length, clicksBefore + 1, 'held point actions never reached Chrome');
+  pass('a-held-drag-gets-no-picture');
   const retained = await pending(c, await rejected(c, 'click', { selector: '#pay' }, 'held'));
   const retainedPath = assertPicture(retained);
   for (const conn of [...clients, ...bridges]) conn.destroy();
