@@ -96,5 +96,5 @@ export function createProofVerifier({ publicKeyPath, usedPath }: { publicKeyPath
     try { fs.writeFileSync(fd, entries.join('\n') + '\n'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     for (const entry of entries) used.add(entry);
   }
-  return { verify, spend };
+  return { verify, spend, wasSpent: (digest: string) => used.has(digest) };
 }

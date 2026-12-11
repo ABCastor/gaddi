@@ -201,7 +201,20 @@ try {
   const old = await decision(e.id, (await review(e.id)).review);
   phone = init();
   await assert.rejects(call("decision.finish", old));
+  const f = hold("type", "claim-revoked");
+  await call(
+    "decision.finish",
+    await decision(f.id, (await review(f.id)).review),
+  );
+  const claim = store.claimFill(f.id, f.action, undefined);
+  assert.equal(claim.mayDispatch(), true);
+  const stateFile = path.join(home, "phone-passkey.json"),
+    beforeRevocation = fs.readFileSync(stateFile);
   await call("disable");
+  assert.equal(claim.mayDispatch(), false);
+  assert.equal(claim.settle("not-dispatched"), false);
+  assert.equal(store.get(f.id).status, "cancelled");
+  fs.writeFileSync(stateFile, beforeRevocation); // Restoring an old authorized file must not reverse revocation.
   assert.equal(store.get(d.id).status, "cancelled");
   assert.equal((await init().call("phone.status", {})).enabled, false);
   store.stop();

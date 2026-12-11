@@ -1052,6 +1052,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     let value: string;
     try { value = await getPassword(secretFill.item); } catch { throw noDispatch(PASSWORD_UNAVAILABLE); }
     const until = Math.min(deadline, fillClaim?.deadline ?? Infinity);
+    if (fillClaim && !fillClaim.mayDispatch()) { value = ''; throw noDispatch('Phone authority was revoked.'); }
     if (Date.now() >= until) throw noDispatch('The fill deadline elapsed.');
     // Once handed to the extension, silence, errors, or unknown responses mean it may have written.
     // Only the dedicated extension response can prove that its write command was never attempted.

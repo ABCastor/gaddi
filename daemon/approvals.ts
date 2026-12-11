@@ -346,6 +346,7 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
     return view(a);
   }
   const fillAttempts = new WeakMap<StoredApproval, number>();
+  const revokedClaims = new WeakSet<StoredApproval>();
   // SECRET-FILL: claim synchronously before credential IO. Persist before dispatch; only a
   // confirmed pre-dispatch failure can release this exact claim, without renewing its deadline.
   function claimFill(id: unknown, action: ApprovalAction, targetSelector: string | undefined, binding?: Binding) {
@@ -356,7 +357,7 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
     onChange();
     const deadline = Math.min(Date.parse(String(a.expiresAt)), Date.now() + (deadlines.get(a) ?? 0) - performance.now());
     let settled = false;
-    return { id: String(a.id), deadline, settle(outcome: 'not-dispatched' | 'moved' | 'spent' | 'ambiguous') {
+    return { id: String(a.id), deadline, mayDispatch: () => a.status === 'claimed' && !revokedClaims.has(a), settle(outcome: 'not-dispatched' | 'moved' | 'spent' | 'ambiguous') {
       if (settled || a.status !== 'claimed') return false;
       settled = true;
       if (outcome === 'spent' || outcome === 'ambiguous') {
@@ -364,7 +365,7 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
         return false;
       }
       if (Date.now() >= deadline || performance.now() >= (deadlines.get(a) ?? 0)) { resolve(a, 'expired'); return false; }
-      if (outcome === 'moved' || attempts >= 5) { resolve(a, 'cancelled'); return false; }
+      if (outcome === 'moved' || attempts >= 5 || revokedClaims.has(a)) { resolve(a, 'cancelled'); return false; }
       resolve(a, 'granted');
       return true;
     } };
@@ -410,6 +411,8 @@ export function createApprovals({ ttlMinutes = 10, waitMinutes = ttlMinutes, onC
   function revokeRemote(by: 'remote' | 'phone-passkey' = 'remote') {
     // AUTH-PHONE: remove every affected authority before any fallible save, cleanup or event.
     // Do not call list/get here: an unrelated expiry sweep may fail while saving its own change.
+    // A claimed write already handed to the extension may finish but may never be re-granted on a preparation failure.
+    for (const a of entries.values()) if (a.status === 'claimed' && a.by === by) revokedClaims.add(a);
     const revoked = [...entries.values()].filter(a => a.status === 'granted' && a.by === by);
     for (const a of revoked) Object.assign(a, { status: 'cancelled', resolvedAt: new Date().toISOString() });
     for (const a of revoked) removePicture(a);

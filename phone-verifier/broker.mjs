@@ -71,6 +71,7 @@ export function createPhone(
       JSON.stringify(["gaddi-phone-credential-v1", scope, c.id, c.key, c.user]),
     );
   const message = (comparison, ts) => `gaddi.phone.enable|${comparison}|${ts}`;
+  const revocation = (a) => sha("phone.revoked|" + cmp(a) + "|" + a.proof.ts);
   try {
     const a = JSON.parse(fs.readFileSync(file, "utf8"));
     if (
@@ -84,7 +85,7 @@ export function createPhone(
         Buffer.from(a.proof.sig, "base64"),
       )
     ) fail();
-    active = a;
+    if (!proofs.wasSpent(revocation(a))) active = a;
   } catch (e) {
     if (e.code !== "ENOENT") {
       throw Error(
@@ -170,11 +171,17 @@ export function createPhone(
       : undefined;
   }
   function stop() {
+    const previous = active;
     active = pair = register = undefined;
     reviews.clear();
     tickets.clear();
     try {
-      fs.rmSync(file, { force: true });
+      // Persist invalidation of this exact signed enrollment, even if an old enrollment backup reappears.
+      try {
+        if (previous) proofs.spend([revocation(previous)]);
+      } finally {
+        fs.rmSync(file, { force: true });
+      }
     } finally {
       revoke();
     }
