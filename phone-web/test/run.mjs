@@ -53,6 +53,14 @@ await check('identity: only the configured, authorized, unexpired node at its ow
   const before = calls; await id(sock('100.70.0.9')); assert.equal(calls, before, 'positive result cached');
 });
 
+await check('whois without legacy auth flag requires corroborating live owner network map', async () => {
+  const ip='100.70.0.9', nodeID='nPHONE1', user=10;
+  const n={StableID:nodeID,User:user,Addresses:[ip+'/32'],KeyExpiry:new Date(Date.now()+60000).toISOString()};
+  const peer={ID:nodeID,UserID:user,InNetworkMap:true,OS:'iOS',TailscaleIPs:[ip]};
+  async function allowed(p) {const f=whoisIdentifier({nodeID,runWhois:async()=>({Node:n}),runStatus:async()=>({BackendState:'Running',Self:{UserID:user},Peer:{key:p}})});return (await f({remoteAddress:ip})).ok;}
+  assert(await allowed(peer));for(const delta of [{UserID:11},{InNetworkMap:false},{Expired:true},{OS:'macOS'},{TailscaleIPs:[]}])assert.equal(await allowed({...peer,...delta}),false);
+});
+
 // ---------------------------------------------------------------- fixtures: TLS + JPEG
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-test-'));
 execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1', '-subj', '/CN=localhost',
