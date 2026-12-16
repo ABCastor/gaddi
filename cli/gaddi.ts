@@ -171,7 +171,9 @@ if (process.env.GADDI_CHAT || process.env.GADDI_PROJECT) params.context = { chat
 const tabCommands = ['look', 'read', 'html', 'screenshot', 'goto', 'back', 'click', 'drag', 'hold', 'hover', 'type', 'press', 'scroll', 'select', 'upload', 'eval', 'emulate', 'wait', 'signin'];
 if (tabCommands.includes(cmd)) {
   // A lone numeric scroll argument is a distance; use --tab to remove ambiguity.
-  if (tab === undefined && /^\d+$/.test(args[0] || '') && (args.length > 1 || ['look', 'read', 'html', 'screenshot', 'back', 'signin'].includes(cmd))) tab = Number(args.shift());
+  if (tab === undefined && /^\d+$/.test(args[0] || '') && (args.length > 1 || ['look', 'read', 'html', 'screenshot', 'back', 'signin'].includes(cmd)
+    // A capture by the Nth copy button names no selector, so its one number is the tab.
+    || cmd === 'click' && save?.nth !== undefined)) tab = Number(args.shift());
   if (tab !== undefined) {
     if (!Number.isSafeInteger(tab) || tab < 0) die('tab must be a nonnegative integer', 2);
     params.tab = tab;

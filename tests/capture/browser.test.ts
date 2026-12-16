@@ -31,6 +31,9 @@ const breaking = process.env.GADDI_CAPTURE_BREAK;
 let token: string;
 do token = crypto.randomBytes(30).toString('base64url'); while (!/[0-9]/.test(token) || !/[A-Z]/.test(token) || !/[a-z]/.test(token));
 const account = crypto.randomBytes(16).toString('hex');
+// Cloudflare's R2 layout: each value sits inside its own Copy button (as its text and title), labels beside it.
+const r2id = crypto.randomBytes(16).toString('hex'), r2secret = crypto.randomBytes(32).toString('hex');
+const ownButton = (value: string) => `<button class="own" title="${value}" type="button" aria-label="Copy to clipboard"><span>${value}</span><span aria-live="polite"></span></button>`;
 const plain = 'plain-secret-' + [...crypto.randomBytes(12)].map(n => 'abcdefghijklmnopqrstuvwxyz'[n % 26]).join('');
 const MARK = '[credential hidden: browser_click save:{item} stores it in 1Password]';
 let passed = 0;
@@ -77,12 +80,14 @@ const page = `<!doctype html><title>API token created</title><main>
 <section id="created"><h2>Your API token</h2><p>Copy this token to access the API. For security, it will not be shown again.</p>
   <div class="row"><input id="token" readonly value="${token}"><button class="copy" aria-label="Copy to clipboard">⧉</button></div>
   <div class="row"><pre>curl -H "Authorization: Bearer ${token}" https://api.example.test/verify</pre><button class="copy" aria-label="Copy to clipboard">⧉</button></div></section>
+<section id="r2"><p>Use these S3-compatible credentials with the R2 API or any S3 client.</p>
+  <div><div>Access Key ID</div>${ownButton(r2id)}<div>Secret Access Key</div>${ownButton(r2secret)}</div></section>
 <section><h2>Notes</h2><p id="plain">${plain}</p>
   <div class="row"><span>docs/tokens</span><button class="copy" aria-label="Copy to clipboard">⧉</button></div>
   <div class="row"><span>support-ticket-0042</span><button class="copy" aria-label="Copy to clipboard">⧉</button></div></section>
 </main><script>
-for (const button of document.querySelectorAll('.copy')) button.addEventListener('click', () => {
-  const source = button.previousElementSibling, text = source.value ?? source.textContent;
+for (const button of document.querySelectorAll('.copy, .own')) button.addEventListener('click', () => {
+  const source = button.classList.contains('own') ? button : button.previousElementSibling, text = button.classList.contains('own') ? button.title : source.value ?? source.textContent;
   navigator.clipboard?.writeText(text).catch(() => {});
   fetch('/copied', { method: 'POST', body: text });
 });
@@ -202,7 +207,9 @@ try { if (pid > 0) { process.kill(pid, 0); process.exit(0); } } catch {} process
   assert.ok(String(look.text).includes(MARK) || String(look.outline).includes(MARK), 'ASSERT_LOOK_MASKED: look says where the credential went');
   if (process.env.GADDI_CAPTURE_DEBUG) console.log('DEBUG', String(look.text).replaceAll(token, '<T>').slice(0, 1500));
   assert.ok(String(look.text).includes(account) && String(look.text).includes(plain),'ASSERT_LOOK_NOT_OVERMASKED: an account ID next to a copy button with no credential words stays');
+  assert.ok(!JSON.stringify(look).includes(r2secret) && !JSON.stringify(look).includes(r2id), 'ASSERT_LOOK_MASKED_OWN: a value inside its own Copy button, labelled as a key');
   const html = await ok('html', { tab });
+  assert.ok(!String(html.html).includes(r2secret), 'ASSERT_HTML_MASKED_OWN: the title attribute too');
   assert.ok(!String(html.html).includes(token), 'ASSERT_HTML_MASKED');
   const evaluated = await ok('eval', { tab, expression: 'document.querySelector("#token").value + " " + document.querySelector("pre").textContent' });
   assert.ok(!JSON.stringify(evaluated).includes(token), 'ASSERT_EVAL_MASKED');
@@ -242,6 +249,14 @@ try { if (pid > 0) { process.kill(pid, 0); process.exit(0); } } catch {} process
   }
   pass('nth copy button: token saved, receipt has length and short hash only');
 
+  // The Secret Access Key, read from inside its own Copy button (the sixth on the page).
+  const r2 = await ok('click', { tab, save: { item: 'Gaddi capture r2', nth: 6, pattern: '[0-9a-f]{64}' } });
+  const r2Receipt = r2.capture as Record<string, unknown>;
+  if (live && r2Receipt.itemId) created.push(String(r2Receipt.itemId));
+  assert.deepEqual([r2Receipt.saved, r2Receipt.source, r2Receipt.sha256],
+    [true, 'element', crypto.createHash('sha256').update(r2secret).digest('hex').slice(0, 8)], 'ASSERT_CAPTURE_OWN');
+  pass('a value inside its own Copy button is masked and captured from the page');
+
   // 5. Same title again: nothing saved, said plainly.
   const again = await ok('click', { tab, save: { item: TITLE, nth: 3 } });
   assert.equal((again.capture as Record<string, unknown>).saved, false, 'ASSERT_TITLE_TAKEN');
@@ -276,11 +291,12 @@ try { if (pid > 0) { process.kill(pid, 0); process.exit(0); } } catch {} process
   assert.deepEqual([clipReceipt.saved, clipReceipt.source, clipReceipt.sha256, viaClipboard.clicked], [true, 'clipboard', sha, true], 'ASSERT_CLIPBOARD_CAPTURE');
   assert.equal(fs.readFileSync(board, 'utf8'), 'owner clipboard before', 'ASSERT_CLIPBOARD_RESTORED');
   if (live) {
-    created.push(String(clipReceipt.itemId));
-    const read = liveOp(['item', 'get', created[0], '--vault', VAULT, '--fields', 'label=credential', '--reveal']);
+    const clipId = String(clipReceipt.itemId);
+    created.push(clipId);
+    const read = liveOp(['item', 'get', clipId, '--vault', VAULT, '--fields', 'label=credential', '--reveal']);
     assert.equal(crypto.createHash('sha256').update(read.stdout.trim()).digest('hex').slice(0, 8), sha, 'ASSERT_LIVE_STORED clipboard');
-    assert.equal(liveOp(['item', 'delete', created[0], '--vault', VAULT]).status, 0);
-    created.shift();
+    assert.equal(liveOp(['item', 'delete', clipId, '--vault', VAULT]).status, 0);
+    created.splice(created.indexOf(clipId), 1);
   }
   pass('clipboard path: copy button pressed through the click gates, value saved, clipboard restored');
 

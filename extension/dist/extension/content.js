@@ -352,6 +352,17 @@ export async function pageTask(action, params = {}) {
             }
             return [];
         }
+        // A copy control that carries its value itself (the value as its text or title, as Cloudflare's R2 keys do), when
+        // the label beside it talks about a key, secret or token.
+        function ownValues(control) {
+            const own = [control.getAttribute('title') ?? '', String(control.innerText ?? control.textContent ?? '')]
+                .flatMap(text => credentialShaped(text.trim()) ? [text.trim()] : tokensIn(text));
+            if (!own.length)
+                return [];
+            const parent = control.parentElement;
+            const context = String(parent?.innerText ?? '').slice(0, 3000) + ' ' + String(parent?.parentElement?.innerText ?? '').slice(0, 3000);
+            return CREDENTIAL_WORDS.test(context) ? [...new Set(own)] : [];
+        }
         let sensitiveCache;
         function sensitiveValues() {
             if (sensitiveCache)
@@ -363,6 +374,8 @@ export async function pageTask(action, params = {}) {
                 if (attribute && credentialShaped(attribute))
                     values.add(attribute);
                 for (const { value } of valuesNear(control, controls))
+                    values.add(value);
+                for (const value of ownValues(control))
                     values.add(value);
             }
             const body = (document.body?.textContent ?? '').slice(0, 1_000_000);
@@ -1302,6 +1315,9 @@ export async function pageTask(action, params = {}) {
             const attribute = control.getAttribute('data-clipboard-text')?.trim();
             if (!params.capture?.clipboard && attribute)
                 return { value: keep(attribute), selector: selectorFor(control) };
+            const own = ownValues(control);
+            if (!params.capture?.clipboard && own.length === 1)
+                return { value: keep(own[0]), selector: selectorFor(control) };
             const near = [...new Map(valuesNear(control).map(entry => [entry.value, entry])).values()];
             if (!params.capture?.clipboard && near.length === 1)
                 return { value: keep(near[0].value), selector: selectorFor(near[0].el) };

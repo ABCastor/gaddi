@@ -325,6 +325,16 @@ export async function pageTask(action: string, params: ChromeParams = {}): Promi
     }
     return [];
   }
+  // A copy control that carries its value itself (the value as its text or title, as Cloudflare's R2 keys do), when
+  // the label beside it talks about a key, secret or token.
+  function ownValues(control: PageElement): string[] {
+    const own = [control.getAttribute('title') ?? '', String((control as HTMLElement).innerText ?? control.textContent ?? '')]
+      .flatMap(text => credentialShaped(text.trim()) ? [text.trim()] : tokensIn(text));
+    if (!own.length) return [];
+    const parent = control.parentElement as HTMLElement | null;
+    const context = String(parent?.innerText ?? '').slice(0, 3000) + ' ' + String((parent?.parentElement as HTMLElement | null)?.innerText ?? '').slice(0, 3000);
+    return CREDENTIAL_WORDS.test(context) ? [...new Set(own)] : [];
+  }
   let sensitiveCache: string[] | undefined;
   function sensitiveValues(): string[] {
     if (sensitiveCache) return sensitiveCache;
@@ -334,6 +344,7 @@ export async function pageTask(action: string, params: ChromeParams = {}): Promi
       const attribute = control.getAttribute('data-clipboard-text')?.trim();
       if (attribute && credentialShaped(attribute)) values.add(attribute);
       for (const { value } of valuesNear(control, controls)) values.add(value);
+      for (const value of ownValues(control)) values.add(value);
     }
     const body = (document.body?.textContent ?? '').slice(0, 1_000_000);
     for (const match of body.matchAll(/\bBearer\s+([A-Za-z0-9_\-.~+\/=]{20,1024})/g)) if (credentialShaped(match[1])) values.add(match[1]);
@@ -1085,6 +1096,8 @@ export async function pageTask(action: string, params: ChromeParams = {}): Promi
     }
     const attribute = control!.getAttribute('data-clipboard-text')?.trim();
     if (!params.capture?.clipboard && attribute) return { value: keep(attribute), selector: selectorFor(control!) } satisfies PageResults['captureSecret'];
+    const own = ownValues(control!);
+    if (!params.capture?.clipboard && own.length === 1) return { value: keep(own[0]), selector: selectorFor(control!) } satisfies PageResults['captureSecret'];
     const near = [...new Map(valuesNear(control!).map(entry => [entry.value, entry])).values()];
     if (!params.capture?.clipboard && near.length === 1) return { value: keep(near[0].value), selector: selectorFor(near[0].el) } satisfies PageResults['captureSecret'];
     return { button: selectorFor(control!) } satisfies PageResults['captureSecret'];
