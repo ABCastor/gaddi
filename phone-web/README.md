@@ -92,9 +92,9 @@ node bin/phone-web-setup.mjs launchagent > ~/Library/LaunchAgents/com.gaddi.phon
 Stop it: `launchctl bootout gui/$(id -u)/com.gaddi.phone-web` (owner), or kill the PID from the log. Revoking the phone
 is a broker action; removing `nodeID`/config makes the gateway refuse to start.
 
-## Second device: the owner's iPad (PHONE-DEVICE-SLOT)
+## Second device: the user's iPad (PHONE-DEVICE-SLOT)
 
-One more node may open these pages: the owner's iPad, with the **same** passkey as the iPhone, synced by iCloud Keychain
+One more node may open these pages: the user's iPad, with the **same** passkey as the iPhone, synced by iCloud Keychain
 or Google Password Manager. Nothing about the iPhone changes, and there is never a second passkey.
 
 ```sh

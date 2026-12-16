@@ -44,9 +44,9 @@ const mutations: Record<string, [string | RegExp, string]> = {
   // Show goes back to the 16 Nov behaviour: activate the tab and ask for attention, never restore.
   SHOW: [/await handOff\(tab\.windowId, (\{ \.\.\.\(browser\.show === 'front' \|\| params\.focus === true \? \{ focused: true \} : \{\}\), drawAttention: true \}), check\);/,
     'await chrome.windows.update(tab.windowId, $1);'],
-  // OWNER-SHOW: the owner's own "Show the tab" no longer focuses the window (the 4 Dec 2026 defect).
+  // OWNER-SHOW: without the broker's focus flag, the user's own "Show the tab" would not focus the window.
   OWNER_FOCUS: [" || params.focus === true ? { focused: true }", " ? { focused: true }"],
-  // Foreground open selects its tab but no longer restores the window.
+  // Without the hand-off, a foreground open selects its tab but does not restore the window.
   OPEN: ['await handOff(opened.windowId, {}, check);', 'void 0;'],
   // Background open restores too: ordinary work would surface the window.
   QUIET: [/if \(params\.foreground === true\)(\s+await handOff\(opened\.windowId)/, 'if (true)$1'],
@@ -181,12 +181,12 @@ try {
   }
   pass('show from minimized: Gaddi window restored with the owner\'s bounds, the shown tab active, unrelated window untouched');
 
-  // OWNER-SHOW: the owner clicked "Show the tab" on a notice; the broker adds focus, so the window comes forward. Gaddi's
-  // window is open but behind the owner's (restoring from minimized focuses it anyway, so that would prove nothing).
+  // OWNER-SHOW: the user clicked "Show the tab" on a notice; the broker adds focus, so the window comes forward. Gaddi's
+  // window is open but behind the user's (restoring from minimized focuses it anyway, so that would prove nothing).
   await worker.evaluate(async windowId => { await chrome.windows.update(windowId, { focused: true }); }, owner);
   await waitFor(async () => (await win(owner)).focused, 'owner window focused before the owner show');
   // Headless Chrome reports several windows focused at once, so the oracle is what the extension asked Chrome to do:
-  // chrome.windows.update calls are recorded in the service worker for the owner's show and for an agent's show.
+  // chrome.windows.update calls are recorded in the service worker for the user's show and for an agent's show.
   await worker.evaluate(() => {
     const scope = globalThis as unknown as { gaddiUpdates: [number, chrome.windows.UpdateInfo][] };
     scope.gaddiUpdates = [];
@@ -209,7 +209,7 @@ try {
   }
   pass('owner show (focus): the extension asks Chrome to focus the window holding the tab, the tab active; an agent show does not');
 
-  // OWNER-DONE: the broker's look at a page the owner works on reads the sign-in fields without the debugger.
+  // OWNER-DONE: the broker's look at a page the user works on reads the sign-in fields without the debugger.
   // A tab no agent action has touched (created in Chrome directly).
   const fresh = await worker.evaluate(async url => {
     const tab = (await chrome.tabs.create({ url, active: false }))!;

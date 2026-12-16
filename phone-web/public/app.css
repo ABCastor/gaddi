@@ -1,4 +1,4 @@
-/* Gaddi phone review. Tokens are app/Sources/Theme.swift: paper/ink neutrals, human (orange) = the owner's
+/* Gaddi phone review. Tokens are app/Sources/Theme.swift: paper/ink neutrals, human (orange) = the user's
    decision, machine (teal) = words that came from the agent. System face, as the Mac app. */
 :root {
   --paper: #FAF9F4; --sunk: #EFEDE6; --tile: #FFFFFF; --ink: #14130F; --quiet: #5E594E; --faint: #8A8478;

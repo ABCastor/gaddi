@@ -232,7 +232,7 @@ switch (cmd) {
   case 'wait': {
     const options = parseJSON(take('JSON options'));
     if (!isRecord(options) || Object.keys(options).some(key => !['text', 'selector', 'url', 'gone', 'timeout', 'owner'].includes(key))) die('wait requires JSON wait options', 2);
-    // OWNER-DONE: {"owner":true} waits for the owner to finish on this tab; the broker checks the rest.
+    // OWNER-DONE: {"owner":true} waits for the user to finish on this tab; the broker checks the rest.
     if (isRecord(options) && options.owner !== undefined) Object.assign(params, options);
     else Object.assign(params, waitParams(options as Record<string, unknown>)); break;
   }

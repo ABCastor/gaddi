@@ -158,8 +158,8 @@ try {
     reset(true); await signin(); const secondId = await grant();
     assert.equal((await signin({ approval: secondId })).outcome, 'signed_in');
     pass('two-step local fixture submits username, waits and submits password');
-    // SIGNIN-SUBMIT: an ordinary login submits itself, so submit:true is accepted there (it used to throw inside the
-    // broker and come back as the generic "Sign-in unavailable or site refused").
+    // SIGNIN-SUBMIT: an ordinary login submits itself, so submit:true is accepted there (rather than throwing inside the
+    // broker and coming back as the generic "Sign-in unavailable or site refused").
     reset(); assert.equal((await signin({ submit: true })).step, 'approval'); const submitId = await grant();
     const submitted = await signin({ submit: true, approval: submitId });
     assert.equal(submitted.outcome, 'signed_in', 'ASSERT_LOGIN_SUBMIT_TRUE: ' + JSON.stringify(submitted));

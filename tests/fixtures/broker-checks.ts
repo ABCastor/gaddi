@@ -58,7 +58,7 @@ const env = { ...process.env, GADDI_APP_LAUNCHER: launcher, OMNIREAD_BIN: path.j
   // Never the user's own drop-in file, whatever his shell has set.
   GADDI_REMOTE_KEY: path.join(home, 'remote-approver.pub'),
   GADDI_STATE: path.join(home, 'state.json'), GADDI_AUDIT: path.join(home, 'audit.jsonl'),
-  // TAB-LIFECYCLE: GADDI_SESSION_IDLE_MS is the retired idle rule's setting; it stays set to show it no longer closes anything.
+  // TAB-LIFECYCLE: GADDI_SESSION_IDLE_MS names no active rule; leaving it set shows that idleness closes nothing.
   ...(scenario === 'sessions' ? { GADDI_SESSION_IDLE_MS: '1000', GADDI_SESSION_END_MS: '400', GADDI_SESSION_SWEEP_MS: '20' } : {}),
   ...(scenario === 'upload' ? { HOME: person } : {}),
   // Remote approval answers uploads too, so the broker's home folder is the disposable person folder; and its

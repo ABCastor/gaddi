@@ -598,7 +598,7 @@ final class AppController: NSObject, NSApplicationDelegate, UNUserNotificationCe
     }
     /// OWNER-SHOW: the broker selects the tab and focuses its Chrome window (owner.show); then Chrome itself is brought in
     /// front of the other apps. Why: the broker's own show only asks for attention, and macOS lets an app in the
-    /// background raise itself only when the active app yields to it, so Gaddi, which the owner just clicked, yields.
+    /// background raise itself only when the active app yields to it, so Gaddi, which the user just clicked, yields.
     /// Before this the card's "Show the tab" selected the tab in a window that stayed behind everything (4 Dec 2026).
     private func showOwnerTab(_ id: String) {
         model.queue.async { [weak self] in

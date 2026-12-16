@@ -85,7 +85,7 @@ const TOOLS: ToolDefinition[] = [
     const note = '\n[Bookmarks truncated at 20,000 characters; narrow query.]';
     return pageResult('Chrome bookmarks', lines.length > 20000 ? lines.slice(0, 20000 - note.length) + note : lines);
   }),
-  // OWNER-DONE: owner:true waits for the owner on a "Gaddi needs you" tab (Done pressed, or the page finished).
+  // OWNER-DONE: owner:true waits for the user on a "Gaddi needs you" tab (Done pressed, or the page finished).
   tool('wait', 'Wait for text, selector/ref, URL part or owner.', { tab, text: S, selector: S, url: S, gone: B, owner: B, timeout: { type: 'number', minimum: 0, maximum: 20000 }, frameId }, [], 'wait', pageJSON),
   tool('look', 'Read text/refs, floating menus/suggestions and frames; visible:true is viewport.', { tab, visible: B, frameId }, [], 'look',
     result => result?.note ? plainResult(result.note) : pageJSON(result)),

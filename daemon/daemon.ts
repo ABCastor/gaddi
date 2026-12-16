@@ -608,7 +608,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     let site = '';
     // OWNER-NEEDED: every sign-in answer passes here, so a needs_you the user must act on is noticed (once per tab and
     // step) and a later signed_in on the same tab withdraws it. OWNER-DONE: while a notice is live for the tab, the agent
-    // is also told how to wait for the owner; the outcome and reason it gets are unchanged.
+    // is also told how to wait for the user; the outcome and reason it gets are unchanged.
     const finish = (result: SigninResult) => {
       meta.signin = result;
       const notice = ownerNotices.signin(resolvedTab, result, grantSession(params));
@@ -1570,7 +1570,7 @@ const methods: Record<string, (params: IncomingParams, conn: Socket, meta: CallM
   // OWNER-NEEDED: the user clicked a notice. It shows that notice's tab through the same path as browser_show and
   // nothing else: it is not consent, it answers no approval, and it does not end the notice (signed_in, close,
   // session end or expiry do). A notice that has ended shows nothing.
-  // OWNER-SHOW: the owner asked to see it, so the window holding the tab is restored and focused (meta.ownerFocus, which
+  // OWNER-SHOW: the user requested to see it, so the window holding the tab is restored and focused (meta.ownerFocus, which
   // no wire parameter can set); the app then brings Chrome forward. An agent's own show still only asks for attention.
   'owner.show': (params, _conn, meta) => {
     const notice = ownerNotices.get(params.id);
@@ -1578,7 +1578,7 @@ const methods: Record<string, (params: IncomingParams, conn: Socket, meta: CallM
     meta.ownerFocus = true;
     return lane(`tab:${notice.tab}`, () => browserCall('show', { tab: notice.tab, caller: 'Gaddi' }, meta));
   },
-  // OWNER-DONE: the owner pressed Done. The notice ends and the agent waiting on it (wait with owner: true) hears 'done'
+  // OWNER-DONE: the user pressed Done. The notice ends and the agent waiting on it (wait with owner: true) hears 'done'
   // and looks again. Not consent: it approves nothing, and the agent's next look or signin judges the real page.
   'owner.done': (params, _conn, meta) => {
     const notice = ownerNotices.get(params.id);
@@ -1767,7 +1767,7 @@ function laneFor(method: string, params: IncomingParams): string | undefined {
 }
 const OWNER_WAIT_HINT = 'Gaddi asked the owner to act on this tab ("Gaddi needs you"). Wait with browser_wait {tab, owner: true}: '
   + 'it returns when they press Done or the page finishes (owner: "done", "resolved", "signed_in"), or "waiting" after the timeout; then look again.';
-// OWNER-DONE: an agent waiting for the owner (wait with owner: true). Takes no lane and asks Chrome nothing: it only
+// OWNER-DONE: an agent waiting for the user (wait with owner: true). Takes no lane and asks Chrome nothing: it only
 // listens for the notice on that tab to end, so it never holds up any other call.
 async function ownerWait(params: IncomingParams, meta: CallMeta, conn: Socket) {
   if (params.owner !== true) throw new Error('owner must be true');

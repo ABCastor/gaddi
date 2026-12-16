@@ -104,7 +104,7 @@ export async function checkWire(c, b, privateKey) {
       ),
       "phone decision has an audit receipt",
     );
-    // DRAG-PICTURE: a held drag reaches the phone with both of its marks; the decision is the owner's passkey, and the
+    // DRAG-PICTURE: a held drag reaches the phone with both of its marks; the decision is the user's passkey, and the
     // agent's unchanged retry runs the drag once, still checked against the drop target it was approved for.
     const drag = { tab: 7, at: { x: 30, y: 30 }, to: { x: 31, y: 31 } };
     const heldDrag = await c.call("click", drag);

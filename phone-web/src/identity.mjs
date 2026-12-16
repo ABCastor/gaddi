@@ -16,7 +16,7 @@ export function peerAddress(socket) {
   return a.startsWith('::ffff:') ? a.slice(7) : a;
 }
 
-// PHONE-DEVICE-SLOT allowlist for the one optional second node (the owner's iPad).
+// PHONE-DEVICE-SLOT allowlist for the one optional second node (the user's iPad).
 // Invariant: its only input is the broker's own `phone.status` (which lists a device only while a Touch ID-signed slot
 // for the active enrollment exists); never a request header or anything the phone sends. It holds at most one node,
 // never the primary phone or this Mac, and empties itself when the broker has not confirmed it for `ttlMs` (stale

@@ -110,11 +110,11 @@ try {
   assert.doesNotMatch(instructions, /agents cannot grant permissions/, 'ASSERT_GRANT_GUIDANCE');
   assert.match(instructions, /ask for a session grant with browser_grant.*only the owner approves it in Gaddi/, 'ASSERT_GRANT_GUIDANCE');
   assert.match(instructions, /Payments, sends, sign-in, security stay held/, 'ASSERT_GRANT_GUIDANCE');
-  // 5 Dec 2026: an agent told the owner to paste a password by hand. Held means the owner approves; it is never his job.
+  // Held means the person at the browser approves; the guidance never tells an agent to ask them to paste a password by hand.
   assert.match(instructions, /stay held: the owner approves them\. Never ask for passwords/, 'ASSERT_OWNER_APPROVES_GUIDANCE');
   assert.deepEqual(Object.keys(schema('signin').properties).sort(), ['approval', 'create', 'item', 'signup', 'submit', 'tab', 'why']);
   assert.deepEqual(schema('signin').properties.submit, { type: 'boolean' }, 'ASSERT_SIGNUP_SUBMIT_SCHEMA');
-  // SECRET-FILL: a password comes from a named 1Password item, so text is no longer required.
+  // SECRET-FILL: a password comes from a named 1Password item, so text is not required.
   assert.deepEqual(schema('type').properties.secret, { type: 'string' }, 'ASSERT_SECRET_FILL_SCHEMA');
   assert.deepEqual(schema('type').required, ['selector'], 'ASSERT_SECRET_FILL_SCHEMA');
   assert.match(listed.tools.find(t => t.name === 'browser_type')!.description!, /secret: 1Password item fills a password/, 'ASSERT_SECRET_FILL_SCHEMA');

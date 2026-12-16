@@ -77,7 +77,7 @@ async function result(method: string, params: BrokerParams = {}) {
   const reply = await call(method, params); assert.equal(reply.error, undefined, `${method}: ${reply.error?.message}`); return reply.result;
 }
 // Fake Chrome: one page per tab. 'key' asks for a security key after the password; 'ok' signs in; 'plain' is a page
-// with no login form at all; 'done' is where the owner ends up after finishing by hand (no form, another page).
+// with no login form at all; 'done' is where the user ends up after finishing by hand (no form, another page).
 type Mode = 'key' | 'ok' | 'plain' | 'done';
 const tabs = new Map<number, { mode: Mode; phase: 'form' | 'after' }>();
 const shows: number[] = [], showFocus: unknown[] = [];
@@ -107,7 +107,7 @@ function serveBridge(bridge: net.Socket) {
       else if (request.method === 'chrome.cleanup') value = { tabs: [], closed: [] };
       else if (request.method === 'chrome.active') value = { id: 7, url: pageURL(7), title: 'Fixture' };
       else if (request.method === 'chrome.signinProbe') value = probe(tab);
-      // OWNER-DONE: the broker's read-only look at a page the owner is working on.
+      // OWNER-DONE: the broker's read-only look at a page the user is working on.
       else if (request.method === 'chrome.ownerProbe') {
         if (!tabs.has(tab)) { bridge.write(JSON.stringify({ id: request.id, error: { message: 'No tab' } }) + '\n'); continue; }
         ownerProbes.push(tab); value = probe(tab);
@@ -194,7 +194,7 @@ try {
     assert.equal(keyed.outcome, 'needs_you'); assert.equal(keyed.reason, 'Additional verification required');
     await settle();
     assert.equal(needed(7).length, 1, 'ASSERT_OWNER_NEEDED_EMITTED: a needs_you the owner must act on emits owner.needed');
-    // OWNER-DONE: the agent is told how to wait for the owner; outcome and reason stay what they were.
+    // OWNER-DONE: the agent is told how to wait for the user; outcome and reason stay what they were.
     assert.match(String(keyed.owner), /browser_wait \{tab, owner: true\}/, 'ASSERT_OWNER_HINT: the agent hears how to wait for the owner');
     const first = needed(7)[0].data;
     for (const [name, canary] of Object.entries(CANARY))
@@ -220,7 +220,7 @@ try {
     const shown = await result('owner.show', { id: String(first.id) });
     assert.ok(isRecord(shown) && shown.id === 7);
     assert.deepEqual(shows, [7], 'ASSERT_OWNER_SHOW: a click shows exactly the notice\'s tab');
-    // OWNER-SHOW: the owner asked to see it, so the window is focused, unlike an agent's own show (attention only).
+    // OWNER-SHOW: the user requested to see it, so the window is focused, unlike an agent's own show (attention only).
     assert.deepEqual(showFocus, [true], 'ASSERT_OWNER_SHOW_FOCUS: the owner\'s show focuses the tab\'s window');
     reset(7, 'key');
     assert.equal((await signin(7)).outcome, 'needs_you', 'ASSERT_OWNER_ACK_NOT_SUCCESS: showing the tab is not signing in');
@@ -301,7 +301,7 @@ try {
     bridge = replacement;
     pass('Chrome reattached: every notice is withdrawn (tab numbers may be reused)');
 
-    // OWNER-DONE: the agent waits; the owner presses Done; the notice ends as 'done' and the agent hears it at once.
+    // OWNER-DONE: the agent waits; the user presses Done; the notice ends as 'done' and the agent hears it at once.
     // Done is not consent: the next signin still judges the page (still a security key here).
     reset(13, 'key');
     await signin(13); await settle();
@@ -339,7 +339,7 @@ try {
     assert.match(String(refused.error?.message), /owner waits alone/);
     pass('owner wait: "none" with no notice, "waiting" at the timeout, refused mixed with a page wait');
 
-    // OWNER-DONE, automatic: the owner finishes by hand (the key accepted, the site moved on): the broker sees the form
+    // OWNER-DONE, automatic: the user finishes by hand (the key accepted, the site moved on): the broker sees the form
     // and challenge gone from a page that changed, twice in a row, and ends the notice as resolved.
     const autoNotice = needed(14)[0]?.data;
     assert.ok(autoNotice, 'ASSERT_OWNER_NEEDED_EMITTED: tab 14 noticed');

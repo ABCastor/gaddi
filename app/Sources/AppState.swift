@@ -24,7 +24,7 @@ struct GaddiActions {
     var zone: (Approval) -> Void = { _ in }
     var endGrant: (SessionGrant) -> Void = { _ in }
     var showNotice: (OwnerNotice) -> Void = { _ in }
-    /// OWNER-DONE: the owner says he has finished on that tab; the waiting agent looks again.
+    /// OWNER-DONE: the user says they have finished on that tab; the waiting agent looks again.
     var doneNotice: (OwnerNotice) -> Void = { _ in }
     var revokeSignin: (String) -> Void = { _ in }
     var revokeUpload: (String) -> Void = { _ in }

@@ -7,7 +7,7 @@ export function enrollmentMessage(comparison, timestamp) {
   return `Pair an iPhone passkey to approve ANY one-time Gaddi action, including payments and sends. Confirm only if Chrome on YOUR iPhone shows code ${code}. Enrollment: ${comparison}. Time: ${timestamp}.`;
 }
 
-// PHONE-DEVICE-SLOT: the owner's Touch ID signs exactly this text to let ONE more private tailnet node (the iPad) open
+// PHONE-DEVICE-SLOT: the user's Touch ID signs exactly this text to let ONE more private tailnet node (the iPad) open
 // the review pages with the SAME passkey. Invariant: the message is domain-separated from enrollmentMessage (different
 // opening words and an explicit `gaddi-phone-device-v1` scope line) and names the exact origin, the primary iPhone
 // node, the exact second node, the active credential's full comparison digest and that enrollment's generation, so it

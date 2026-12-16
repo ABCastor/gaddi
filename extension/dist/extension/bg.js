@@ -1385,7 +1385,7 @@ async function dispatchAction({ method, params = {} }, scope) {
         check();
         const tab = (await chrome.tabs.update(params.tab, { active: true }));
         // macOS may refuse focus (locked screen, another app in front); drawAttention then bounces the Dock icon.
-        // OWNER-SHOW: `focus` comes only from the broker when the owner himself asked to see the tab; it focuses the window.
+        // OWNER-SHOW: `focus` comes only from the broker when the user explicitly asked to see the tab; it focuses the window.
         check();
         await handOff(tab.windowId, { ...(browser.show === 'front' || params.focus === true ? { focused: true } : {}), drawAttention: true }, check);
         return tabInfo(tab);
@@ -1460,7 +1460,7 @@ async function dispatchAction({ method, params = {} }, scope) {
             }
         });
     }
-    // OWNER-DONE: the broker's look at a page the owner is working on, to see when he has finished. Read only: one probe of
+    // OWNER-DONE: the broker's look at a page the user is working on, to see when they have finished. Read only: one probe of
     // the sign-in fields in the isolated world, in the tab's queue; no debugger (no banner, no focus emulation), no reload
     // of a discarded tab, no thaw of a frozen one, never Chrome's own pages.
     if (method === 'chrome.ownerProbe') {

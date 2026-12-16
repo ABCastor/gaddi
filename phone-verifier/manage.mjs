@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Owner-only local UI. A phone registration is inert until the owner compares both screens and signs it on the Mac.
+// Owner-only local UI. A phone registration is inert until the user compares both screens and signs it on the Mac.
 import { deviceMessage, enrollmentMessage } from "./enrollment.mjs";
 import { describeCandidate, deviceLine } from "./device-cli.mjs";
 import fs from "node:fs";
@@ -11,7 +11,7 @@ import { createInterface } from "node:readline/promises";
 const home = process.env.GADDI_HOME ||
   path.join(os.homedir(), "Library/Application Support/Gaddi");
 const socket = process.env.GADDI_SOCKET || path.join(home, "gaddi.sock");
-// The owner's Touch ID: the installed Gaddi app shows `msg` and signs it only after biometric confirmation.
+// The user's Touch ID: the installed Gaddi app shows `msg` and signs it only after biometric confirmation.
 const sign = (msg) =>
   execFileSync(
     path.join(os.homedir(), "Applications/Gaddi.app/Contents/MacOS/Gaddi"),

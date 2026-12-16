@@ -1,5 +1,5 @@
 // PHONE-DEVICE-SLOT operator helpers for manage.mjs. Pure: they read a `tailscale status --json` object and the
-// broker's phone.status, and return the plain-language comparison the owner confirms before Touch ID.
+// broker's phone.status, and return the plain-language comparison the user confirms before Touch ID.
 // Invariant: a candidate must be a different node of THIS tailnet, in the network map, unexpired, an iOS/iPadOS
 // device owned by the same Tailscale user as this Mac, never the paired iPhone and never the Mac itself.
 import { NODE_ID } from "./enrollment.mjs";

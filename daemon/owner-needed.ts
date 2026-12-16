@@ -12,7 +12,7 @@ import { PASSWORD_UNAVAILABLE } from './signin.ts';
 //   it does nothing at all. The agent's next signin or look judges the real page.
 // - A notice ends when its tab closes, its agent's session ends, the same tab later reports signed_in, Chrome
 //   reattaches (tab numbers may be reused), or after its lifetime. Ordinary background work never makes one.
-// - OWNER-DONE: it also ends when the owner presses Done (`done`), or when the broker sees the page finished (`resolved`:
+// - OWNER-DONE: it also ends when the user presses Done (`done`), or when the broker sees the page finished (`resolved`:
 //   the sign-in form, code field and challenge are gone and the page changed since the notice, twice in a row). Either
 //   only tells the waiting agent to look again; neither is consent, and the agent's next signin or look still judges the
 //   real page. The agent waits with `wait(tab)`, which answers with why the notice ended.
@@ -96,7 +96,7 @@ export function createOwnerNotices({ emit, ttlMs = 10 * 60_000, limit = 20, now 
     closed(tabs: Iterable<unknown>) { const gone = new Set(tabs); for (const [id, notice] of live) if (gone.has(notice.tab)) end(id, 'closed'); },
     /** Every tab still open in Chrome; any notice for another tab is withdrawn. */
     present(tabs: Iterable<unknown>) { const open = new Set(tabs); for (const [id, notice] of live) if (!open.has(notice.tab)) end(id, 'gone'); },
-    /** OWNER-DONE: the owner pressed Done on this notice. Ends it; never consent. False when it had already ended. */
+    /** OWNER-DONE: the user pressed Done on this notice. Ends it; never consent. False when it had already ended. */
     done(id: unknown) { sweep(); if (typeof id !== 'string' || !live.has(id)) return false; end(id, 'done'); return true; },
     /** Live notices the broker watches for the page finishing, with what the page looked like at first. */
     watched() { sweep(); return [...live.values()].map(({ id, tab, origin, baseline }) => ({ id, tab, origin, baseline })); },

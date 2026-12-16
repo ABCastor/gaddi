@@ -1,4 +1,4 @@
-// Exercise the owner-run acceptance command without claiming a real iPhone receipt.
+// Exercise the user-run acceptance command without claiming a real iPhone receipt.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import net from "node:net";

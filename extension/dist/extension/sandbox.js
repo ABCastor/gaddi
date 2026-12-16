@@ -1,8 +1,8 @@
 // extension/sandbox.ts — SANDBOX: sweep of the old on-page band (docs/authorization.md).
-// There is no on-page band any more (owner decision, 15 Dec 2026). What agents may do on a sandbox comes only from the
+// There is no on-page band. What agents may do on a sandbox comes only from the
 // broker's policy, and `look` carries `sandbox` from the broker; nothing here is read by a gate.
-// Runs in the page's isolated world, so it must be self-contained. Gaddi no longer draws a band: the owner turned it off
-// (15 Dec 2026) because a fixed strip over the top of the page hid the interface being worked on. This only removes a
+// Runs in the page's isolated world, so it must be self-contained. Gaddi draws no band, because a fixed strip over the top of the page would hide the interface being worked on.
+// This only removes a
 // band an older extension build left in a page that was already open, including after an extension reload, which
 // leaves the old host element behind. It touches nothing the broker decides.
 export function removeSandboxBand() {
