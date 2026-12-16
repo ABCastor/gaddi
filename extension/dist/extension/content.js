@@ -285,6 +285,98 @@ export async function pageTask(action, params = {}) {
             return isPassword(el) || el.tagName === 'INPUT' && ['hidden', 'file'].includes(el.type || '')
                 || /(?:^|\s)(?:cc-number|cc-csc|cc-exp\S*|one-time-code)(?:\s|$)/i.test(el.getAttribute('autocomplete') || '');
         }
+        // SECRET-MASK: what on this page looks like a credential shown to be copied once. A value is credential-shaped (one
+        // run of 20 to 1024 token characters, at least two of lower case, upper case and digits, ten different characters,
+        // no address) and either sits next to a Copy control whose surroundings talk about a token, key or secret, is held
+        // in a copy attribute, follows "Bearer", or was captured from this document. Heuristic, by design: it hides such
+        // values from look, read, eval and screenshots; it cannot see a secret shaped otherwise or shown without those cues.
+        const COPY_WORDS = /(?:^|[^a-z])(?:copy|copia|copiar|copier|kopieren)(?:[^a-z]|$)/i;
+        const CREDENTIAL_WORDS = /token|api|key|secret|credential|password|bearer|chiave|segreto|cl[ée]|schl[üu]ssel|shown again|only once|won.t be (?:shown|displayed)|will not be (?:shown|displayed)/i;
+        const CREDENTIAL_MARK = '[credential hidden: browser_click save:{item} stores it in 1Password]';
+        function credentialShaped(text) {
+            if (text.length < 20 || text.length > 1024 || !/^[A-Za-z0-9_\-.~+\/=:]+$/.test(text) || text.includes('://'))
+                return false;
+            const classes = [/[a-z]/, /[A-Z]/, /[0-9]/].filter(pattern => pattern.test(text)).length;
+            return classes >= 2 && new Set(text).size >= 10;
+        }
+        const tokensIn = (text) => text.length > 4000 ? [] : text.split(/[\s"'`<>()[\]{},;|]+/).filter(credentialShaped);
+        function shownValue(el) {
+            if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')
+                return isPassword(el) ? '' : String(el.value ?? '');
+            return String(el.innerText ?? el.textContent ?? '');
+        }
+        function copyControlName(el) {
+            return [el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('data-tooltip'),
+                el.textContent && el.textContent.length <= 60 ? el.textContent : ''].join(' ');
+        }
+        function copyControls() {
+            const found = [];
+            for (const el of deepAll(document, 'button, [role="button"], a, [aria-label], [title], [data-clipboard-text], [data-clipboard-target]')) {
+                if (found.length >= 100)
+                    break;
+                const control = el.closest('button, [role="button"], a') ?? el;
+                // The name test first: visible() computes style, which is the expensive part on a large page.
+                if ((COPY_WORDS.test(copyControlName(el)) || el.hasAttribute('data-clipboard-text') || el.hasAttribute('data-clipboard-target'))
+                    && !found.includes(control) && visible(control))
+                    found.push(control);
+            }
+            return found;
+        }
+        // The values shown next to a copy control: at the nearest level up (at most five ancestors) that holds any, and never
+        // past a level that also holds another copy control: that level is a list of rows, and its values belong to them.
+        function valuesNear(control, controls = copyControls()) {
+            let level = control;
+            for (let depth = 0; depth < 5 && level?.parentElement && level !== document.body; depth++) {
+                level = level.parentElement;
+                if (controls.some(other => other !== control && level.contains(other)))
+                    return [];
+                const found = [];
+                const candidates = [...level.querySelectorAll('input, textarea, code, pre, kbd, samp, output, *:not(:has(*))')].slice(0, 300);
+                for (const el of candidates) {
+                    if (el === control || control.contains(el) || !visible(el))
+                        continue;
+                    const value = shownValue(el).trim();
+                    if (!value)
+                        continue;
+                    const tokens = credentialShaped(value) ? [value] : tokensIn(value);
+                    for (const token of tokens)
+                        found.push({ el, value: token });
+                }
+                if (found.length) {
+                    // The words around it: the level that holds the value and the one above (a card's heading, "will not be shown again").
+                    const context = copyControlName(control) + ' ' + String(level.innerText ?? '').slice(0, 3000)
+                        + ' ' + String(level.parentElement?.innerText ?? '').slice(0, 3000);
+                    const readonly = found.some(({ el }) => el.readOnly === true);
+                    return CREDENTIAL_WORDS.test(context) || readonly ? found : [];
+                }
+            }
+            return [];
+        }
+        let sensitiveCache;
+        function sensitiveValues() {
+            if (sensitiveCache)
+                return sensitiveCache;
+            const values = new Set(state.captured ?? []);
+            const controls = copyControls();
+            for (const control of controls) {
+                const attribute = control.getAttribute('data-clipboard-text')?.trim();
+                if (attribute && credentialShaped(attribute))
+                    values.add(attribute);
+                for (const { value } of valuesNear(control, controls))
+                    values.add(value);
+            }
+            const body = (document.body?.textContent ?? '').slice(0, 1_000_000);
+            for (const match of body.matchAll(/\bBearer\s+([A-Za-z0-9_\-.~+\/=]{20,1024})/g))
+                if (credentialShaped(match[1]))
+                    values.add(match[1]);
+            // Longest first, so a value that contains another is hidden whole.
+            return sensitiveCache = [...values].sort((a, b) => b.length - a.length);
+        }
+        const maskText = (text) => /* SECRET_MASK_TEST_POINT */ sensitiveValues().reduce((out, value) => out.split(value).join(CREDENTIAL_MARK), text);
+        function holdsSensitive(el) {
+            const value = shownValue(el);
+            return !!value && sensitiveValues().some(secret => value.includes(secret));
+        }
         const short = (value) => { const text = String(value ?? ''); return text.length > 80 ? text.slice(0, 79) + '…' : text; };
         function controlState(el) {
             /* OUTLINE_STATE_TEST_POINT */
@@ -297,7 +389,7 @@ export async function pageTask(action, params = {}) {
                     parts.push(`options=${JSON.stringify(enabled.slice(0, 20).map(o => `${short(o.value)}:${short(o.label)}`).join('|') + (enabled.length > 20 ? '|…' : ''))}`);
                 }
             }
-            else if (hiddenValue(el))
+            else if (hiddenValue(el) || action === 'read' && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && holdsSensitive(el))
                 parts.push('value=(hidden)');
             else if (el.tagName === 'TEXTAREA' || el.isContentEditable
                 || ['textbox', 'searchbox', 'spinbutton', 'combobox', 'slider'].includes(role)) {
@@ -1170,9 +1262,94 @@ export async function pageTask(action, params = {}) {
             walk(document);
             if (viewportOnly)
                 collectText(document.body || document);
-            return { text: (viewportOnly ? texts.join('').replace(/\s+/g, ' ').trim() : document.body?.innerText || '').slice(0, 20000),
-                outline: elements.join('\n'), positions, version: pageVersion(), scroll: { y: scrollY, height: document.documentElement.scrollHeight },
+            // SECRET-MASK: credential-looking values leave the page masked, before the 20,000-character cut can split one.
+            return { text: maskText(viewportOnly ? texts.join('').replace(/\s+/g, ' ').trim() : document.body?.innerText || '').slice(0, 20000),
+                outline: maskText(elements.join('\n')), positions, version: pageVersion(), scroll: { y: scrollY, height: document.documentElement.scrollHeight },
                 ...(viewportOnly ? { offscreen } : {}) };
+        }
+        // SECRET-CAPTURE: the value a target shows, for the broker to save into 1Password. A value element (an input, a code
+        // block, any text) is read; a copy control is read through the one value shown next to it, or handed back as the
+        // button to press when none is readable (or the clipboard was asked for). The value is remembered for masking.
+        if (action === 'captureSecret') {
+            const nth = params.capture?.nth;
+            let target;
+            if (typeof params.selector === 'string')
+                target = resolve(params.selector);
+            else if (typeof nth === 'number') {
+                const controls = copyControls();
+                if (nth > controls.length)
+                    throw new Error(`There ${controls.length === 1 ? 'is 1 copy button' : `are ${controls.length} copy buttons`} on this page, not ${nth}; look again or name the value element's ref`);
+                target = controls[nth - 1];
+            }
+            else
+                throw new Error('Name the value element or copy button (selector), or the Nth copy button (save.nth)');
+            const control = target.closest('button, [role="button"], a');
+            const isControl = !!control && (COPY_WORDS.test(copyControlName(control) + ' ' + copyControlName(target)) || control.hasAttribute('data-clipboard-text'));
+            const keep = (value) => { (state.captured ||= new Set()).add(value); return value; };
+            if (!isControl) {
+                const value = shownValue(target).trim();
+                if (!value)
+                    throw new Error('That element shows no value');
+                if (/\s/.test(value)) {
+                    const tokens = [...new Set(tokensIn(value))];
+                    if (tokens.length === 1)
+                        return { value: keep(tokens[0]), selector: selectorFor(target) };
+                    if (tokens.length > 1)
+                        throw new Error('That element shows more than one credential-looking value; name the element that holds just one');
+                }
+                return { value: keep(value), selector: selectorFor(target) };
+            }
+            const attribute = control.getAttribute('data-clipboard-text')?.trim();
+            if (!params.capture?.clipboard && attribute)
+                return { value: keep(attribute), selector: selectorFor(control) };
+            const near = [...new Map(valuesNear(control).map(entry => [entry.value, entry])).values()];
+            if (!params.capture?.clipboard && near.length === 1)
+                return { value: keep(near[0].value), selector: selectorFor(near[0].el) };
+            return { button: selectorFor(control) };
+        }
+        if (action === 'captureMark') {
+            if (typeof params.text !== 'string' || !params.text)
+                throw new Error('Nothing to mark');
+            (state.captured ||= new Set()).add(params.text);
+            return { marked: true };
+        }
+        // SECRET-MASK: for one screenshot, every element showing a masked value is made invisible (visibility: hidden, so
+        // the layout does not move), then put back. A five-second timer puts it back if the second call never comes.
+        if (action === 'shotMask') {
+            if (state.shotMasks) {
+                clearTimeout(state.shotMasks.timer);
+                state.shotMasks.restore();
+            }
+            state.shotMasks = undefined;
+            if (params.shotMask !== true)
+                return { masked: 0 };
+            const values = sensitiveValues();
+            if (!values.length)
+                return { masked: 0 };
+            const hidden = new Set();
+            const walker = document.createTreeWalker(document.body || document, NodeFilter.SHOW_TEXT);
+            let node;
+            while ((node = walker.nextNode()))
+                if (node.textContent && values.some(value => node.textContent.includes(value)) && node.parentElement)
+                    hidden.add(node.parentElement);
+            for (const el of deepAll(document, 'input, textarea'))
+                if (holdsSensitive(el))
+                    hidden.add(el);
+            // A value split across several elements (one span per character group) is caught at the element that holds it whole.
+            for (const el of deepAll(document, 'code, pre, kbd, samp, output, td, [class*="token" i], [class*="key" i], [class*="secret" i]'))
+                if (values.some(value => (el.textContent ?? '').includes(value)))
+                    hidden.add(el);
+            const previous = [...hidden].map(el => ({ el, value: el.style.getPropertyValue('visibility'), priority: el.style.getPropertyPriority('visibility') }));
+            for (const { el } of previous)
+                el.style.setProperty('visibility', 'hidden', 'important');
+            const restore = () => { for (const { el, value, priority } of previous) {
+                if (value)
+                    el.style.setProperty('visibility', value, priority);
+                else
+                    el.style.removeProperty('visibility');
+            } };
+            state.shotMasks = { restore, timer: setTimeout(() => { restore(); state.shotMasks = undefined; }, 5000) };
+            return { masked: hidden.size };
         }
         if (action === 'snapshot')
             return { signature: signature() };
@@ -1216,6 +1393,8 @@ export async function pageTask(action, params = {}) {
                 }
             }
             check(document);
+            // SECRET-MASK: a credential shown to be copied, or captured from this document, is hidden from eval results too.
+            hidden.push(...sensitiveValues());
             return { hidden };
         }
         if (action === 'html') {
@@ -1226,7 +1405,8 @@ export async function pageTask(action, params = {}) {
                     el.removeAttribute('value');
                     el.textContent = '';
                 }
-            const html = copy?.outerHTML || '';
+            // SECRET-MASK: credential-looking values are masked in the markup too (token characters need no HTML escaping).
+            const html = maskText(copy?.outerHTML || '');
             // Bound by bytes, not UTF-16 code units (the daemon's HTML limit is 5 MiB).
             const bytes = new TextEncoder().encode(html);
             return { html: new TextDecoder().decode(bytes.subarray(0, 5 * 1024 * 1024)), truncated: bytes.length > 5 * 1024 * 1024 };

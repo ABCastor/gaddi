@@ -24,7 +24,10 @@ interface PolicyData {
  // KIND-SETTINGS (daemon/kinds.ts): the user's switches for script, checkout, upload, delete, post and signin, and the
  // sites where script, checkout, delete and post are allowed. Absent: every kind asks, exactly as before.
  kinds?: KindSettings;
- browser: { window: 'own' | 'shared'; show: 'attention' | 'front' };
+ // SECRET-CAPTURE: the 1Password vaults (by ID) a page's secret may be saved into with browser_click save. Absent or
+ // empty: captures are refused. Only the owner edits this list; no gate switch, grant or POLICY_OFF widens it.
+ capture?: { vaults: string[] };
+ browser:{ window: 'own' | 'shared'; show: 'attention' | 'front' };
 }
 export interface Policy extends PolicyData { off: boolean; sources: string[] }
 export interface SendRule { site: string; kind: 'click' | 'press'; reason: string }
@@ -89,6 +92,7 @@ const schema: Schema = {
   allowances: { github_own: [githubOwnPrefix] },
   // Wrapped so kinds.ts, which imports this module, is only read when a policy is validated.
   kinds: v => kindSettingsShape(v),
+  capture: { vaults: [v => typeof v === 'string' && /^[a-z0-9]{26}$/.test(v)] },
   browser: { window: v => v === 'own' || v === 'shared', show: v => v === 'attention' || v === 'front' },
 };
 function validate(value: unknown, shape: Schema = schema, at = 'policy', required = false): void {

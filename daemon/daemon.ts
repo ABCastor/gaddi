@@ -19,6 +19,8 @@ interface CallMeta { ownerFocus?: boolean; caller: string; tab: unknown; url: un
   to?: { x: number; y: number }; holdMs?: number;
   // The document a screenshot cropped to, so the audit says which document was pictured.
   shot?: { frameId: number; url?: string };
+  // SECRET-CAPTURE: what a capture did, for the audit: never the value or its hash.
+  capture?: { item_title: string; vault: string; field: string; outcome: string; length?: number; source?: string; category?: string };
   decision?: { approval: string; kind?: string; verb?: string; approver?: 'phone-passkey' }; remoteKey?: string;
   // Shown on the card if this call is held (approvals.ts ApprovalContext); never audited, never part of the action.
   context?: ApprovalContext;
@@ -38,9 +40,11 @@ import { coverView, coverLabel } from './grant-origin.ts';
 import type { CoverView } from './grant-origin.ts';
 import { loadPolicy, setKinds, isContainer, setSigninRemember, setSendRemember, setUploadRemember, setZone, setSandbox, zoneSite, sendRule, uploadSite, checkRememberedSend, checkRememberedUpload, checkNavigation, checkClick, checkNames, checkPress, siteKeyVerb, checkType, checkEval, checkUpload, checkSignin, hostOf, UPLOAD_HOLD } from './policy.ts';
 import { runGuardedScript } from './script-guard.ts';
-import { signinSite, listLogins, chooseLogin, runSignin, createLogin, getPassword, opDiagnostic, PASSWORD_UNAVAILABLE } from './signin.ts';
+import { signinSite, listLogins, chooseLogin, runSignin, createLogin, getPassword, opDiagnostic, PASSWORD_UNAVAILABLE, vaultTitles, saveSecret, OpFailure } from './signin.ts';
 import type { LoginItem } from './signin.ts';
 import { createSigninSecrets } from './signin-secrets.ts';
+import { captureRequest, shapeOf, receiptFacts, clipboard } from './capture.ts';
+import type { CaptureReceipt } from './capture.ts';
 import { createOwnerNotices } from './owner-needed.ts';
 import { redactURLs, redactURLText } from '../shared/url-redaction.ts';
 import { downloadTarget, saveDownload, checkDownload, DOWNLOAD_LIMIT } from './downloads.ts';
@@ -599,6 +603,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
   if ((to || holdMs) && params.download !== undefined) throw new Error('download applies to a plain click, not a drag or hold');
   if (to) args.to = to;
   if (holdMs) args.holdMs = holdMs;
+  if (method === 'click' && params.save !== undefined) return captureSecret({ params, meta, args, request, resolvedTab, pageURL });
   if (method === 'signin') {
     let site = '';
     // OWNER-NEEDED: every sign-in answer passes here, so a needs_you the user must act on is noticed (once per tab and
@@ -1210,6 +1215,73 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
   // Eval's arbitrary page object keys are data. Broker contract keys stay intact.
   if (method === 'eval' && isRecord(rawResult)) return { ...rawResult, value: signinSecrets.redact(rawResult.value) };
   return rawResult;
+}
+
+// SECRET-CAPTURE invariants: (1) the value reaches the broker only (from the page's isolated world, or from the
+// clipboard after the copy button's own gated click) and leaves it only for op's stdin and the extension's masking;
+// (2) it is registered for redaction before anything can answer, so no reply, error, event or audit row carries it;
+// (3) it is written only into a vault the owner listed (capture.vaults), into a new item, never over an existing title;
+// (4) the agent gets a receipt (item, vault, field, length, 8 hex of SHA-256, the shape it matched, where it came from);
+// (5) the clipboard is put back as it was when the capture changed it. Reading needs no card: look reads the same page.
+// The click on a copy button is an ordinary click through every gate.
+async function captureSecret({ params, meta, args, request, resolvedTab, pageURL }: { params: IncomingParams; meta: CallMeta; args: ChromeParams;
+  request: (name: string, args: ChromeParams, until?: number) => Promise<unknown>; resolvedTab: number; pageURL: string }): Promise<BrokerResults['click']> {
+  const save = captureRequest(params.save, policy.capture?.vaults ?? []);
+  if (params.at !== undefined || params.to !== undefined || params.holdMs !== undefined || params.download !== undefined)
+    throw new Error('save reads the element a selector names or the save.nth copy button: no point, drag, hold or download');
+  if ((params.selector === undefined) === (save.nth === undefined)) throw new Error('save needs exactly one target: selector (a ref from look) or save.nth (the Nth copy button)');
+  if (params.selector !== undefined && (typeof params.selector !== 'string' || !params.selector)) throw new Error('selector must be a ref or CSS selector');
+  meta.capture = { item_title: save.item, vault: save.vault, field: save.field, outcome: 'started' };
+  const found = await request('captureSecret', { ...args, ...(typeof params.selector === 'string' ? { selector: params.selector } : {}),
+    capture: { ...(save.nth ? { nth: save.nth } : {}), ...(save.clipboard ? { clipboard: true } : {}) } });
+  if (!isRecord(found)) throw new Error('bridge returned an invalid capture');
+  let value: string, source: CaptureReceipt['source'];
+  if (typeof found.value === 'string') { value = found.value.trim(); source = 'element'; }
+  else if (typeof found.button === 'string') {
+    source = 'clipboard';
+    const before = await clipboard.read().catch(() => { throw new Error('Gaddi could not read the clipboard, so it did not press the copy button'); });
+    let copied: string | undefined;
+    try {
+      // The copy button is pressed exactly as browser_click would press it: described, gated and bound.
+      const { save: _save, ...click } = params;
+      await browserCall('click', { ...click, selector: found.button }, meta);
+      copied = await clipboard.changed(before, 3000);
+    } finally {
+      // Put the owner's clipboard back if the capture changed it, so the secret does not stay there to be pasted.
+      const now = await clipboard.read().catch(() => undefined);
+      if (now !== undefined && now !== before) await clipboard.write(before).catch(() => log('capture could not restore the clipboard'));
+    }
+    if (copied === undefined) throw new Error('The copy button did not change the clipboard within 3 seconds; nothing was saved. Try save with the value element\'s ref instead');
+    value = copied.trim();
+  } else throw new Error('bridge returned an invalid capture');
+  if (!value) throw new Error('The target shows no value; nothing was saved');
+  // Invariant 2: registered before any reply is written, including the errors below.
+  signinSecrets.remember(resolvedTab, [value]);
+  let masked = false;
+  try { masked = isRecord(await request('captureMark', { tab: resolvedTab, ...(args.frameId !== undefined ? { frameId: args.frameId } : {}), text: value })); }
+  catch { masked = false; }
+  const shape = shapeOf(value, save.pattern), facts = receiptFacts(value);
+  const receipt: CaptureReceipt = { saved: false, item: save.item, vault: save.vault, field: save.field, ...facts,
+    shape: shape.shape, matched: shape.matched, source, masked };
+  const finish = (outcome: string, extra: Partial<CaptureReceipt> = {}) => {
+    value = '';
+    meta.capture = { item_title: save.item, vault: save.vault, field: save.field, outcome, length: facts.length, source };
+    return { tab: resolvedTab, url: pageURL, changed: false, clicked: source === 'clipboard', capture: { ...receipt, ...extra } };
+  };
+  if (!shape.matched) return finish('shape-mismatch', { note: save.pattern ? 'The value does not match save.pattern; nothing was saved.'
+    : 'The value is not one run of 8 to 4096 non-space characters; nothing was saved. Give save.pattern if this secret has another shape.' });
+  let site: string | undefined;
+  try { const page = new URL(pageURL); if (/^https?:$/.test(page.protocol)) site = page.origin; } catch { site = undefined; }
+  try {
+    if ((await vaultTitles(save.vault)).includes(save.item)) return finish('title-taken', { note: 'An item with that title already exists in the vault; nothing was saved. Choose another title.' });
+    const saved = await saveSecret({ vault: save.vault, title: save.item, field: save.field, value, site });
+    return finish('saved', { saved: true, itemId: saved.id });
+  } catch (error) {
+    value = '';
+    const category = error instanceof OpFailure ? error.kind : 'save-exit';
+    meta.capture = { item_title: save.item, vault: save.vault, field: save.field, outcome: 'failed', category, length: facts.length, source };
+    throw new Error(`1Password did not save the capture (${category}); a timeout may still have saved it, so check the vault before trying again`);
+  }
 }
 
 // NEW-LOGIN: creating a login follows the site's sign-in rule. A site the user chose "Always allow" for (or a test
@@ -1929,6 +2001,8 @@ function callAudit(method: unknown, params: IncomingParams, meta: CallMeta, resu
     ...(meta.to ? { to: meta.to } : {}), ...(meta.holdMs ? { holdMs: meta.holdMs } : {}),
     ...(meta.shot ? { shot: meta.shot } : {}),
     ...(meta.reason ? { reason: meta.reason } : {}),
+    // SECRET-CAPTURE: the item, vault, field, outcome, length and source of a capture; never the value or its hash.
+    ...(meta.capture ? { capture: meta.capture } : {}),
     // A decision from another device names who, which request and what was decided: never its signature or nonce.
     ...(meta.decision ? { approver: meta.decision.approver ?? 'remote', kind: meta.decision.kind, verb: meta.decision.verb } : {}),
     ...(meta.remoteKey ? { fingerprint: meta.remoteKey } : {}),

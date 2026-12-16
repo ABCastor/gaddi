@@ -99,7 +99,10 @@ const TOOLS: ToolDefinition[] = [
   tool('back', 'Go back.', { tab }, [], 'back', pageJSON),
   // DRAG-HOLD: a drag (at to `to`) and a press-and-hold (holdMs) are options of click, not tools of their own: the 26-tool
   // list is at its token budget, and a drag or hold is judged and bound as the click on its start (and drop) target.
-  tool('click', 'Click selector/at:{x,y}; to:{x,y} drags from at; holdMs holds; download:path saves blob (20MB).', { tab, version, selector: S, at, to: at, holdMs: { type: 'integer' }, frameId, download: S, approval, why }),
+  // SECRET-CAPTURE: save:{item} stores the secret the selector (or save.nth copy button) shows in 1Password and answers
+  // with a receipt, never the value. An option of click, not a tool, for the tools/list budget; the field says the rest.
+  tool('click', 'Click selector/at:{x,y}; to:{x,y} drags from at; holdMs holds; download:path saves blob (20MB).', { tab, version, selector: S, at, to: at, holdMs: { type: 'integer' }, frameId, download: S,
+    save: { type: 'object', description: 'Shown secret to new 1Password item, unseen: {item,field?,pattern?,nth?,clipboard?}' }, approval, why }),
   tool('type', 'Replace text; mode:append adds, preserving chips/mentions. secret: 1Password item fills a password.', { tab, version, selector: S, text: S, secret: S, mode: { ...S, enum: ['replace', 'append'] }, frameId, approval, why }, ['selector']),
   tool('signin', '1Password. create:{title,username,vault}: new login; signup:true fills existing; submit:true sends.', { tab, item: S, signup: B, submit: B, create: { type: 'object', properties: { title: S, username: S, vault: S }, required: ['title','username','vault'], additionalProperties: false }, approval, why }),
   tool('press', 'Press key; frameId requires focus in that document.', { tab, version, key: S, frameId, approval, why }, ['key']),

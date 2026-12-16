@@ -77,7 +77,7 @@ export function chooseLogin(items: LoginItem[], value: string, requested?: unkno
 // stdout or stderr, item contents, a field label or value, a credential, the token or a path in it:
 // categories reach the agent's reply and the audit.
 export type OpFailureKind = 'binary-missing' | 'token-missing' | 'token-unreadable' | 'token-empty' | 'home-unavailable'
-  | `${'list' | 'get' | 'otp' | 'create'}-${'spawn' | 'exit' | 'timeout' | 'oversize' | 'malformed'}`
+  | `${'list' | 'get' | 'otp' | 'create' | 'titles' | 'save'}-${'spawn' | 'exit' | 'timeout' | 'oversize' | 'malformed'}`
   | `schema-${'missing' | 'duplicate'}-${'username' | 'password'}` | 'budget';
 export class OpFailure extends Error {
   readonly kind: OpFailureKind; readonly elapsedMs: number;
@@ -122,7 +122,7 @@ function opEnv(): Record<string, string> {
   return { ...env, HOME: home, OP_SERVICE_ACCOUNT_TOKEN: token };
 }
 const OP_CHILD_MS = 5000;
-function op(verb: 'list' | 'get' | 'otp' | 'create', args: string[], input?: string): Promise<string> {
+function op(verb: 'list' | 'get' | 'otp' | 'create' | 'titles' | 'save', args: string[], input?: string): Promise<string> {
   const started = Date.now();
   return new Promise((resolve, reject) => {
     let stdout = '', size = 0, done = false, timer: NodeJS.Timeout | undefined;
@@ -241,11 +241,42 @@ export async function createLogin(site: string, value: unknown): Promise<LoginIt
     || Object.keys(value).some(key=>!['title','username','vault'].includes(key))) throw new Error('Invalid new login');
   const template = JSON.stringify({ category: 'LOGIN', title: value.title, urls: [{ href: site, primary: true }],
     fields: [{ id: 'username', type: 'STRING', purpose: 'USERNAME', value: value.username }] });
-  const saved: unknown = JSON.parse(await op('create', ['item', 'create', '-', '--vault', value.vault,
+  // The template is read from /dev/stdin, not `-`: op reads `-` only from a real pipe, and Node gives a child a socket,
+  // so `-` made op ignore the template (seen 16 Dec 2026 with op 2.43: "provide the item category").
+  const saved: unknown = JSON.parse(await op('create', ['item', 'create', '--template', '/dev/stdin', '--vault', value.vault,
     '--generate-password=letters,digits,symbols,32', '--format', 'json'], template));
   if (!isRecord(saved) || typeof saved.id !== 'string' || saved.title !== value.title
     || !isRecord(saved.vault) || saved.vault.id !== value.vault) throw new Error('New login was not confirmed');
   return { id: saved.id, title: value.title, vault: value.vault, urls: [site] };
+}
+
+// SECRET-CAPTURE: the titles already in a vault, so a capture never makes a second item of the same name.
+export async function vaultTitles(vault: string): Promise<string[]> {
+  if (!/^[a-z0-9]{26}$/.test(vault)) throw new Error('Invalid vault');
+  let items: unknown;
+  try { items = JSON.parse(await op('titles', ['item', 'list', '--vault', vault, '--format', 'json'])); }
+  catch (error) { return rethrow(error, 'titles-malformed', '1Password lookup failed'); }
+  if (!Array.isArray(items)) throw new OpFailure('titles-malformed');
+  return items.filter(isRecord).map(item => item.title).filter((title): title is string => typeof title === 'string');
+}
+// SECRET-CAPTURE: a new API Credential item holding one concealed field. The value goes to op on stdin inside the item
+// template, never in argv (other processes can read argv); op's reply, which echoes the value, is parsed here and
+// dropped. The item is checked back: right title, right vault, and the field holds exactly the captured value.
+export async function saveSecret({ vault, title, field, value, site }: { vault: string; title: string; field: string; value: string; site?: string }): Promise<{ id: string }> {
+  if (!/^[a-z0-9]{26}$/.test(vault) || !title.trim() || !value) throw new Error('Invalid capture');
+  const id = field === 'credential' ? 'credential' : field.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+  const template = JSON.stringify({ category: 'API_CREDENTIAL', title,
+    ...(site ? { urls: [{ href: site, primary: true }] } : {}),
+    fields: [{ id, type: 'CONCEALED', label: field, value },
+      { id: 'notesPlain', type: 'STRING', purpose: 'NOTES', label: 'notesPlain', value: `Captured from ${site ?? 'a page'} by Gaddi (browser_click save) on ${new Date().toISOString().slice(0, 10)}.` }] });
+  let saved: unknown;
+  // /dev/stdin, not `-`: see createLogin (op ignores `-` on the socket Node gives a child for stdin).
+  try { saved = JSON.parse(await op('save', ['item', 'create', '--template', '/dev/stdin', '--vault', vault, '--format', 'json'], template)); }
+  catch (error) { return rethrow(error, 'save-malformed', '1Password save failed'); }
+  const stored = isRecord(saved) && Array.isArray(saved.fields) ? saved.fields.find(entry => isRecord(entry) && (entry.id === id || entry.label === field)) : undefined;
+  if (!isRecord(saved) || typeof saved.id !== 'string' || saved.title !== title || !isRecord(saved.vault) || saved.vault.id !== vault
+    || !isRecord(stored) || stored.value !== value) throw new OpFailure('save-malformed', 0, 'The new item was not confirmed');
+  return { id: saved.id };
 }
 
 export async function runSignin({ site: requestedSite, item, request, remember, tab, signup = false, budgetMs = 15000 }: {

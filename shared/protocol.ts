@@ -42,6 +42,10 @@ export interface ChromeParams {
   signin?: { site: string; signup?: boolean; kind?: 'username' | 'usernameConfirmation' | 'password' | 'confirmation' | 'otp' };
   // Broker-only 1Password fill of one password field on this exact site; the text is the item's password.
   fill?: { site: string; url: string; documentId: string; form: string | null };
+  // SECRET-CAPTURE: which copy button (1 = first on the page) and whether to go through the clipboard. Broker-only.
+  capture?: { nth?: number; clipboard?: boolean };
+  // SECRET-MASK: hide credential text for one screenshot (true) and put it back (false). Broker/extension-only.
+  shotMask?: boolean;
   // Internal, origin-bound interception of a page's generated download. No local path crosses this wire.
   downloadCapture?: { id: string; site: string; index?: number };
   // A file the broker vetted, sent in base64 pieces and then attached by reference to them.
@@ -64,6 +68,8 @@ export interface BrokerParams extends ChromeParams {
   // browser_grant: ask for standing permission per site (`<upload|signin> <origin>`) instead of a session grant.
   standing?: boolean;
   download?: string;
+  // browser_click save: put the secret the target shows (or copies) into a new 1Password item (SECRET-CAPTURE).
+  save?: { item: string; field?: string; vault?: string; pattern?: string; nth?: number; clipboard?: boolean };
   remember?: boolean; site?: string; reason?: string;
   // browser_grant: what to waive (`<upload|post|delete> <address prefix>`), for how long, and the agent's own words.
   rules?: string[]; minutes?: number; label?: string;
@@ -198,6 +204,11 @@ export interface PageResults {
   read: { text: string; outline: string; positions?: ControlPosition[]; version?: string; offscreen?: { above: number; below: number }; scroll: { y: number; height: number }; frames?: FrameInfo[] };
   html: { html: string; truncated: boolean };
   evalCheck: { hidden: string[] };
+  // SECRET-CAPTURE: the value the target shows (read from the page), or the copy button to press when the page holds
+  // no readable value next to it. The value goes to the broker only, never to an agent.
+  captureSecret: { value?: string; button?: string; selector?: string };
+  captureMark: { marked: boolean };
+  shotMask: { masked: number };
   snapshot: { signature: string };
   settle: PageResults['snapshot'] & { url: string; version?: string };
   pressCheck: PageResults['snapshot'];
@@ -229,7 +240,7 @@ export type PageResult = { __gaddiError?: string; __gaddiCode?: string } & Parti
   & Omit<PageResults['describe'], 'password'> & PageResults['read'] & PageResults['html']
   & PageResults['wait'] & PageResults['captureBox'] & PageResults['scroll'] & PageResults['select'] & PageResults['clickPoint'] & PageResults['scrollPoint'] & PageResults['typeFocus'] & PageResults['settle']
   & PageResults['closeForeignFrames'] & PageResults['typeLanded'] & PageResults['upload'] & PageResults['pointTarget'] & PageResults['pressFocus'] & PageResults['viewport']
-  & PageResults['evalCheck'] & PageResults['domClick'] & Omit<SigninProbe, 'password'> & { password: boolean | string }>;
+  & PageResults['evalCheck'] & PageResults['captureSecret'] & PageResults['captureMark'] & PageResults['shotMask'] & PageResults['domClick'] & Omit<SigninProbe, 'password'> & { password: boolean | string }>;
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -278,6 +289,11 @@ export interface KindsChangedEvent { event: 'kinds.changed'; data: KindsView }
 // KIND-CARD: the kind fields a pending approval carries for the card. alwaysKind offers "Always allow <kind> on <site>",
 // signed as approvalMessage + `|remember-kind|<kind>|<site>`; grantRules are the browser_grant rules that would cover it.
 export interface ApprovalKindFields { holdKind?: HoldKind; atStake?: string; alwaysKind?: { kind: SwitchableKind; site: string }; grantRules?: string[] }
+// SECRET-CAPTURE: what browser_click save answers. Never the value: its length and the first 8 hex of its SHA-256.
+export interface CaptureReceiptView {
+  saved: boolean; item: string; vault: string; field: string; itemId?: string; length: number; sha256: string;
+  shape: 'pattern' | 'default'; matched: boolean; source: 'element' | 'clipboard'; masked: boolean; note?: string;
+}
 export interface BrokerResults {
   'kinds.get': KindsView;
   'kinds.set': KindsView;
@@ -292,7 +308,7 @@ export interface BrokerResults {
   screenshot: ScreenshotResult;
   // opened: a tab the page asked for during a background click, opened behind the user's work.
   // DRAG-HOLD: a drag says how it went: the pointer's own path, or an HTML5 drag carried to the drop point.
-  click: InputResult & { clicked: boolean; opened?: { tab: number; url: string }[]; dragged?: 'pointer' | 'html5' };
+  click: InputResult & { clicked: boolean; opened?: { tab: number; url: string }[]; dragged?: 'pointer' | 'html5'; capture?: CaptureReceiptView };
   type: InputResult & { typed: boolean };
   press: InputResult & { pressed: boolean; opened?: { tab: number; url: string }[] };
   select: InputResult & { selected: boolean };

@@ -43,6 +43,8 @@ const usage = `usage: gaddi [--json] [--tab <id>] [--approval <id>] [--why <purp
   wait [tab] <JSON options>  ({"owner":true} waits until the owner presses Done or finishes on a "Gaddi needs you" tab)
   signin [tab] [--item <title-or-id>] [--signup | --create '{"title":"...","username":"...","vault":"<vault-id>"}'] [--submit]
   click [tab] <selector> --download <new-file-in-Downloads-or-temp>
+  click [tab] [<value-or-copy-button>] --save '{"item":"<new title>","nth":2}'  (puts the secret the page shows into a new
+      1Password item in a vault listed under capture.vaults; prints a receipt, never the value; nth picks the Nth Copy button)
   eval [tab] <expression> [--write]  (read-only; --write asks the owner to approve this exact script, which may change the page)
   emulate [tab] <JSON options>
   status | approvals | pending | cancel <id> | audit [n] | events | bridge status
@@ -56,6 +58,7 @@ let json = false, fullPage = false, foreground = false, visible = false;
 let approval: string | undefined, tab: number | undefined, group: string | undefined, item: string | undefined, why: string | undefined;
 let mode: 'replace' | 'append' | undefined;
 let signup = false, submit = false, write = false, create: BrokerParams['create'], download: string | undefined, fillItem: string | undefined;
+let save: BrokerParams['save'];
 let at: { x: number; y: number } | undefined, frame: number | undefined, to: { x: number; y: number } | undefined, holdMs: number | undefined;
 // A viewport point as x,y: the place a screenshot shows.
 const point = (value: string, flag: string) => {
@@ -86,6 +89,11 @@ for (let i = 0; i < argv.length; i++) {
     if (isRecord(value) && typeof value.title === 'string' && typeof value.username === 'string'
       && typeof value.vault==='string' && Object.keys(value).every(key=>['title','username','vault'].includes(key))) create = {title:value.title,username:value.username,vault:value.vault};
     else die('--create needs JSON with title, username and vault ID, never a password',2);
+  }
+  else if (arg === '--save') {
+    const value = parseJSON(argv[++i] || 'null');
+    if (!isRecord(value) || typeof value.item !== 'string') die('--save needs JSON with at least an item title, e.g. {"item":"Example token"}', 2);
+    save = value as BrokerParams['save'];
   }
   else if (arg === '--download') { download = argv[++i]; if (!download) die('--download needs a new file path',2); }
   else if (arg === '--full-page') fullPage = true;
@@ -129,6 +137,7 @@ if ((signup || create || submit) && cmd !== 'signin') die('--signup, --create an
 if (submit && !signup && !create) die('--submit applies to --signup or --create',2);
 if (fillItem !== undefined && (cmd !== 'type' || mode)) die('--secret applies only to type, without --mode', 2);
 if (download !== undefined && cmd !== 'click') die('--download applies only to click',2);
+if (save !== undefined && cmd !== 'click') die('--save applies only to click', 2);
 if (write && cmd !== 'eval') die('--write applies only to eval', 2);
 if (at && cmd !== 'click') die('--at applies only to click', 2);
 if (to && cmd !== 'click') die('--to applies only to click (or use drag)', 2);
@@ -150,6 +159,7 @@ if (mode) params.mode = mode;
 if (signup) params.signup = true;
 if (create) params.create = create;
 if (download !== undefined) params.download = download;
+if (save !== undefined) params.save = save;
 if (at) params.at = at;
 if (to) params.to = to;
 if (holdMs !== undefined) params.holdMs = holdMs;
@@ -188,7 +198,7 @@ switch (cmd) {
   case 'screenshot': params.fullPage = fullPage; if (zoom) params.zoom = zoom; break;
   case 'open': params.url = take('URL'); params.foreground = foreground; if (group !== undefined) params.group = group; break;
   case 'goto': params.url = take('URL'); break;
-  case 'click': if (at) { if (args.length) die('click: --at takes no selector', 2); } else params.selector = take('selector'); break;
+  case 'click': if (at) { if (args.length) die('click: --at takes no selector', 2); } else if (!(save?.nth !== undefined && !args.length)) params.selector = take('selector'); break;
   // DRAG-HOLD: both are clicks that keep the button down; the broker judges and binds them as clicks.
   case 'drag': method = 'click'; params.at = point(take('start x,y'), 'drag'); params.to = point(take('end x,y'), 'drag'); break;
   case 'hold': {

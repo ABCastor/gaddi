@@ -93,7 +93,8 @@ try {
   const estimate = Math.ceil(JSON.stringify(listed).length / 4);
   // 2,525 since 14 Nov 2026 (was 2,500): every holdable tool takes why, and select and eval became holdable
   // (SELECT-CHOICE, EVAL-READONLY). Four redundant description phrases were cut first; the rest is that rule's cost.
-  const BUDGET = 2525;
+  // 2,560 since 16 Dec 2026: click's save option (SECRET-CAPTURE), an option rather than a 27th tool, about 30 tokens.
+  const BUDGET = 2560;
   console.log(`MCP tools/list: ${listed.tools.length} tools, ${estimate} total estimated tokens (JSON characters / 4; limit ${BUDGET})`);
   assert.ok(estimate < BUDGET, 'tools/list token budget exceeded');
   const instructions = client.getInstructions();
@@ -119,6 +120,9 @@ try {
   assert.match(listed.tools.find(t => t.name === 'browser_type')!.description!, /secret: 1Password item fills a password/, 'ASSERT_SECRET_FILL_SCHEMA');
   assert.deepEqual(schema('grant').properties.standing, { type: 'boolean' }, 'ASSERT_STANDING_SCHEMA');
   assert.deepEqual(schema('click').properties.download,{type:'string'},'ASSERT_DOWNLOAD_SCHEMA');
+  // SECRET-CAPTURE: a shown secret goes to 1Password through click's save option; the field names its keys.
+  const save = schema('click').properties.save;
+  assert.ok(isRecord(save) && save.type === 'object' && /1Password/.test(String(save.description)) && /nth/.test(String(save.description)), 'ASSERT_CAPTURE_SCHEMA');
   // DRAG-HOLD: a drag and a press-and-hold are options of click (the broker bounds them).
   assert.deepEqual(schema('click').properties.to, { type: 'object' }, 'ASSERT_DRAG_HOLD_SCHEMA');
   assert.deepEqual(schema('click').properties.holdMs, { type: 'integer' }, 'ASSERT_DRAG_HOLD_SCHEMA');

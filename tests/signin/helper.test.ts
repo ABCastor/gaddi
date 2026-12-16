@@ -14,10 +14,10 @@ try {
   assert.ok(Date.now()-start < 6500,'ASSERT_LOCK_BOUND: locked/unresponsive op must return within 6.5s');
   console.log('PASS locked/unresponsive 1Password returns before 6.5s, not the previous 60s');
   write(`const fs=require('node:fs'); const args=process.argv.slice(2); const input=JSON.parse(fs.readFileSync(0,'utf8'));
-    if(args[0]!=='item'||args[1]!=='create'||args[2]!=='-'||args[args.indexOf('--vault')+1]!=='aaaaaaaaaaaaaaaaaaaaaaaaaa'||!args.includes('--generate-password=letters,digits,symbols,32')||input.fields.some(f=>f.purpose==='PASSWORD')) process.exit(1);
+    if(args[0]!=='item'||args[1]!=='create'||args[2]!=='--template'||args[3]!=='/dev/stdin'||args[args.indexOf('--vault')+1]!=='aaaaaaaaaaaaaaaaaaaaaaaaaa'||!args.includes('--generate-password=letters,digits,symbols,32')||input.fields.some(f=>f.purpose==='PASSWORD')) process.exit(1);
     console.log(JSON.stringify({id:'new-item',title:input.title,vault:{id:'aaaaaaaaaaaaaaaaaaaaaaaaaa'}}));`);
   const item = await createLogin('https://example.test',{title:'Fixture new account',username:'test@example.test',vault:'aaaaaaaaaaaaaaaaaaaaaaaaaa'});
-  assert.deepEqual(item,{id:'new-item',title:'Fixture new account',urls:['https://example.test']});
+  assert.deepEqual(item,{id:'new-item',title:'Fixture new account',vault:'aaaaaaaaaaaaaaaaaaaaaaaaaa',urls:['https://example.test']});
   await assert.rejects(createLogin('https://example.test',{title:'',username:'x',vault:'aaaaaaaaaaaaaaaaaaaaaaaaaa'}));
   console.log('PASS new item uses explicit vault ID, op password generation and stdin, no secret in argv');
   write(`console.log(JSON.stringify([{label:'username',value:'fixture-user'},{label:'password',value:'fixture-password'}]));`);

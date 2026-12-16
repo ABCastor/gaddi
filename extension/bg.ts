@@ -1249,7 +1249,7 @@ async function dispatchAction({ method, params = {} }: ChromeRequest, scope: Dea
   }
   const operations = ['describe', 'read', 'html', 'screenshot', 'approvalCapture', 'click', 'type', 'secretFill', 'press', 'goto',
     'hover', 'scroll', 'select', 'upload', 'back', 'eval', 'emulate', 'wait', 'signinProbe', 'signinType', 'signinSubmit',
-    'downloadArm', 'downloadPoll', 'downloadChunk', 'downloadEnd'];
+    'downloadArm', 'downloadPoll', 'downloadChunk', 'downloadEnd', 'captureSecret', 'captureMark'];
   const action = typeof method === 'string' && method.startsWith('chrome.') ? method.slice(7) : '';
   if (!operations.includes(action)) throw new Error('Unsupported Chrome method');
   if (params.fill && action !== 'secretFill') throw new Error('1Password fill requires the dedicated browser action');
@@ -1302,6 +1302,8 @@ async function dispatchAction({ method, params = {} }: ChromeRequest, scope: Dea
     }, check, background, route);
     if (action === 'downloadArm' || action === 'downloadPoll' || action === 'downloadChunk' || action === 'downloadEnd') return onPage(tab, action, params, check);
     if (action === 'signinProbe') return emulatedFocus(() => onPage(tab, 'signinProbe', params, check));
+    // SECRET-CAPTURE: read in the page's isolated world; the value goes to the broker only.
+    if (action === 'captureSecret' || action === 'captureMark') return onPage(tab, action, params, check);
     if (action === 'signinType' || action === 'signinSubmit') {
       if (action === 'signinType' && typeof params.text !== 'string') throw new Error('Sign-in action failed');
       if (action === 'signinSubmit' && params.key !== undefined && params.key !== 'Enter') throw new Error('Sign-in action failed');
@@ -1501,8 +1503,15 @@ async function dispatchAction({ method, params = {} }: ChromeRequest, scope: Dea
       // A picture challenge is read letter by letter, and JPEG artefacts sit exactly on the shapes
       // a model has to recognise; only a plain page shot stays compressed.
       const format = frame ? 'png' : 'jpeg';
-      const { data } = await send('Page.captureScreenshot', { format, ...(format === 'jpeg' ? { quality: 85 } : {}),
-        captureBeyondViewport: params.fullPage === true || frame !== undefined, clip: { ...bounds, scale } });
+      // SECRET-MASK: credential-looking and captured values are hidden in the pictured document while it is drawn.
+      // Best effort: a document the mask cannot reach (a cross-origin embed in a tab shot) is pictured as it is.
+      const maskTarget = params.frameId === undefined ? {} : { frameId: params.frameId };
+      const mask = await onPage(tab, 'shotMask', { ...maskTarget, shotMask: true }, check).catch(() => undefined);
+      let data: string;
+      try {
+        ({ data } = await send('Page.captureScreenshot', { format, ...(format === 'jpeg' ? { quality: 85 } : {}),
+          captureBeyondViewport: params.fullPage === true || frame !== undefined, clip: { ...bounds, scale } }));
+      } finally { if (mask?.masked) await onPage(tab, 'shotMask', { ...maskTarget, shotMask: false }, check).catch(() => undefined); }
       const mimeType = format === 'png' ? 'image/png' : 'image/jpeg';
       if (!frame) return { ...result, data, mimeType };
       const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: mimeType }));
