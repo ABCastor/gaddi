@@ -339,15 +339,18 @@ export async function pageTask(action: string, params: ChromeParams = {}): Promi
   function sensitiveValues(): string[] {
     if (sensitiveCache) return sensitiveCache;
     const values = new Set<string>(state.captured ?? []);
-    const controls = copyControls();
-    for (const control of controls) {
-      const attribute = control.getAttribute('data-clipboard-text')?.trim();
-      if (attribute && credentialShaped(attribute)) values.add(attribute);
-      for (const { value } of valuesNear(control, controls)) values.add(value);
-      for (const value of ownValues(control)) values.add(value);
-    }
-    const body = (document.body?.textContent ?? '').slice(0, 1_000_000);
-    for (const match of body.matchAll(/\bBearer\s+([A-Za-z0-9_\-.~+\/=]{20,1024})/g)) if (credentialShaped(match[1])) values.add(match[1]);
+    // The heuristic is best effort: a page it cannot walk still reads, with captured values hidden, rather than fail.
+    try {
+      const controls = copyControls();
+      for (const control of controls) {
+        const attribute = control.getAttribute('data-clipboard-text')?.trim();
+        if (attribute && credentialShaped(attribute)) values.add(attribute);
+        for (const { value } of valuesNear(control, controls)) values.add(value);
+        for (const value of ownValues(control)) values.add(value);
+      }
+      const body = (document.body?.textContent ?? '').slice(0, 1_000_000);
+      for (const match of body.matchAll(/\bBearer\s+([A-Za-z0-9_\-.~+\/=]{20,1024})/g)) if (credentialShaped(match[1])) values.add(match[1]);
+    } catch { /* Captured values above still apply. */ }
     // Longest first, so a value that contains another is hidden whole.
     return sensitiveCache = [...values].sort((a, b) => b.length - a.length);
   }
