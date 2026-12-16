@@ -1220,7 +1220,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
 // SECRET-CAPTURE invariants: (1) the value reaches the broker only (from the page's isolated world, or from the
 // clipboard after the copy button's own gated click) and leaves it only for op's stdin and the extension's masking;
 // (2) it is registered for redaction before anything can answer, so no reply, error, event or audit row carries it;
-// (3) it is written only into a vault the owner listed (capture.vaults), into a new item, never over an existing title;
+// (3) it is written only into a vault listed in capture.vaults, into a new item, never over an existing title;
 // (4) the agent gets a receipt (item, vault, field, length, 8 hex of SHA-256, the shape it matched, where it came from);
 // (5) the clipboard is put back as it was when the capture changed it. Reading needs no card: look reads the same page.
 // The click on a copy button is an ordinary click through every gate.
@@ -1247,7 +1247,7 @@ async function captureSecret({ params, meta, args, request, resolvedTab, pageURL
       await browserCall('click', { ...click, selector: found.button }, meta);
       copied = await clipboard.changed(before, 3000);
     } finally {
-      // Put the owner's clipboard back if the capture changed it, so the secret does not stay there to be pasted.
+      // Put the user's clipboard back if the capture changed it, so the secret does not stay there to be pasted.
       const now = await clipboard.read().catch(() => undefined);
       if (now !== undefined && now !== before) await clipboard.write(before).catch(() => log('capture could not restore the clipboard'));
     }

@@ -137,7 +137,7 @@ try {
     name: hostName, description: 'Capture test host', type: 'stdio', path: path.join(repo, 'bridge/host.sh'), allowed_origins: [`chrome-extension://${id}/`],
   }));
 
-  // Fakes: op (unless live), the clipboard, and Chrome's launcher/probe (the broker must never reach the owner's Chrome).
+  // Fakes: op (unless live), the clipboard, and Chrome's launcher/probe (the broker must never reach a real Chrome profile).
   const opLog = path.join(state, 'op.jsonl'), titles = path.join(state, 'titles.json');
   fs.writeFileSync(titles, '[]');
   const env: Record<string, string | undefined> = { ...process.env, GADDI_HOME: home, GADDI_SOCKET: socket,
@@ -283,7 +283,7 @@ try { if (pid > 0) { process.kill(pid, 0); process.exit(0); } } catch {} process
     pass('a captured value is hidden from later reads even when nothing marks it as a credential');
   }
 
-  // 7. The copy button through the clipboard: the click runs, the value is saved, the owner's clipboard comes back.
+  // 7. The copy button through the clipboard: the click runs, the value is saved, the user's clipboard comes back.
   fs.writeFileSync(board, 'owner clipboard before');
   // Live, the first item was deleted above, so the same title is free again; the fake vault still holds it.
   const viaClipboard = await ok('click', { tab, save: { item: live ? TITLE : TITLE + ' (clipboard)', nth: 3, clipboard: true } });

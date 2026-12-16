@@ -25,7 +25,7 @@ interface PolicyData {
  // sites where script, checkout, delete and post are allowed. Absent: every kind asks, exactly as before.
  kinds?: KindSettings;
  // SECRET-CAPTURE: the 1Password vaults (by ID) a page's secret may be saved into with browser_click save. Absent or
- // empty: captures are refused. Only the owner edits this list; no gate switch, grant or POLICY_OFF widens it.
+ // empty: captures are refused. Only an edit of this file changes the list; no gate switch, grant or POLICY_OFF widens it.
  capture?: { vaults: string[] };
  browser:{ window: 'own' | 'shared'; show: 'attention' | 'front' };
 }

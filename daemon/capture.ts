@@ -15,7 +15,7 @@ export const CAPTURE_LIMIT = 4096;
 export interface CaptureRequest { item: string; field: string; vault: string; pattern?: string; nth?: number; clipboard: boolean }
 export type CaptureReceipt = CaptureReceiptView;
 
-// Invariant: a capture writes only into a vault the owner listed (policy capture.vaults), whatever the gates say:
+// Invariant: a capture writes only into a vault listed in policy capture.vaults, whatever the gates say:
 // POLICY_OFF and every grant leave this list alone, and any other vault is refused, never held.
 export function captureRequest(value: unknown, vaults: readonly string[]): CaptureRequest {
   if (!isRecord(value)) throw new Error('save must be an object: {item, field?, vault?, pattern?, nth?, clipboard?}');
@@ -57,7 +57,7 @@ export function receiptFacts(value: string) {
   return { length: value.length, sha256: crypto.createHash('sha256').update(value).digest('hex').slice(0, 8) };
 }
 
-// The owner's clipboard, read and restored around a copy button's click. Only the broker runs these, and their output
+// The user's clipboard, read and restored around a copy button's click. Only the broker runs these, and their output
 // never leaves it. Tests point them at fakes (GADDI_CLIPBOARD_READ / GADDI_CLIPBOARD_WRITE).
 function clipboardCommand(read: boolean) {
   return read ? process.env.GADDI_CLIPBOARD_READ || '/usr/bin/pbpaste' : process.env.GADDI_CLIPBOARD_WRITE || '/usr/bin/pbcopy';
