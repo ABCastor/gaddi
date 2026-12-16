@@ -2438,7 +2438,7 @@ async function sessionGrant(c: Client, b: Bridge) {
       const added = await c.call('sandbox.add', { site, proof: sandboxProof(site) });
       assert.equal(added.error, undefined, JSON.stringify(added));
       assert.deepEqual((await listed()).sandbox, [site], 'the sandbox is listed with the zones');
-      assert.ok(await until(async () => pushed().includes(JSON.stringify([site]))), 'the extension is told, so its pages show the red band');
+      assert.ok(await until(async () => pushed().includes(JSON.stringify([site]))), 'the extension is told the sandbox list');
       for (const name of ['Pay now', 'Buy now', 'Place order', 'Transfer', 'Send', 'Delete and pay', 'Post and pay', 'Procedi al pagamento']) {
         await named(name, async () => assert.equal(await outcome(click(undefined)), 'allowed', `${name} runs in a sandbox, even from the command line`));
       }
@@ -2474,7 +2474,7 @@ async function sessionGrant(c: Client, b: Bridge) {
       assert.ok(!lines.some(line => line.sandbox === true && line.outcome !== 'allow'), 'only an allowed action carries the sandbox mark');
       assert.equal((await c.call('sandbox.remove', { site })).error, undefined, 'turning a sandbox off needs no proof');
       assert.deepEqual((await listed()).sites, [site], 'the zone stays');
-      assert.ok(await until(async () => pushed().at(-1) === '[]'), 'the extension is told the band is gone');
+      assert.ok(await until(async () => pushed().at(-1) === '[]'), 'the extension is told the list is empty');
       await named('Pay now', async () => assert.equal(await outcome(click(undefined)), 'held', 'after the sandbox ends a payment is held again'));
       await named('Delete', async () => assert.equal(await outcome(click(undefined)), 'allowed', 'while the zone still allows a delete'));
       assert.equal(await outcome(c.call('goto', { ...base(), url: STRIPE_TEST })), 'held', 'with no sandbox left a Stripe test session is held again');

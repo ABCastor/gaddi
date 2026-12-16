@@ -174,7 +174,7 @@ struct SitesTab: View {
                     ZoneTile(site: site, saved: saved.contains(site), state: state)
                 }
                 if !state.snapshot.sandbox.isEmpty || !state.staged.sandboxes.isEmpty {
-                    Words("On a sandbox, agents also pay, buy, order, transfer and send messages without asking, and Stripe test checkouts run too. Every page of a sandbox shows a red band. Use it only for sites with test data and test payment keys.",
+                    Words("On a sandbox, agents also pay, buy, order, transfer and send messages without asking, and Stripe test checkouts run too. Gaddi shows nothing on the page itself. Use it only for sites with test data and test payment keys.",
                           size: 12, weight: .medium, color: CF.humanText)
                         .padding(.horizontal, 4)
                 }

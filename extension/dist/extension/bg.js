@@ -9,7 +9,7 @@ import { manageExtensions } from './extensions.js';
 import { createRecovery, RECOVERY_KEY } from './recovery.js';
 import { createAgentWindow } from './windows.js';
 import { armNewContexts, collectNewContexts, hookWindowOpen } from './popups.js';
-import { sandboxSite, sandboxBand } from './sandbox.js';
+import { removeSandboxBand } from './sandbox.js';
 const NATIVE_HOST = 'com.abcastor.gaddi.bridge';
 let nativePort, reconnectTimer, retryDelay = 250, nextConnect = 0;
 let healthTimer, healthSequence = 0;
@@ -221,31 +221,26 @@ chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
         forTab(tabId, check => !emulations.has(tabId)
             && onPage(tabId, 'animationSpeed', { reset: true }, check)).catch(() => { });
 });
-// SANDBOX: the sites the broker last said are sandboxes, in memory only. Why: a restarted extension reconnects, and the
-// broker tells it again on attach, so a stale list never outlives the broker's own policy.
+// SANDBOX: Gaddi draws no band on sandbox pages (owner decision, 15 Dec 2026: it covered the top of the page). The broker
+// still sends its sandbox list; the first time it does after this extension starts, every open web page is swept once
+// for a band an older build left behind (a reload of the extension leaves the old element in the page). New pages never
+// get one. The broker's policy, not anything here, decides what agents may do on a sandbox.
 let sandboxSites = [];
-const banded = new Set();
-async function markSandbox(tab, url) {
-    const label = sandboxSite(url, sandboxSites);
-    if (!label && !banded.has(tab))
+let bandSwept = false;
+async function sweepSandboxBands() {
+    if (bandSwept)
         return;
-    try {
-        await chrome.scripting.executeScript({ target: { tabId: tab }, injectImmediately: true, world: 'ISOLATED', func: sandboxBand, args: [label ?? null] });
-        if (label)
-            banded.add(tab);
-        else
-            banded.delete(tab);
-    }
-    catch { /* Chrome's own page, or one not ready yet: the next update of the tab tries again. */ }
+    bandSwept = true;
+    const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
+    await Promise.all(tabs.map(async (tab) => {
+        if (tab.id === undefined)
+            return;
+        try {
+            await chrome.scripting.executeScript({ target: { tabId: tab.id }, injectImmediately: true, world: 'ISOLATED', func: removeSandboxBand });
+        }
+        catch { /* Chrome's own page, or one not ready yet: nothing was drawn there. */ }
+    }));
 }
-chrome.tabs.onRemoved.addListener(tab => { banded.delete(tab); });
-chrome.tabs.onUpdated.addListener((tab, change, info) => {
-    // Nothing to draw or remove: no page is touched, and no other listener's work is delayed.
-    if (!sandboxSites.length && !banded.size)
-        return;
-    if (change.status !== undefined || change.url !== undefined)
-        void markSandbox(tab, info?.url ?? change.url);
-});
 chrome.tabs.onUpdated.addListener((tab, change) => {
     if (change.status === 'complete' && emulations.get(tab)?.animationSpeed !== undefined) {
         forTab(tab, check => emulations.get(tab)?.animationSpeed !== undefined
@@ -1288,8 +1283,7 @@ async function dispatchAction({ method, params = {} }, scope) {
         if (!Array.isArray(params.sandbox) || params.sandbox.length > 1000 || params.sandbox.some(site => typeof site !== 'string'))
             throw new Error('sandbox must list sites');
         sandboxSites = [...params.sandbox];
-        const tabs = await chrome.tabs.query({});
-        await Promise.all(tabs.map(tab => tab.id === undefined ? undefined : markSandbox(tab.id, tab.url)));
+        await sweepSandboxBands();
         return { sandbox: sandboxSites.length };
     }
     // SCRIPT-GUARD: the broker's half of a guarded script's dialogue. It must not wait in the tab's queue, which the

@@ -200,7 +200,7 @@ function emit(event: string, data: unknown) {
     // OWNER-NEEDED: a notice names a tab number, which the new Chrome may give to another page.
     ownerNotices.reattached();
     chromeHeal.attached();
-    // SANDBOX: a fresh extension knows no sandbox; it is told the list so its pages show the red band again.
+    // SANDBOX: a fresh extension knows no sandbox; it is told the list again (it draws no band, but sweeps an older build's).
     if ((policy.zones?.sandbox ?? []).length) queueMicrotask(pushSandbox);
   }
   if (event === 'approval.pending') {
@@ -228,11 +228,10 @@ function browserBridgeStatus() {
   const recovery = chromeHeal.status();
   return { ...bridge.status(), connected: recovery.state === 'connected', recovery };
 }
-// SANDBOX: the extension draws a red band on every page of a sandbox site. Why: the user, watching Chrome, must see
-// where agents may pay and send without asking. The band is display only; the broker's checks never read it.
+// SANDBOX: the extension is told the sandbox sites. It draws no band on them (removed 15 Dec 2026); the broker's checks never read what it holds.
 function pushSandbox() {
   if (!bridge.status().connected) return;
-  bridge.request('chrome.sandbox', { sandbox: policy.zones?.sandbox ?? [] }).catch(() => log('sandbox band list not delivered; it is sent again on reconnect'));
+  bridge.request('chrome.sandbox', { sandbox: policy.zones?.sandbox ?? [] }).catch(() => log('sandbox list not delivered; it is sent again on reconnect'));
 }
 const proofs = createProofVerifier({ publicKeyPath: process.env.GADDI_APPROVER_PUB || path.join(os.homedir(), 'Library/Application Support/Gaddi/approver.pub'),
   usedPath: path.join(home, 'used-proofs.log') });
@@ -1177,7 +1176,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
         isRecord(frame) && typeof frame.frameId === 'number' && Number.isSafeInteger(frame.frameId) && frame.frameId > 0
         && typeof frame.url === 'string').map(frame => ({ frameId: frame.frameId, url: frame.url,
           ...(frame.challenge === true ? { challenge: true } : {}) })) } : {}),
-      // SANDBOX: the broker says so itself, from the policy, so a page that hides its red band cannot hide it from agents.
+      // SANDBOX: the broker says so itself, from the policy, so a page cannot hide it from agents.
       ...(sandboxOf(pageURL) ? { sandbox: sandboxOf(pageURL) } : {}),
       text: wrap(pageURL, text), outline: wrap(pageURL, outline), length: text.length,
       truncated: result.truncated === true || result.text.length > TEXT_LIMIT || String(result.outline || '').length > TEXT_LIMIT } satisfies BrokerResults['look'];

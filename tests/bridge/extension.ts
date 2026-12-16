@@ -164,11 +164,11 @@ try {
       "            const before = action === 'clickCheck' ? '' : signature();\n            target.scrollIntoView({ block: params.frameId === undefined ? 'center' : 'nearest', inline: 'center', behavior: 'instant' });"));
   }
   if (process.env.GADDI_BRIDGE_BREAK_SANDBOX_BAND === '1') {
-    // Disposable copy only: the band is drawn once and never put back.
+    // Disposable copy only: the sweep of an older build's band does nothing.
     const file = path.join(extension, 'dist/extension/sandbox.js'), source = fs.readFileSync(file, 'utf8');
-    const observer = 'const observer = new MutationObserver(reassert);', backstop = 'const timer = setInterval(() => {';
-    assert.ok(source.includes(observer) && source.includes(backstop), 'sandbox band mutation points exist');
-    fs.writeFileSync(file, source.replace(observer, 'const observer = new MutationObserver(() => { });').replace(backstop, `${backstop} return;`));
+    const sweep = "hosts.forEach(host => host.remove());";
+    assert.ok(source.includes(sweep), 'sandbox band mutation point exists');
+    fs.writeFileSync(file, source.replace(sweep, ''));
   }
   const bg = path.join(extension, 'dist/extension/bg.js');
   fs.writeFileSync(bg, fs.readFileSync(bg, 'utf8').replace("const NATIVE_HOST = 'com.abcastor.gaddi.bridge';", `const NATIVE_HOST = '${hostName}';`));

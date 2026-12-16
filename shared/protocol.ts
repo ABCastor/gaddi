@@ -34,7 +34,7 @@ export interface ChromeParams {
   // `look`, which lists every document the extension can reach.
   frameId?: number;
   version?: string;
-  // SANDBOX: the sandbox sites whose pages show the red band. Broker-only; never forwarded from caller params.
+  // SANDBOX: the sandbox sites, sent to the extension (no band is drawn any more). Broker-only; never forwarded from caller params.
   sandbox?: string[];
   // Internal ownership of temporary rich-editor layout during trusted append.
   appendCleanup?: string;
