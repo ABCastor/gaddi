@@ -688,12 +688,17 @@ const bounded = (work, fallback) => {
 // takes a still-open tab to be held by a "Leave site?" dialog.
 const LEAVE_QUIET_MS = 30000, LEAVE_CLOSE_MS = 1000;
 /** Every frame of the tab, in the page's own world: nothing may keep it while Gaddi leaves. Returns the key that
- *  undoes it, and, with `probe`, whether some frame still holds the page (leave.ts). */
+ *  undoes it, and, with `probe`, whether some frame still holds the page (leave.ts). Never fails the leaving itself. */
 async function quietTab(tab, probe = false) {
-    const key = `__gaddiLeave${crypto.randomUUID().replaceAll('-', '')}`;
-    const frames = await bounded(chrome.scripting.executeScript({ target: { tabId: tab, allFrames: true }, injectImmediately: true,
-        world: 'MAIN', func: quietLeave, args: [key, LEAVE_QUIET_MS, probe] /* LEAVE_QUIET_TEST_POINT */ }), []);
-    return { key: frames.length ? key : undefined, held: frames.some(frame => frame.result === false) };
+    try {
+        const key = `__gaddiLeave${crypto.randomUUID().replaceAll('-', '')}`;
+        const frames = await bounded(chrome.scripting.executeScript({ target: { tabId: tab, allFrames: true }, injectImmediately: true,
+            world: 'MAIN', func: quietLeave, args: [key, LEAVE_QUIET_MS, probe] /* LEAVE_QUIET_TEST_POINT */ }), []);
+        return { key: frames.length ? key : undefined, held: frames.some(frame => frame.result === false) };
+    }
+    catch {
+        return { held: false };
+    }
 }
 /** A page Gaddi did not leave after all (same-document or failed navigation) gets its own leave behaviour back. */
 async function unquietTab(tab, key) {
@@ -701,17 +706,19 @@ async function unquietTab(tab, key) {
         await bounded(chrome.scripting.executeScript({ target: { tabId: tab, allFrames: true }, injectImmediately: true,
             world: 'MAIN', func: restoreLeave, args: [key] }).then(() => true), false);
 }
-const discarded = (tab) => chrome.tabs.discard(tab).then(() => true, () => false);
+/** A discard ends the renderer without beforeunload. Returns the tab's id afterwards: older Chrome gives it a new one. */
+const discard = (tab) => chrome.tabs.discard(tab).then(after => after?.id ?? tab, () => tab);
 /** Every Gaddi close goes through here: chrome.tabs.remove alone runs beforeunload and can raise the dialog. */
 async function closeTab(tab) {
     // Only a web page that is running can ask; Chrome's own pages, error pages and a discarded tab get no injection.
     const current = await chrome.tabs.get(tab).catch(() => undefined);
     const page = !!current?.url && !current.discarded && /^https?:\/\//i.test(current.url) && !unreadableURL(current.url);
-    // A held page is discarded before it can ask: a discard ends the renderer without beforeunload, and the tab keeps
-    // its id. Not the default, because it also skips the page's unload work (a course player saving progress).
+    // A held page is discarded before it can ask. Not the default, because a discard also skips the page's unload work
+    // (a course player saving progress).
+    let id = tab;
     if (page && (await quietTab(tab, true)).held)
-        await discarded(tab);
-    const removal = chrome.tabs.remove(tab);
+        id = await discard(tab);
+    const removal = chrome.tabs.remove(id);
     let timer;
     const removed = await Promise.race([removal.then(() => true),
         new Promise(resolve => { timer = setTimeout(() => resolve(false), LEAVE_CLOSE_MS); })]).finally(() => clearTimeout(timer));
@@ -720,9 +727,9 @@ async function closeTab(tab) {
     // Still open: a page the probe could not see into, or a slow unload. Discard it now. The debugger cannot help:
     // Chrome lets a client answer only a dialog that opened while it was attached, and a frame showing the dialog
     // cannot answer Page.enable.
-    await discarded(tab);
-    if (await chrome.tabs.get(tab).then(() => true, () => false))
-        await chrome.tabs.remove(tab).catch(() => undefined);
+    id = await discard(id);
+    if (await chrome.tabs.get(id).then(() => true, () => false))
+        await chrome.tabs.remove(id).catch(() => undefined);
     await removal.catch(error => { if (!/No tab with id/.test(actionErrorMessage(error)))
         throw error; });
 }

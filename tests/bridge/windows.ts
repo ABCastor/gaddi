@@ -5,6 +5,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { waitParams, wheelParams, versionParam, hasErrorCode, isRecord } from '../../shared/protocol.ts';
 import { createRecovery, RECOVERY_KEY } from '../../extension/recovery.ts';
 import { readEvaluation, rewriteRead } from '../../extension/read.ts';
+import { quietLeave, restoreLeave } from '../../extension/leave.ts';
 import { waitFor } from './fake-daemon.ts';
 
 const mutations: Record<string, [string, string, string]> = {
@@ -18,7 +19,7 @@ const mutations: Record<string, [string, string, string]> = {
   RECREATE: ['windows', "if (existing?.type === 'normal') {", 'if (true) {'],
   BLANK: ['windows', "type: 'normal', url: placeholderURL", "type: 'normal', url: 'about:blank'"],
   LIST: ['bg', '.filter(tab => !agentWindow.isPlaceholder(tab))', ''],
-  PERSIST: ['bg', 'await chrome.tabs.remove(tab); closed.push(tab);', "await chrome.tabs.remove(tab); closed.push(tab); for (const candidate of await chrome.tabs.query({})) if (agentWindow.isPlaceholder(candidate)) await chrome.tabs.remove(candidate.id);"],
+  PERSIST: ['bg', 'await closeTab(tab); closed.push(tab);', "await closeTab(tab); closed.push(tab); for (const candidate of await chrome.tabs.query({})) if (agentWindow.isPlaceholder(candidate)) await chrome.tabs.remove(candidate.id);"],
   CLOSE_PLACEHOLDER: ['bg', "if (agentWindow.isPlaceholder(await chrome.tabs.get(tab))) throw new Error('Gaddi placeholder is reserved');", 'void tab;'],
   MINIMIZED: ['windows', "state: 'minimized' }).then", "state: 'normal' }).then"],
   REPAIR: ['windows', 'if (!tabs.some(isPlaceholder))', 'if (false)'],
@@ -183,7 +184,7 @@ function worker() {
   // A restarted service worker loses its listeners; the fake must do the same.
   for(const event of lifecycleEvents)event.listeners.clear();
   const world=vm.createContext({chrome,createRecovery,RECOVERY_KEY,waitParams,wheelParams,versionParam,hasErrorCode,isRecord,URL,
-    pageTask() {},manageExtensions() {},guardOf() {},guardNext() {},guardedEvaluate() {},readEvaluation,rewriteRead,setTimeout(fn:()=>void,ms:number){const timer=setTimeout(fn,ms);timers.add(timer);return timer;},clearTimeout});
+    pageTask() {},manageExtensions() {},guardOf() {},guardNext() {},guardedEvaluate() {},readEvaluation,rewriteRead,quietLeave,restoreLeave,crypto:globalThis.crypto,setTimeout(fn:()=>void,ms:number){const timer=setTimeout(fn,ms);timers.add(timer);return timer;},clearTimeout});
   vm.runInContext(windowSource+'\n'+bg,world);worlds.push(world);return world;
 }
 async function rawCall(method:string,params:object={}) {

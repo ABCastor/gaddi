@@ -16,7 +16,7 @@ type Stand = EventTarget & { Event: typeof Event; BeforeUnloadEvent: typeof Befo
   onbeforeunload: ((event: Event) => unknown) | null; frames: Stand[]; setTimeout: typeof setTimeout } & Record<string, unknown>;
 function stand(children: Stand[] = []): Stand {
   const win = new EventTarget() as Stand;
-  Object.assign(win, { Event, BeforeUnloadEvent, Proxy, onbeforeunload: null, frames: children, setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms) });
+  Object.assign(win, { Event, BeforeUnloadEvent, Proxy, onbeforeunload: null, frames: children, setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms).unref() });
   return win;
 }
 /** What Chrome does when leaving the page: dispatch, then ask if anything kept it. */
