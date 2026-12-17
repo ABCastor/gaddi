@@ -27,6 +27,7 @@ import { createRecovery, RECOVERY_KEY } from './recovery.ts';
 import { createAgentWindow } from './windows.ts';
 import { armNewContexts, collectNewContexts, hookWindowOpen } from './popups.ts';
 import { removeSandboxBand } from './sandbox.ts';
+import { quietLeave, restoreLeave } from './leave.ts';
 
 const NATIVE_HOST = 'com.abcastor.gaddi.bridge';
 let nativePort: chrome.runtime.Port | undefined, reconnectTimer: ReturnType<typeof setTimeout> | undefined, retryDelay = 250, nextConnect = 0;
@@ -610,6 +611,43 @@ const bounded = <T>(work: Promise<T>, fallback: T) => {
   return Promise.race([work.catch(() => fallback), new Promise<T>(resolve => { timer = setTimeout(() => resolve(fallback), NEW_CONTEXT_WAIT_MS); })])
     .finally(() => clearTimeout(timer));
 };
+// LEAVE-QUIET (leave.ts): how long a page stays unable to stop Gaddi leaving it, and how long a close waits before it
+// takes a still-open tab to be held by a "Leave site?" dialog.
+const LEAVE_QUIET_MS = 30000, LEAVE_CLOSE_MS = 1000;
+/** Every frame of the tab, in the page's own world: nothing may keep it while Gaddi leaves. Returns the key that
+ *  undoes it, and, with `probe`, whether some frame still holds the page (leave.ts). */
+async function quietTab(tab: number, probe = false) {
+  const key = `__gaddiLeave${crypto.randomUUID().replaceAll('-', '')}`;
+  const frames = await bounded(chrome.scripting.executeScript({ target: { tabId: tab, allFrames: true }, injectImmediately: true,
+    world: 'MAIN', func: quietLeave, args: [key, LEAVE_QUIET_MS, probe] /* LEAVE_QUIET_TEST_POINT */ }), []);
+  return { key: frames.length ? key : undefined, held: frames.some(frame => frame.result === false) };
+}
+/** A page Gaddi did not leave after all (same-document or failed navigation) gets its own leave behaviour back. */
+async function unquietTab(tab: number, key: string | undefined) {
+  if (key) await bounded(chrome.scripting.executeScript({ target: { tabId: tab, allFrames: true }, injectImmediately: true,
+    world: 'MAIN', func: restoreLeave, args: [key] }).then(() => true), false);
+}
+const discarded = (tab: number) => chrome.tabs.discard(tab).then(() => true, () => false);
+/** Every Gaddi close goes through here: chrome.tabs.remove alone runs beforeunload and can raise the dialog. */
+async function closeTab(tab: number) {
+  // Only a web page that is running can ask; Chrome's own pages, error pages and a discarded tab get no injection.
+  const current = await chrome.tabs.get(tab).catch(() => undefined);
+  const page = !!current?.url && !current.discarded && /^https?:\/\//i.test(current.url) && !unreadableURL(current.url);
+  // A held page is discarded before it can ask: a discard ends the renderer without beforeunload, and the tab keeps
+  // its id. Not the default, because it also skips the page's unload work (a course player saving progress).
+  if (page && (await quietTab(tab, true)).held) await discarded(tab);
+  const removal = chrome.tabs.remove(tab);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const removed = await Promise.race([removal.then(() => true),
+    new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), LEAVE_CLOSE_MS); })]).finally(() => clearTimeout(timer));
+  if (removed) return;
+  // Still open: a page the probe could not see into, or a slow unload. Discard it now. The debugger cannot help:
+  // Chrome lets a client answer only a dialog that opened while it was attached, and a frame showing the dialog
+  // cannot answer Page.enable.
+  await discarded(tab);
+  if (await chrome.tabs.get(tab).then(() => true, () => false)) await chrome.tabs.remove(tab).catch(() => undefined);
+  await removal.catch(error => { if (!/No tab with id/.test(actionErrorMessage(error))) throw error; });
+}
 async function catchNewContexts(tab: number) {
   const nonce = crypto.randomUUID(), target = { tabId: tab, allFrames: true };
   await bounded(Promise.all([
@@ -922,6 +960,12 @@ async function navigate(tab: number, send: CDPSend, url: string, entryId?: numbe
   }
   function onEvent(source: chrome.debugger.Debuggee, method: string, data: object | undefined) {
     if (source.tabId !== tab || !data) return;
+    // LEAVE-QUIET, second layer: a page that still asked to stay during Gaddi's own navigation is answered at once,
+    // so the dialog never waits for a person. Gaddi holds the debugger here already: no new banner.
+    if (method === 'Page.javascriptDialogOpening' && (data as Protocol.Page.javascriptDialogOpeningPayload).type === 'beforeunload') {
+      send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
+      return;
+    }
     if (method === 'Page.frameRequestedNavigation' && (data as Protocol.Page.frameRequestedNavigationPayload).frameId === before.id) {
       preserveTab = true;
       const event = data as Protocol.Page.frameRequestedNavigationPayload;
@@ -1116,7 +1160,7 @@ async function dispatchAction({ method, params = {} }: ChromeRequest, scope: Dea
         check();
         if (!current) throw new Error('Tab belongs to the owner or is no longer an agent tab');
         if (params.cleanup === 'close') {
-          await chrome.tabs.remove(tab);
+          await closeTab(tab);
           closed.push(tab);
         }
         else throw new Error('Invalid cleanup operation');
@@ -1160,7 +1204,7 @@ async function dispatchAction({ method, params = {} }: ChromeRequest, scope: Dea
       try {
         if (agentWindow.isPlaceholder(await chrome.tabs.get(tab))) throw new Error('Gaddi placeholder is reserved');
         check();
-        await chrome.tabs.remove(tab); closed.push(tab);
+        await closeTab(tab); closed.push(tab);
       }
       catch (error) { failed.push({ tab, reason: actionErrorMessage(error) || 'Tab could not be closed' }); }
     }
@@ -1207,7 +1251,7 @@ async function dispatchAction({ method, params = {} }: ChromeRequest, scope: Dea
         // creation may already have happened; preserve it for inspection, never
         // continue cleanup against a tab the user may since have taken over.
         check();
-        await chrome.tabs.remove(opened.id);
+        await closeTab(opened.id);
         throw error;
       }
       if (browser.window === 'own') await agentWindow.cleanupTabs(params.foreground === true ? opened.id : undefined);
@@ -1231,7 +1275,7 @@ async function dispatchAction({ method, params = {} }: ChromeRequest, scope: Dea
           && ['about:blank', url, error.navigationURL].includes(current.url);
         let preserved = !!current;
         if (ours) {
-          try { await chrome.tabs.remove(opened.id); preserved = false; } catch { /* Report the retained tab below. */ }
+          try { await closeTab(opened.id); preserved = false; } catch { /* Report the retained tab below. */ }
         }
         throw new Error(`${error.message}${preserved ? `; tab ${opened.id} was preserved` : ''}`);
       }
@@ -1351,13 +1395,21 @@ async function dispatchAction({ method, params = {} }: ChromeRequest, scope: Dea
       // one; a read of a frame stays that frame's own page.
       return action === 'read' && params.frameId === undefined ? { ...page, frames: await tabFrames(tab) } : page;
     }
-    if (action === 'goto') return rendered(async send => tabInfo(await navigate(tab, send, navigationURL(params.url))));
+    // LEAVE-QUIET: the page is quieted just before Gaddi leaves it, and given back if it is still there afterwards.
+    const leaving = async <T>(fn: () => Promise<T>) => {
+      const { key } = await quietTab(tab);
+      try { return await fn(); } finally { await unquietTab(tab, key); }
+    };
+    if (action === 'goto') {
+      const url = navigationURL(params.url);
+      return rendered(send => leaving(async () => tabInfo(await navigate(tab, send, url))));
+    }
     if (action === 'back') return rendered(async send => {
       const history = await send('Page.getNavigationHistory');
       const previous = history.entries[history.currentIndex - 1];
       if (!previous) throw new Error('No previous history entry');
       navigationURL(previous.url);
-      return tabInfo(await navigate(tab, send, previous.url, previous.id));
+      return leaving(async () => tabInfo(await navigate(tab, send, previous.url, previous.id)));
     });
     if (action === 'emulate') {
       await emulate(tab, params, check, route);
