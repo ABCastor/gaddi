@@ -147,8 +147,8 @@ try {
   const hostName = 'com.abcastor.gaddi.bridge.test';
   const bg = path.join(extension, 'dist/extension/bg.js');
   let source = fs.readFileSync(bg, 'utf8').replace("const NATIVE_HOST = 'com.abcastor.gaddi.bridge';", `const NATIVE_HOST = '${hostName}';`);
-  // Disposable copy only. QUIET: the in-page layer expires at once. ISOLATED: it runs where an earlier attempt ran it,
-  // in the extension's own world, which cannot reach the page's listeners. Both must bring the dialog back. PROBE: the
+  // Disposable copy only. QUIET: the in-page layer expires at once. ISOLATED: it runs in the extension's isolated world,
+  // which cannot reach the page's listeners. Both must bring the dialog back. PROBE: the
   // close probe never reports a held page, so the one the in-page layer cannot cover must ask.
   const mutation = process.env.GADDI_LEAVE_BREAK, point = "world: 'MAIN', func: quietLeave, args: [key, LEAVE_QUIET_MS, probe] /* LEAVE_QUIET_TEST_POINT */";
   if (mutation) {
