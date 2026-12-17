@@ -6,6 +6,7 @@
 # GADDI_KINDS_SHOTS=<dir> also writes the four reader pictures there.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+. "$REPO/tests/app/swift-sources.sh"
 STATE="$REPO/tests/.state/app-kinds-$$"
 mkdir -p "$STATE/shots" "$REPO/app/build/module-cache"
 PID=''
@@ -27,10 +28,11 @@ start_fake() {
   echo 'FAIL fake daemon did not start'; exit 1
 }
 compile() {
+  swift_sources "$1"
   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcrun swiftc -whole-module-optimization -swift-version 5 \
     -module-cache-path "$REPO/app/build/module-cache" \
     -framework AppKit -framework CryptoKit -framework LocalAuthentication -framework Security -framework UserNotifications -framework SwiftUI \
-    $(ls "$1"/*.swift | grep -v '/main\.swift$') "$REPO/tests/app/shots.swift" "$REPO/tests/app/kinds.swift" -o "$2"
+    "${SWIFT_SOURCES[@]}" "$REPO/tests/app/shots.swift" "$REPO/tests/app/kinds.swift" -o "$2"
 }
 compile "$REPO/app/Sources" "$STATE/kinds"
 start_fake

@@ -4,6 +4,7 @@
 # (never the live socket) keeps the unmodified build green first, so a red can only come from the mutation.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+. "$REPO/tests/app/swift-sources.sh"
 STATE="$REPO/tests/.state/app-remote-$$"
 mkdir -p "$STATE/src" "$STATE/shots" "$REPO/app/build/module-cache"
 export GADDI_SOCKET="${GADDI_TEST_SOCKET_DIR:-/tmp}/gaddi-test-app-remote-$$"
@@ -24,10 +25,11 @@ primitives() {
     "$1/SocketClient.swift" "$1/Protocol.swift" "$1/Words.swift" "$REPO/app/Tests/main.swift" -o "$2"
 }
 card() {
+  swift_sources "$1"
   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcrun swiftc -whole-module-optimization -swift-version 5 \
     -module-cache-path "$REPO/app/build/module-cache" \
     -framework AppKit -framework CryptoKit -framework LocalAuthentication -framework Security -framework UserNotifications -framework SwiftUI \
-    $(ls "$1"/*.swift | grep -v '/main\.swift$') "$REPO/tests/app/shots.swift" "$REPO/tests/app/card.swift" -o "$2"
+    "${SWIFT_SOURCES[@]}" "$REPO/tests/app/shots.swift" "$REPO/tests/app/card.swift" -o "$2"
 }
 primitives "$REPO/app/Sources" "$STATE/pristine"
 "$STATE/pristine" > "$STATE/pristine.log" 2>&1 || { cat "$STATE/pristine.log"; echo 'FAIL the unmodified app sources must pass every primitive check first'; exit 1; }

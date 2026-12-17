@@ -5,7 +5,6 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import vm from 'node:vm';
-import { stripTypeScriptTypes } from 'node:module';
 import { spawn } from 'node:child_process';
 import { isRecord, parseJSON, errorMessage, hasErrorCode, versionParam, waitParams, FRAME_TOOLS } from '../../shared/protocol.ts';
 import type { BrokerParams, BrokerResult, Reply } from '../../shared/protocol.ts';
@@ -17,6 +16,7 @@ import { signinSite, listLogins, chooseLogin, runSignin } from '../../daemon/sig
 import { createSigninSecrets } from '../../daemon/signin-secrets.ts';
 import { createOwnerNotices } from '../../daemon/owner-needed.ts';
 import { wakeApprovalApp } from '../../daemon/approval-wake.ts';
+import { daemonScript } from '../fixtures/daemon-script.ts';
 import { createGrants, checkGrant, parseGrantRequest, grantDetail, isGrantSpec, ruleString } from '../../daemon/grants.ts';
 import { createRemote } from '../../daemon/remote.ts';
 import { AT_STAKE, SWITCHABLE, cardChoices, decideKind, reasonKind } from '../../daemon/kinds.ts';
@@ -75,8 +75,7 @@ const context = vm.createContext({
   createChromeHeal: () => ({ attached: () => {}, ensure: async () => null, status: () => ({}) }), chromeControls: () => ({}),
   wakeApprovalApp: (pending: readonly unknown[]) => wakeApprovalApp(pending, { launcher: '/usr/bin/true' }),
 });
-const source = stripTypeScriptTypes(fs.readFileSync(new URL('../../daemon/daemon.ts', import.meta.url), 'utf8'))
-  .replace(/^#!.*\n/, '').replace(/^import .*;\n/gm, '');
+const source = daemonScript(new URL('../../daemon/daemon.ts', import.meta.url));
 vm.runInContext(source, context);
 let serial = 0;
 async function reply(method: string, params: BrokerParams = {}): Promise<Reply> {

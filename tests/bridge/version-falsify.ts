@@ -42,7 +42,9 @@ for (const [name, file, before, after] of mutations) {
   fs.copyFileSync(path.join(repo, 'package.json'), path.join(copy, 'package.json'));
   fs.symlinkSync(path.join(repo, 'node_modules'), path.join(copy, 'node_modules'));
   const target = path.join(copy, file), source = fs.readFileSync(target, 'utf8');
-  const sites = name === 'ASSERT_VERSION_RECHECK' ? 2 : 1;
+  // The recheck is one guarded typeCheck call at each place a type action re-reads the field: before the first
+  // insert, after the End key that moves an email/number caret, and before a 1Password fill. All are mutated together.
+  const sites = name === 'ASSERT_VERSION_RECHECK' ? 3 : 1;
   assert.equal(source.split(before).length - 1, sites, `mutation sites for ${name}`);
   fs.writeFileSync(target, source.replaceAll(before, after));
   if (file === 'extension/bg.ts') {

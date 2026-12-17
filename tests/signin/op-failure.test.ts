@@ -8,7 +8,6 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import vm from 'node:vm';
 import { spawn } from 'node:child_process';
-import { stripTypeScriptTypes } from 'node:module';
 import { isRecord, parseJSON, errorMessage, hasErrorCode, versionParam, waitParams, FRAME_TOOLS } from '../../shared/protocol.ts';
 import type { BrokerParams, BrokerResult, ChromeParams, Reply, SigninResult } from '../../shared/protocol.ts';
 import { loadPolicy, checkNavigation, checkClick, checkPress, checkType, checkEval, checkUpload, checkSignin, hostOf } from '../../daemon/policy.ts';
@@ -20,6 +19,7 @@ import type { LoginItem } from '../../daemon/signin.ts';
 import { createSigninSecrets } from '../../daemon/signin-secrets.ts';
 import { createOwnerNotices } from '../../daemon/owner-needed.ts';
 import { wakeApprovalApp } from '../../daemon/approval-wake.ts';
+import { daemonScript } from '../fixtures/daemon-script.ts';
 import { createGrants, checkGrant, parseGrantRequest, grantDetail, isGrantSpec, ruleString } from '../../daemon/grants.ts';
 import { createRemote } from '../../daemon/remote.ts';
 import { redactURLs, redactURLText } from '../../shared/url-redaction.ts';
@@ -236,8 +236,7 @@ try {
     createChromeHeal: () => ({ attached: () => {}, ensure: async () => null, status: () => ({}) }), chromeControls: () => ({}),
     wakeApprovalApp: (pending: readonly unknown[]) => wakeApprovalApp(pending, { launcher: '/usr/bin/true' }),
   });
-  const source = stripTypeScriptTypes(fs.readFileSync(new URL('../../daemon/daemon.ts', import.meta.url), 'utf8'))
-    .replace(/^#!.*\n/, '').replace(/^import .*;\n/gm, '');
+  const source = daemonScript(new URL('../../daemon/daemon.ts', import.meta.url));
   vm.runInContext(source, context);
   let serial = 0;
   async function rpc(params: BrokerParams): Promise<BrokerResult<'signin'>> {

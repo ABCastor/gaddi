@@ -91,8 +91,9 @@ const table = {
     "return POST_VERBS.includes(folded) ? 'post' : DELETE_VERBS.includes(folded) ? 'delete' : undefined;",
     "return POST_VERBS.includes(folded) ? 'post' : 'delete';"]],
   // What a remote answer does: it says who decided, it denies when told to, it is announced as remote.
-  BY_REMOTE: ['ASSERT_REMOTE_CONSUME', ['daemon/approvals.ts', "{ by: 'remote', decidedAt: new Date().toISOString() }", "{ by: 'signed-proof', decidedAt: new Date().toISOString() }"]],
-  DENY_VERB: ['ASSERT_REMOTE_CONSUME', ['daemon/approvals.ts', "resolve(a, verb === 'grant' ? 'granted' : 'denied', { by: 'remote'", "resolve(a, 'granted', { by: 'remote'"]],
+  // resolveRemote takes the decider as a parameter (default 'remote', 'phone-passkey' for the phone) and records it.
+  BY_REMOTE: ['ASSERT_REMOTE_CONSUME', ['daemon/approvals.ts', "{ by, decidedAt: new Date().toISOString() }", "{ by: 'signed-proof', decidedAt: new Date().toISOString() }"]],
+  DENY_VERB: ['ASSERT_REMOTE_CONSUME', ['daemon/approvals.ts', "resolve(a, verb === 'grant' ? 'granted' : 'denied', { by, decidedAt", "resolve(a, 'granted', { by, decidedAt"]],
   ANNOUNCE: ['ASSERT_REMOTE_CONSUME', ['daemon/approvals.ts', "emit('approval.pending', { approval: view(a), tab });", "emit('approval.pending', { approval: publicView(a), tab });"]],
   // A session grant approved remotely says so, in the list and in the audit.
   APPROVER: ['ASSERT_REMOTE_GRANT', ['daemon/daemon.ts', ', ...(approver ? { approver } : {})', '']],
@@ -101,7 +102,7 @@ const table = {
   GRANT_AUDIT: ['ASSERT_REMOTE_GRANT', ['daemon/grants.ts',
     '...(grant.approver ? { approver: grant.approver } : {}),\n      rules: grant.rules.map(ruleString)', 'rules: grant.rules.map(ruleString)']],
   // The audit names who decided and what, and never the signature or the nonce.
-  AUDIT_APPROVER: ['ASSERT_REMOTE_AUDIT', ['daemon/daemon.ts', "{ approver: 'remote', kind: meta.decision.kind, verb: meta.decision.verb }", '{ kind: meta.decision.kind, verb: meta.decision.verb }']],
+  AUDIT_APPROVER: ['ASSERT_REMOTE_AUDIT', ['daemon/daemon.ts', "{ approver: meta.decision.approver ?? 'remote', kind: meta.decision.kind, verb: meta.decision.verb }", '{ kind: meta.decision.kind, verb: meta.decision.verb }']],
   AUDIT_LEAK: ['ASSERT_REMOTE_AUDIT', ['daemon/daemon.ts', '...(meta.remoteKey ? { fingerprint: meta.remoteKey } : {}),',
     '...(meta.remoteKey ? { fingerprint: meta.remoteKey } : {}), nonce: params.nonce, sig: params.sig,']],
 };
