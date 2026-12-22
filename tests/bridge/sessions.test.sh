@@ -21,9 +21,9 @@ import assert from 'node:assert/strict';
 const [file, mutation] = process.argv.slice(2);
 const mutations = {
   END: ['session.endedAt !== undefined && now - session.endedAt >= SESSION_END_MS', 'session.endedAt !== undefined'],
-  SHOWN: ["if (method === 'show') rememberShown(selected[0]);", "if (method === 'show' && !session.owned.has(selected[0])) rememberShown(selected[0]);"],
-  CROSS: ["if (method === 'show') rememberShown(selected[0]);", "if (method === 'show' && session.owned.has(selected[0])) rememberShown(selected[0]);"],
-  FOREGROUND: ['if (params.foreground === true) rememberShown(meta.tab);', 'if (false) rememberShown(meta.tab);'],
+  SHOWN: ["if (method === 'show') { rememberShown(selected[0]);", "if (method === 'show') { if (!session.owned.has(selected[0])) rememberShown(selected[0]);"],
+  CROSS: ["if (method === 'show') { rememberShown(selected[0]);", "if (method === 'show') { if (session.owned.has(selected[0])) rememberShown(selected[0]);"],
+  FOREGROUND: ['if (params.foreground === true) { rememberShown(meta.tab);', 'if (false) { rememberShown(meta.tab);'],
   GROUPED: ["// Grouping existing tabs never grants ownership: these may be the user's tabs.", "if (method === 'group') for (const id of selected) session.owned.add(id);"],
   MOVED: ["return typeof group === 'string' && group.startsWith(AGENT_GROUP_PREFIX);", 'return true;'],
   ISOLATION: ['if (session) session.endedAt = Date.now();', 'if (session) for (const sibling of sessions.values()) if (sibling.caller === session.caller) sibling.endedAt = Date.now();'],

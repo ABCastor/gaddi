@@ -11,6 +11,7 @@ import { createAgentWindow } from './windows.js';
 import { armNewContexts, collectNewContexts, hookWindowOpen } from './popups.js';
 import { removeSandboxBand } from './sandbox.js';
 import { quietLeave, restoreLeave } from './leave.js';
+import { enteredInput, asksToStay } from './unsaved.js';
 const NATIVE_HOST = 'com.abcastor.gaddi.bridge';
 let nativePort, reconnectTimer, retryDelay = 250, nextConnect = 0;
 let healthTimer, healthSequence = 0;
@@ -679,14 +680,15 @@ const CHOICE_PATIENCE_MS = 1200;
 // DRAG-HOLD: a drag without a duration takes 300 ms, in steps of about one frame (10 to 200 of them).
 const DRAG_MS = 300, DRAG_STEPS_MIN = 10, DRAG_STEPS_MAX = 200;
 // A frame that never answers (still loading, or a busy renderer) must not hold up the input.
-const bounded = (work, fallback) => {
+const bounded = (work, fallback, ms = NEW_CONTEXT_WAIT_MS) => {
     let timer;
-    return Promise.race([work.catch(() => fallback), new Promise(resolve => { timer = setTimeout(() => resolve(fallback), NEW_CONTEXT_WAIT_MS); })])
+    return Promise.race([work.catch(() => fallback), new Promise(resolve => { timer = setTimeout(() => resolve(fallback), ms); })])
         .finally(() => clearTimeout(timer));
 };
 // LEAVE-QUIET (leave.ts): how long a page stays unable to stop Gaddi leaving it, and how long a close waits before it
 // takes a still-open tab to be held by a "Leave site?" dialog.
 const LEAVE_QUIET_MS = 30000, LEAVE_CLOSE_MS = 1000;
+const STALE_PROBE_MS = 3000;
 /** Every frame of the tab, in the page's own world: nothing may keep it while Gaddi leaves. Returns the key that
  *  undoes it, and, with `probe`, whether some frame still holds the page (leave.ts). Never fails the leaving itself. */
 async function quietTab(tab, probe = false) {
@@ -732,6 +734,30 @@ async function closeTab(tab) {
         await chrome.tabs.remove(id).catch(() => undefined);
     await removal.catch(error => { if (!/No tab with id/.test(actionErrorMessage(error)))
         throw error; });
+}
+/** STALE-TAB: why this tab must stay, or undefined when closing it loses nothing. A page that cannot be asked stays. */
+async function staleKeep(tab, check) {
+    const current = await chrome.tabs.get(tab);
+    check();
+    if (current.audible)
+        return 'playing sound';
+    // Chrome never discards a page with a partly filled form, so a discarded one holds nothing.
+    if (current.discarded || /^(about|chrome|chrome-extension|chrome-error):/.test(current.url || 'about:blank'))
+        return undefined;
+    if (current.frozen)
+        await withDebugger(tab, send => send('Page.setWebLifecycleState', { state: 'active' }), check);
+    const ask = async (world, func) => {
+        const frames = await bounded(chrome.scripting.executeScript({ target: { tabId: tab, allFrames: true }, injectImmediately: true,
+            world, func }), [], STALE_PROBE_MS);
+        check();
+        // The top page must answer, and no frame may answer anything but a plain no.
+        return frames.some(frame => frame.frameId === 0) && frames.every(frame => frame.result === false);
+    };
+    if (!await ask('ISOLATED', enteredInput))
+        return 'something entered in the page, or the page did not answer';
+    if (!await ask('MAIN', asksToStay))
+        return 'the page asks before leaving, or did not answer';
+    return undefined;
 }
 async function catchNewContexts(tab) {
     const nonce = crypto.randomUUID(), target = { tabId: tab, allFrames: true };
@@ -1367,6 +1393,19 @@ async function dispatchAction({ method, params = {} }, scope) {
                     throw new Error('Tab belongs to the owner or is no longer an agent tab');
                 if (params.cleanup === 'close') {
                     await closeTab(tab);
+                    closed.push(tab);
+                }
+                else if (params.cleanup === 'close-stale') {
+                    // In the tab's own queue, so no agent's action runs between the look and the close.
+                    await queued(tab, async (check) => {
+                        const keep = await staleKeep(tab, check);
+                        if (keep)
+                            throw new Error(keep);
+                        if (!(await agentWindow.cleanupTabs()).some(candidate => candidate.id === tab))
+                            throw new Error('Tab belongs to the owner or is no longer an agent tab');
+                        check();
+                        await closeTab(tab);
+                    });
                     closed.push(tab);
                 }
                 else

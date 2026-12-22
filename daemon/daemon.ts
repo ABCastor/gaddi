@@ -107,13 +107,17 @@ const subscribers = new Set<Socket>(), connections = new Set<Socket>();
 const nonAuditedMethods = new Set(['status', 'approvals.list', 'signin.remembered', 'sends.remembered', 'uploads.remembered', 'zones.list', 'kinds.get', 'kinds.preview', 'bridge.status', 'bridge.health', 'events.subscribe', 'session.begin', 'remote.status', 'owner.notices', 'phone.status', 'phone.ready']);
 interface Session { caller: string; owned: Set<number>; lastActivity: number; endedAt?: number }
 const sessions = new Map<string, Session>();
-// TAB-LIFECYCLE: a tab the user has a stake in is never closed by the broker, whichever agent touched it: one put in
+// TAB-LIFECYCLE: a tab the user has a stake in is not closed when a chat ends, whichever agent touched it: one put in
 // front of him (show, foreground open, an owner notice) and one an agent changed (anything but reading, waiting,
 // screenshots, scrolling, hovering, emulation and navigation: a click, typing, a key, a select, an upload, a sign-in,
 // a writing script). The name is historical: it began as the set of tabs shown to him.
 const shown = new Set<number>();
 const sessionConnections = new WeakMap<Socket, string>();
 const SESSION_LIMIT = 256, SESSION_TAB_LIMIT = 512;
+// STALE-TAB: how many newer tabs agents must have opened since a tab was last used before it counts as left behind.
+// Why 32: replayed on 384 real opens (17 to 22 Dec 2026), no tab was used again after 32 newer ones, and 22 of the 28
+// tabs left open were past it. At 20 the replay would have closed two tabs that were still needed.
+const STALE_AFTER = positiveMillis(process.env.GADDI_STALE_AFTER, 32);
 function positiveMillis(value: string | undefined, fallback: number) {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
@@ -183,11 +187,17 @@ function rememberShown(tab: number) {
   }
   shown.add(tab);
 }
+// STALE-TAB: `opened` counts the tabs agents opened. For each tab, `at` is that count when it was last used and `by` the
+// chat that used it. `handed` holds the tabs put in front of the user, a subset of `shown`.
+let opened = 0, staleCheckedAt = 0;
+const lastUse = new Map<number, { at: number; by?: string }>();
+const handed = new Set<number>();
+function noteUse(tab: number, by: string | undefined) { lastUse.set(tab, { at: opened, by }); }
 function forgetClosed(tabs: unknown[]) {
   ownerNotices.closed(tabs);
   for (const id of tabs) if (typeof id === 'number') {
     signinSecrets.clear(id);
-    shown.delete(id);
+    shown.delete(id); handed.delete(id); lastUse.delete(id);
     for (const session of sessions.values()) session.owned.delete(id);
     for (const [key, entry] of noEffects) if (entry.tab === id) noEffects.delete(key);
   }
@@ -200,7 +210,7 @@ function emit(event: string, data: unknown) {
     // A reattach is the only moment that can follow such a restart: forget which tabs are ours
     // rather than risk closing a stranger's tab that inherited the number.
     for (const session of sessions.values()) session.owned.clear();
-    shown.clear();
+    shown.clear(); handed.clear(); lastUse.clear();
     // OWNER-NEEDED: a notice names a tab number, which the new Chrome may give to another page.
     ownerNotices.reattached();
     chromeHeal.attached();
@@ -492,7 +502,8 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     meta.tabs = selected.map(id => ({ tab: id, url: cleanURL(tabFields(tabs.find(t => tabId(t) === id))?.url) }));
     if (method === 'show') { meta.tab = selected[0]; meta.url = meta.tabs[0].url; }
     const result = await request(method, args);
-    if (method === 'show') rememberShown(selected[0]);
+    if (method === 'show') { rememberShown(selected[0]); handed.add(selected[0]); }
+    if (method !== 'close') for (const id of selected) noteUse(id, grantSession(params));
     // Grouping existing tabs never grants ownership: these may be the user's tabs.
     if (method === 'close' && isRecord(result) && Array.isArray(result.closed)) {
       forgetClosed(result.closed);
@@ -512,7 +523,8 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     noteSite(grantSession(params), String(meta.url));
     if (typeof meta.tab === 'number' && Number.isSafeInteger(meta.tab) && meta.tab >= 0) {
       if (session.owned.size < SESSION_TAB_LIMIT) session.owned.add(meta.tab);
-      if (params.foreground === true) rememberShown(meta.tab);
+      if (params.foreground === true) { rememberShown(meta.tab); handed.add(meta.tab); }
+      opened++; noteUse(meta.tab, grantSession(params));
     }
     return result;
   }
@@ -532,6 +544,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
   meta.tab = resolvedTab; meta.url = pageURL;
   // TAB-LIFECYCLE: marked before the action runs, so a call that fails halfway (a form half typed) still keeps its tab.
   if (!(DISPOSABLE_METHODS.has(method) || method === 'eval' && params.write !== true)) rememberShown(resolvedTab);
+  noteUse(resolvedTab, grantSession(params));
   noteSite(grantSession(params), pageURL);
   // The chat's session grant is the one place a hold becomes an allow. A click or a key that
   // happens inside an embedded document is judged on THAT document's address: the site that
@@ -612,7 +625,7 @@ async function browserCall(method: string, params: IncomingParams, meta: CallMet
     const finish = (result: SigninResult) => {
       meta.signin = result;
       const notice = ownerNotices.signin(resolvedTab, result, grantSession(params));
-      if (notice) rememberShown(resolvedTab);
+      if (notice) { rememberShown(resolvedTab); handed.add(resolvedTab); }
       return ownerNotices.live(resolvedTab) ? { ...result, owner: OWNER_WAIT_HINT } : result;
     };
     try {
@@ -1809,13 +1822,14 @@ async function watchOwner() {
 // Idle unless a notice is live: then one look per live notice each tick, never two passes at once.
 const ownerTimer = setInterval(() => { void watchOwner().catch(() => log('owner notice watch failed; will retry')); }, OWNER_WATCH_MS);
 ownerTimer.unref();
-// TAB-LIFECYCLE invariant: the broker closes a tab on its own only when ALL of these hold: an agent opened it (owned),
+// TAB-LIFECYCLE invariant: at a chat's end the broker closes a tab only when ALL of these hold (left-behind tabs are
+// sweepStale's, below): an agent opened it (owned),
 // that agent's chat has explicitly ended (its lifetime socket closed, session.begin) at least SESSION_END_MS ago, no
 // chat that is still open owns it, nobody changed it or showed it to the user (shown), and Chrome still lists it where
 // agents work (an agent group in a shared window; the extension's own eligibility check in Gaddi's window, which also
 // spares the tab he is looking at and any he moved). Time alone never closes anything: a chat that is quiet for hours
-// keeps its tabs, a tab whose owner was forgotten (a restart, a reattach, the session limit, a page's popup) is never
-// closed, and a chat closes its own tabs with browser_close. Why: on 4 Dec 2026 the old idle rule (15 minutes without a
+// keeps its tabs, a tab whose owner was forgotten (a restart, a reattach, the session limit, a page's popup) is not
+// closed here, and a chat closes its own tabs with browser_close. Why: on 4 Dec 2026 the old idle rule (15 minutes without a
 // call) closed a half-filled job application that a live chat was still working on.
 async function sweepSessions() {
   // OWNER-NEEDED: a tab the user closed in Chrome ends its notice; only asked while a notice is live. A failed or
@@ -1872,8 +1886,39 @@ async function sweepSessions() {
           tab: null, url: '', tabs: closed, outcome: 'allow', ms: Date.now() - start });
       }
       if (hasEnded(session)) sessions.delete(key);
-    } catch { log('session sweep failed; will retry'); }
+    } catch (error) { log('session sweep failed; will retry:', cleanDetail(errorMessage(error))); }
   }
+}
+// STALE-TAB invariant: an agent tab is also closed once work has moved on: agents have opened STALE_AFTER newer tabs since
+// anyone last used it. Counted in tabs, never in minutes, so a quiet night closes nothing. All of these must hold too: no
+// chat that is still open owns it or used it last; it was not put in front of the user (handed, and the extension's own
+// eligibility check); no approval or notice on it is waiting for them; and the page itself, asked right before closing,
+// has nothing entered in it and does not ask to stay (extension/unsaved.ts). It covers what sweepSessions cannot: tabs
+// from the command line (no chat to end), tabs an agent clicked or typed in, popups, and tabs whose owner was forgotten.
+// A tab first seen here, and one that was kept, count as used now, so each is asked again only after more work.
+async function sweepStale() {
+  if (opened === staleCheckedAt || policy.browser.window === 'shared' || !bridge.status().connected) return;
+  const at = opened, connection = bridge.connection();
+  const listed = tabList(await bridge.request('chrome.cleanup', { browser: policy.browser }, connection));
+  for (const tab of listed) { const id = tabId(tab); if (typeof id === 'number' && !lastUse.has(id)) noteUse(id, undefined); }
+  const stale = (id: number) => {
+    const use = lastUse.get(id);
+    return !!use && opened - use.at >= STALE_AFTER && !handed.has(id) && !ownerNotices.live(id)
+      && !(use.by && liveSessions.has(use.by)) && ![...liveSessions.keys()].some(key => sessions.get(key)?.owned.has(id))
+      && !approvals.list().pending.some(approval => approval.tab === id);
+  };
+  // One tab per request: each has the whole deadline for its page to answer, and each is checked again when its turn comes.
+  for (const tab of listed) {
+    const id = tabId(tab), start = Date.now();
+    if (typeof id !== 'number' || !stale(id)) continue;
+    const result = await bridge.request('chrome.cleanup', { tabs: [id], cleanup: 'close-stale', browser: policy.browser }, connection);
+    if (!isRecord(result) || !Array.isArray(result.closed)) throw new Error('invalid stale close result');
+    if (!result.closed.includes(id)) { const use = lastUse.get(id); if (use) use.at = opened; continue; }
+    forgetClosed([id]);
+    audit({ ts: new Date().toISOString(), caller: 'gaddi', method: 'stale.sweep', tab: null, url: '',
+      tabs: [{ tab: id, url: cleanURL(tabURL(tab)) }], outcome: 'allow', ms: Date.now() - start });
+  }
+  staleCheckedAt = at;
 }
 let sweepPending = false;
 const sessionTimer = setInterval(() => {
@@ -1881,7 +1926,8 @@ const sessionTimer = setInterval(() => {
   sweepPending = true;
   // PARALLEL-LANES: the sweep takes no lane; it closes only tabs of chats that have ended, and checks each batch again
   // right before closing it (sweepSessions), so it never waits behind, or holds up, a running call.
-  void sweepSessions().catch(() => log('session sweep failed; will retry'))
+  void sweepSessions().catch(error => log('session sweep failed; will retry:', cleanDetail(errorMessage(error))))
+    .then(sweepStale).catch(error => log('stale tab sweep failed; will retry:', cleanDetail(errorMessage(error))))
     .finally(() => { sweepPending = false; });
 }, SESSION_SWEEP_MS);
 sessionTimer.unref();

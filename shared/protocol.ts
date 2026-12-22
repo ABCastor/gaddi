@@ -4,7 +4,8 @@ interface SignedProof { ts: number; sig: string }
 export interface SelfHeal { at: number; reason: 'native-disconnect' | 'broker-unresponsive' | 'broker-requested'; action: 'reconnect' | 'reload' }
 export interface ChromeParams {
   browser?: { window: 'own' | 'shared'; show: 'attention' | 'front' };
-  cleanup?: 'close'; // Internal idle maintenance, never forwarded from caller params.
+  // Internal maintenance, never forwarded from caller params. 'close-stale' also asks the page (STALE-TAB).
+  cleanup?: 'close' | 'close-stale';
   operation?: ExtensionOperation | 'get'; extensionId?: string;
   tab?: number; tabs?: number[]; url?: string; query?: string; group?: string;
   // OWNER-SHOW: show this tab with window focus. Broker-only: set when the user clicked "Show the tab" on a notice in
