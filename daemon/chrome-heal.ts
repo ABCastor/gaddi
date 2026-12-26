@@ -9,16 +9,18 @@ import { isRecord } from '../shared/protocol.ts';
 // so a Chrome the user quit stays closed until something needs it.
 // Stalls are established by repeated bridge timeouts or a host that does not respawn. Recovery
 // gracefully quits Chrome, never signals it, and proves the restored bridge with a tabs request.
+// The same tabs request is asked before any restart: an attached socket alone never clears a stall, but
+// a Chrome that lists its tabs works, so it is never quit.
 // Restart attempts are reserved durably before quitting, so failures cannot create restart loops.
 export type HealState = 'stalled' | 'connected' | 'disconnected' | 'waiting-extension' | 'relaunching' | 'needs-owner';
 export interface HealLimits {
   stallCount: number; stallWindowMs: number; hostGraceMs: number; quitWaitMs: number; restartCooldownMs: number;
-  extensionWaitMs: number; relaunchWaitMs: number; cooldownMs: number; windowMs: number;
+  extensionWaitMs: number; relaunchWaitMs: number; probeWaitMs: number; restartProofMs: number; cooldownMs: number; windowMs: number;
   maxRelaunches: number; ownerRecheckMs: number; reportedWaitMs: number; pollMs: number; maxPollMs: number;
 }
 export const DEFAULT_HEAL_LIMITS: HealLimits = {
   stallCount: 3, stallWindowMs: 5 * 60 * 1000, hostGraceMs: 15000, quitWaitMs: 20000, restartCooldownMs: 30 * 60 * 1000,
-  extensionWaitMs: 15000, relaunchWaitMs: 45000, cooldownMs: 10 * 60 * 1000, windowMs: 60 * 60 * 1000,
+  extensionWaitMs: 15000, relaunchWaitMs: 45000, probeWaitMs: 10000, restartProofMs: 25000, cooldownMs: 10 * 60 * 1000, windowMs: 60 * 60 * 1000,
   maxRelaunches: 3, ownerRecheckMs: 2 * 60 * 1000, reportedWaitMs: 1000, pollMs: 250, maxPollMs: 2000,
 };
 export const OWNER_RELOAD = 'Open chrome://extensions in Chrome, find Gaddi, make sure its switch is on, and press Reload (the circular arrow).';
@@ -36,7 +38,8 @@ export interface HealDeps {
   quit?(): Promise<void>;
   reserveRestart?(at: number, cooldownMs: number): boolean;
   auditRestart?(at: number, reason: string): void;
-  tabCount?(): Promise<number>;
+  /** Lists Chrome's tabs, giving up at `deadline` (epoch ms) when one is given. */
+  tabCount?(deadline?: number): Promise<number>;
   notify(text: string): void;
   log?(...args: unknown[]): void;
   now?(): number;
@@ -106,7 +109,31 @@ export function createChromeHeal(deps: HealDeps) {
     log('chrome recovery needs the owner');
     throw new Error(`chrome bridge not connected: ${text}`);
   }
+  // The one proof that ends a stall: Chrome lists its tabs within `ms`. An error is not an
+  // answer, but it is asked again until then: right after a start the extension can fail for a moment.
+  async function tabsAnswer(ms: number): Promise<number | undefined> {
+    const until = Date.now() + ms;
+    let delay = limits.pollMs;
+    while (deps.tabCount && deps.connected()) {
+      const left = until - Date.now();
+      if (left <= 0) break;
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const tabs = await Promise.race([deps.tabCount(until),
+          new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), left); })]);
+        if (tabs === undefined) break;
+        stalled = false; failures = []; detachedAt = undefined;
+        return tabs;
+      } catch (error) { log('tabs check failed:', error instanceof Error ? error.message.split('\n')[0] : 'error'); }
+      finally { clearTimeout(timer); }
+      await new Promise(resolve => setTimeout(resolve, Math.min(delay, Math.max(0, until - Date.now()))));
+      delay = Math.min(delay * 2, limits.maxPollMs);
+    }
+    return undefined;
+  }
+  const answersAgain = () => recovered('reconnect', 'Chrome answers Gaddi again; it was not restarted.');
   async function restartStalled(): Promise<string> {
+    if (await tabsAnswer(limits.probeWaitMs) !== undefined) return answersAgain();
     const at = now();
     if (lastRestart !== undefined && at - lastRestart < limits.restartCooldownMs)
       return owner('Chrome is stalled. Gaddi already attempted a graceful restart within 30 minutes; no further restart will be attempted yet.');
@@ -131,9 +158,8 @@ export function createChromeHeal(deps: HealDeps) {
       }
       await deps.launch();
       if (!await wait(limits.relaunchWaitMs)) return owner(`Gaddi gracefully restarted Chrome but the extension did not reconnect. ${OWNER_RELOAD}`);
-      if (!deps.tabCount) throw new Error('tabs probe unavailable');
-      const tabs = await deps.tabCount();
-      stalled = false; failures = []; detachedAt = undefined;
+      const tabs = await tabsAnswer(limits.restartProofMs);
+      if (tabs === undefined) throw new Error('tabs check unanswered');
       return recovered('relaunch', `Chrome stopped answering Gaddi; Gaddi gracefully restarted it with your profile and last session. The tabs check answered (${tabs} tabs).`);
     } catch (error) {
       if (state === 'needs-owner') throw error;
@@ -144,7 +170,8 @@ export function createChromeHeal(deps: HealDeps) {
     if (state === 'connected') { incident++; since = now(); }
     if (state === 'needs-owner' && now() < recheckAt) {
       // Already reported: answer fast instead of making every call wait out the full budget again.
-      if (!stalled && await wait(limits.reportedWaitMs)) return recovered('reconnect', 'The Gaddi extension reconnected to Chrome.');
+      if (stalled) { if (await tabsAnswer(limits.reportedWaitMs) !== undefined) return answersAgain(); }
+      else if (await wait(limits.reportedWaitMs)) return recovered('reconnect', 'The Gaddi extension reconnected to Chrome.');
       throw new Error(`chrome bridge not connected: ${message}`);
     }
     if (stalled) return restartStalled();

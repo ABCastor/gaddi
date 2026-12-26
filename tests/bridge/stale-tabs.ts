@@ -67,7 +67,7 @@ function fixture(window: 'own' | 'shared' = 'own') {
     cleanURL: (url: string) => url.split('?')[0], audit: (entry: any) => audits.push(entry), log: () => {},
     ownerNotices: { live: (id: number) => notices.has(id), closed() {}, reattached() {} },
     approvals: { list: () => ({ pending }) }, signinSecrets: { clear() {} }, noEffects: new Map(), chromeHeal: { attached() {} },
-    queueMicrotask() {}, pushSandbox() {},
+    setImmediate() {}, pushSandbox() {},
   });
   vm.runInContext(code, world);
   const run = (text: string) => vm.runInContext(text, world);

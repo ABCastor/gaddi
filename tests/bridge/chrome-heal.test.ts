@@ -14,7 +14,10 @@ const MUTATIONS: Record<string, [string, string]> = {
   quit: ['await deps.quit();', '/* broken: quit omitted */'],
   refuse: ["if (now() >= deadline) return owner('Chrome did not quit", "if (false) return owner('Chrome did not quit"],
   restartloop: ['if (lastRestart !== undefined && at - lastRestart < limits.restartCooldownMs)', 'if (false)'],
-  tabs: ['const tabs = await deps.tabCount();', 'const tabs = await deps.tabCount().catch(() => 0);'],
+  tabs: ['const tabs = await tabsAnswer(limits.restartProofMs);', 'const tabs = await tabsAnswer(limits.restartProofMs) ?? 0;'],
+  askfirst: ['if (await tabsAnswer(limits.probeWaitMs) !== undefined) return answersAgain();', ''],
+  asksoon: ['if (await tabsAnswer(limits.reportedWaitMs) !== undefined) return answersAgain();', ''],
+  silent: ['if (tabs === undefined) break;', 'if (tabs === undefined) return 0;'],
   host: ['now() - detachedAt >= limits.hostGraceMs', 'false'],
   running: ['if (running) {', 'if (false) {'],
   ratelimit: ['if (last !== undefined && (at - last < limits.cooldownMs || relaunches.length >= limits.maxRelaunches))', 'if (false)'],
@@ -43,7 +46,7 @@ const { createChromeHeal, mainChromeRunning, chromeControls } = await import(pat
 let passed = 0;
 const pass = (label: string) => { passed++; console.log(`PASS ${label}`); };
 const limits = { extensionWaitMs: 150, relaunchWaitMs: 300, cooldownMs: 10 * 60 * 1000, windowMs: 60 * 60 * 1000,
-  maxRelaunches: 3, ownerRecheckMs: 2 * 60 * 1000, reportedWaitMs: 20, pollMs: 10, maxPollMs: 40 };
+  maxRelaunches: 3, ownerRecheckMs: 2 * 60 * 1000, reportedWaitMs: 20, pollMs: 10, maxPollMs: 40, probeWaitMs: 40, restartProofMs: 60 };
 
 function world(opts: { running?: boolean; probeFails?: boolean; attachAfterLaunchMs?: number | null; tabs?: number } = {}) {
   const w = {
@@ -208,19 +211,26 @@ const crash = (w: ReturnType<typeof world>) => { w.connected = false; w.running 
 }
 
 
+// `hung`: Chrome's socket is up but no request is answered, until Chrome is started again.
 function stalledWorld(refuses = false) {
-  const w = { connected: true, running: true, events: [] as string[], skew: 0, tabsFail: false };
+  const w = { connected: true, running: true, events: [] as string[], skew: 0, hung: false, tabsFail: false, refuseTabs: 0 };
   const heal = createChromeHeal({
     connected: () => w.connected, chromeRunning: async () => w.running,
     quit: async () => { w.events.push('quit'); if (!refuses) { w.running = false; w.connected = false; } },
-    launch: async () => { w.events.push('launch'); w.running = true; w.connected = true; heal.attached(); },
-    tabCount: async () => { w.events.push('tabs'); if (w.tabsFail) throw new Error('tabs timeout'); return 7; },
+    launch: async () => { w.events.push('launch'); w.running = true; w.hung = false; w.connected = true; heal.attached(); },
+    tabCount: async () => {
+      w.events.push('tabs');
+      if (w.hung) return new Promise<number>(() => {});
+      if (w.tabsFail) throw new Error('tabs timeout');
+      if (w.refuseTabs > 0) { w.refuseTabs--; throw new Error('Tabs cannot be queried right now'); }
+      return 7;
+    },
     auditRestart: (_at, reason) => { assert.match(reason, /timed out|native host/); w.events.push('audit'); },
     notify: text => { w.events.push('notice'); assert.match(text, /Chrome/); },
     now: () => Date.now() + w.skew,
     limits: { ...limits, quitWaitMs: 30, hostGraceMs: 25 },
   });
-  return { w, heal, stall() { for (let n = 0; n < 3; n++) heal.outcome(false); } };
+  return { w, heal, stall() { w.hung = true; for (let n = 0; n < 3; n++) heal.outcome(false); } };
 }
 {
   const { w, heal, stall } = stalledWorld();
@@ -236,16 +246,31 @@ function stalledWorld(refuses = false) {
   pass('timeout streak, success reset and rolling window distinguish a stalled socket');
 }
 {
+  // Restarted and attached, but the tabs check is lost, and nobody calls until the restart guard has ended: Chrome is asked before it is quit again.
+  const { w, heal, stall } = stalledWorld(); w.tabsFail = true; stall();
+  await assert.rejects(heal.ensure(), /tabs check/, 'ASSERT_HEAL_QUIT and ASSERT_HEAL_TABS: the restart runs, and reconnect alone cannot prove recovery');
+  w.tabsFail = false; w.skew += 31 * 60 * 1000;
+  await heal.ensure();
+  assert.equal(w.events.filter(x => x === 'quit').length, 1, 'ASSERT_HEAL_ASKFIRST a Chrome that lists its tabs is never quit');
+  assert.equal(heal.status().state, 'connected');
+  pass('a stall older than the restart guard: Chrome is asked first and left open');
+}
+{
   const { w, heal, stall } = stalledWorld(); stall();
   let note: string | undefined;
   await assert.doesNotReject(async () => { note = await heal.ensure(); }, 'ASSERT_HEAL_QUIT graceful restart succeeds');
-  assert.match(String(note), /gracefully restarted.*tabs check answered/);
-  assert.deepEqual(w.events, ['audit', 'quit', 'launch', 'tabs', 'notice'], 'ASSERT_HEAL_QUIT audit, quit, exit, launch, tabs proof, user notice');
+  assert.match(String(note), /gracefully restarted.*tabs check answered/, 'ASSERT_HEAL_QUIT an unanswered tabs check leads to the restart');
+  assert.deepEqual(w.events, ['tabs', 'audit', 'quit', 'launch', 'tabs', 'notice'], 'ASSERT_HEAL_QUIT unanswered tabs check, audit, quit, exit, launch, tabs proof, user notice');
   assert.equal(heal.status().state, 'connected');
   stall();
   await assert.rejects(heal.ensure(), /within 30 minutes/, 'ASSERT_HEAL_RESTARTLOOP no second restart');
   assert.equal(w.events.filter(x => x === 'quit').length, 1);
   await assert.rejects(heal.ensure(), /within 30 minutes/, 'live socket cannot erase a stalled needs-owner state');
+  heal.attached();
+  assert.equal(heal.status().state, 'needs-owner', 'a new socket alone cannot either');
+  w.skew += 31 * 60 * 1000;
+  await heal.ensure();
+  assert.equal(w.events.filter(x => x === 'quit').length, 2, 'a Chrome that still does not answer after the guard is restarted');
   pass('graceful sequence and thirty-minute restart guard');
 }
 {
@@ -255,6 +280,28 @@ function stalledWorld(refuses = false) {
   assert.match(String(result), /did not quit within.*never force-kill/, 'ASSERT_HEAL_REFUSE bounded refusal');
   assert.equal(w.events.includes('launch'), false, 'ASSERT_HEAL_REFUSE never launches over Chrome');
   pass('Chrome refuses to exit: bounded stop, no force-kill or relaunch');
+}
+{
+  // Restarted and attached, but the tabs check is lost. Chrome works, so the next call says so and carries on.
+  const { w, heal, stall } = stalledWorld(); w.tabsFail = true; stall();
+  await assert.rejects(heal.ensure(), /tabs check/, 'ASSERT_HEAL_TABS reconnect alone cannot prove recovery');
+  w.tabsFail = false;
+  let note: string | undefined;
+  await assert.doesNotReject(async () => { note = await heal.ensure(); }, 'ASSERT_HEAL_ASKSOON the next call after a lost tabs check works');
+  assert.match(String(note), /answers Gaddi again/);
+  assert.equal(heal.status().state, 'connected');
+  assert.equal(await heal.ensure(), undefined);
+  w.skew += 31 * 60 * 1000;
+  assert.equal(await heal.ensure(), undefined);
+  assert.equal(w.events.filter(x => x === 'quit').length, 1, 'no second restart, not even after the restart guard ends');
+  pass('restarted, attached, first tabs check lost: the next call works without a second restart');
+}
+{
+  // Chrome refuses the first tab query while it restores the session: the same call asks again.
+  const { w, heal, stall } = stalledWorld(); w.refuseTabs = 1; stall();
+  assert.match(String(await heal.ensure()), /tabs check answered \(7 tabs\)/, 'a quick error right after the restart is asked again');
+  assert.equal(w.events.filter(x => x === 'quit').length, 1);
+  pass('a tab query refused during startup is asked again within the same call');
 }
 {
   const { w, heal, stall } = stalledWorld(); w.tabsFail = true; stall();

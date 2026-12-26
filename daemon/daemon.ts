@@ -215,7 +215,9 @@ function emit(event: string, data: unknown) {
     ownerNotices.reattached();
     chromeHeal.attached();
     // SANDBOX: a fresh extension knows no sandbox; it is told the list again (it draws no band, but sweeps an older build's).
-    if ((policy.zones?.sandbox ?? []).length) queueMicrotask(pushSandbox);
+    // On the next macrotask, after the attach reply: the native host drops a request that overtakes it, and the lost
+    // request would count as a Chrome timeout.
+    if ((policy.zones?.sandbox ?? []).length) setImmediate(pushSandbox);
   }
   if (event === 'approval.pending') {
     if (isRecord(data)) wakeApprovalApp([data.approval], { log });
@@ -235,7 +237,7 @@ const ownerNotices = createOwnerNotices({ emit, ttlMs: positiveMillis(process.en
 const chromeHeal = createChromeHeal({ ...chromeControls(), log,
   connected: () => bridge.status().connected,
   auditRestart: (at, reason) => audit({ ts: new Date(at).toISOString(), method: 'chrome.restart', reason, action: 'graceful-quit-relaunch' }),
-  tabCount: async () => tabList(await bridge.request('chrome.tabs', { browser: policy.browser })).length,
+  tabCount: async deadline => tabList(await bridge.request('chrome.tabs', { browser: policy.browser }, bridge.connection(), deadline)).length,
   // The approval app shows this as one banner per incident.
   notify: text => emit('browser.notice', { kind: 'chrome-recovery', text }) });
 function browserBridgeStatus() {
