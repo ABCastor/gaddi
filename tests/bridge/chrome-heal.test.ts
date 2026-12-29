@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -16,6 +17,7 @@ const MUTATIONS: Record<string, [string, string]> = {
   restartloop: ['if (lastRestart !== undefined && at - lastRestart < limits.restartCooldownMs)', 'if (false)'],
   tabs: ['const tabs = await tabsAnswer(limits.restartProofMs);', 'const tabs = await tabsAnswer(limits.restartProofMs) ?? 0;'],
   askfirst: ['if (await tabsAnswer(limits.probeWaitMs) !== undefined) return answersAgain();', ''],
+  wakefirst: ['if (await wakeChrome() && await wait(limits.probeWaitMs)', 'if (false && await wait(limits.probeWaitMs)'],
   asksoon: ['if (await tabsAnswer(limits.reportedWaitMs) !== undefined) return answersAgain();', ''],
   silent: ['if (tabs === undefined) break;', 'if (tabs === undefined) return 0;'],
   host: ['now() - detachedAt >= limits.hostGraceMs', 'false'],
@@ -27,6 +29,10 @@ const MUTATIONS: Record<string, [string, string]> = {
   profile: ['--(?:type|user-data-dir|headless)', '--(?:type|headless)'],
   bounded: ['if (await wait(limits.relaunchWaitMs)) {', 'while (!await wait(limits.relaunchWaitMs)); {'],
   home: ["return !home || path.resolve(home) === path.join(os.homedir(), 'Library/Application Support/Gaddi');", 'return true;'],
+  profileflag: ["`--profile-directory=${profile.directory}`, '--restore-last-session'", "'--restore-last-session'"],
+  missingquit: ["catch (error) { return owner(error instanceof Error ? error.message : 'Chosen Chrome profile is unavailable; Gaddi did not open Chrome.'); }", 'catch { profile = undefined; }'],
+  missingstall: ["catch (error) { return owner(error instanceof Error ? error.message : 'Chosen Chrome profile is unavailable; Chrome was left untouched.'); }", 'catch { profile = undefined; }'],
+  fallbackother: ['throw new Error(`Chosen Chrome profile "${wanted}" no longer exists${available}. Gaddi did not open another profile. Update browser.profile in policy.json or open Chrome yourself.`);', 'if (profiles.length) return profiles[0]; throw new Error("none");'],
 };
 let source = path.join(repo, 'daemon/chrome-heal.ts');
 const mutation = process.env.GADDI_HEAL_MUTATION;
@@ -41,7 +47,7 @@ if (mutation) {
   fs.writeFileSync(source, text.replace(marker, replacement));
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
 }
-const { createChromeHeal, mainChromeRunning, chromeControls } = await import(pathToFileURL(source).href) as typeof import('../../daemon/chrome-heal.ts');
+const { createChromeHeal, mainChromePid, mainChromeRunning, chromeControls, resolveChromeProfile, formatChromeProfile, chromeLaunchCommand, GADDI_EXTENSION_ID } = await import(pathToFileURL(source).href) as typeof import('../../daemon/chrome-heal.ts');
 
 let passed = 0;
 const pass = (label: string) => { passed++; console.log(`PASS ${label}`); };
@@ -181,6 +187,10 @@ const crash = (w: ReturnType<typeof world>) => { w.connected = false; w.running 
   assert.equal(mainChromeRunning([disposable, helper, headless].join('\n'), exe), false, 'ASSERT_HEAL_PROFILE disposable Chromes are not his Chrome');
   assert.equal(mainChromeRunning(`  100 ${exe}\n${disposable}`, exe), true);
   assert.equal(mainChromeRunning(`  100 ${exe} --restore-last-session`, exe), true);
+  assert.equal(mainChromePid(`${disposable}\n${helper}\n  715 ${exe} --restore-last-session`, exe), 715, 'only his Chrome is ever woken');
+  assert.equal(mainChromePid([disposable, helper, headless].join('\n'), exe), undefined);
+  assert.equal(mainChromeRunning(`  100 ${exe} --profile-directory=Default --restore-last-session`, exe), true);
+  assert.equal(mainChromeRunning(`  100 ${exe} --profile-directory=Profile 2 --restore-last-session`, exe), true);
   assert.equal(mainChromeRunning('  100 /Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary', exe), false);
   pass('probe: his Chrome found; disposable, headless and helper processes ignored');
 }
@@ -212,12 +222,18 @@ const crash = (w: ReturnType<typeof world>) => { w.connected = false; w.running 
 
 
 // `hung`: Chrome's socket is up but no request is answered, until Chrome is started again.
-function stalledWorld(refuses = false) {
+function stalledWorld(refuses = false, wakes?: 'answers' | 'silent' | 'fails') {
   const w = { connected: true, running: true, events: [] as string[], skew: 0, hung: false, tabsFail: false, refuseTabs: 0 };
   const heal = createChromeHeal({
     connected: () => w.connected, chromeRunning: async () => w.running,
     quit: async () => { w.events.push('quit'); if (!refuses) { w.running = false; w.connected = false; } },
     launch: async () => { w.events.push('launch'); w.running = true; w.hung = false; w.connected = true; heal.attached(); },
+    ...(wakes ? { wake: async () => {
+      w.events.push('wake');
+      if (wakes === 'fails') throw new Error('ps unavailable');
+      if (wakes === 'answers') w.hung = false;
+      return true;
+    } } : {}),
     tabCount: async () => {
       w.events.push('tabs');
       if (w.hung) return new Promise<number>(() => {});
@@ -254,6 +270,22 @@ function stalledWorld(refuses = false) {
   assert.equal(w.events.filter(x => x === 'quit').length, 1, 'ASSERT_HEAL_ASKFIRST a Chrome that lists its tabs is never quit');
   assert.equal(heal.status().state, 'connected');
   pass('a stall older than the restart guard: Chrome is asked first and left open');
+}
+{
+  // Chrome paused by macOS (memory ran out): waking it is enough, also inside the restart cooldown; nothing is quit.
+  const { w, heal, stall } = stalledWorld(false, 'answers');
+  for (let round = 0; round < 2; round++) {
+    stall();
+    assert.match(String(await heal.ensure()), /woke it and it answers again; nothing was restarted/, 'ASSERT_HEAL_WAKE a paused Chrome is woken');
+    assert.equal(heal.status().state, 'connected');
+  }
+  assert.deepEqual(w.events, ['tabs', 'wake', 'tabs', 'tabs', 'wake', 'tabs'], 'ASSERT_HEAL_WAKE no audit, quit or launch');
+  for (const kind of ['silent', 'fails'] as const) {
+    const hung = stalledWorld(false, kind); hung.stall();
+    assert.match(String(await hung.heal.ensure()), /gracefully restarted/, 'a Chrome that waking does not help is still restarted');
+    assert.equal(hung.w.events.filter(x => x === 'quit').length, 1);
+  }
+  pass('a paused Chrome is woken instead of restarted; one that stays silent is still restarted');
 }
 {
   const { w, heal, stall } = stalledWorld(); stall();
@@ -353,6 +385,218 @@ function stalledWorld(refuses = false) {
   } finally {
     if (saved === undefined) delete process.env.GADDI_HOME; else process.env.GADDI_HOME = saved;
     fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+// 11. Extension ID constant matches extension/manifest.json key, and launch command pins --profile-directory + --restore-last-session.
+{
+  const manifest = JSON.parse(fs.readFileSync(path.join(repo, 'extension/manifest.json'), 'utf8')) as { key: string };
+  const derivedId = [...crypto.createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest('hex').slice(0, 32)]
+    .map(c => String.fromCharCode(97 + parseInt(c, 16))).join('');
+  assert.equal(GADDI_EXTENSION_ID, derivedId, 'extension ID matches manifest key');
+  assert.deepEqual(
+    chromeLaunchCommand('/Applications/Google Chrome.app', { directory: 'Default', name: 'Alex' }),
+    ['/usr/bin/open', '-g', '-a', '/Applications/Google Chrome.app', '--args', '--profile-directory=Default', '--restore-last-session'],
+    'ASSERT_HEAL_PROFILEFLAG production launch pins profile directory and restores last session',
+  );
+  assert.deepEqual(
+    chromeLaunchCommand('/Applications/Google Chrome.app', { directory: 'Profile 2', name: 'Family' }),
+    ['/usr/bin/open', '-g', '-a', '/Applications/Google Chrome.app', '--args', '--profile-directory=Profile 2', '--restore-last-session'],
+    'ASSERT_HEAL_PROFILEFLAG spaces in profile folder stay a single argument',
+  );
+  assert.equal(formatChromeProfile({ directory: 'Default', name: 'Alex' }), 'Alex (Default)');
+  assert.equal(formatChromeProfile({ directory: 'Default', name: 'Default' }), 'Default');
+  assert.equal(formatChromeProfile({ directory: 'Default' }), 'Default');
+  pass('extension ID, launch arguments and profile labels');
+}
+
+// 12. Profile resolution: default picks the profile with Gaddi installed even when another profile was last used;
+// explicit setting matches folder or display name; missing or ambiguous profiles refuse and never leak emails.
+{
+  const dir = fs.mkdtempSync(path.join(repo, 'tests/.state/profile-resolve-'));
+  const writeProfile = (folder: string, prefFile?: 'Secure Preferences' | 'Preferences', state?: number) => {
+    const p = path.join(dir, folder);
+    fs.mkdirSync(p, { recursive: true });
+    if (prefFile && state !== undefined) {
+      fs.writeFileSync(path.join(p, prefFile), JSON.stringify({ extensions: { settings: { [GADDI_EXTENSION_ID]: { state } } } }));
+    }
+  };
+  const writeLocalState = (infoCache: Record<string, unknown>, lastUsed = 'Profile 2') => {
+    fs.writeFileSync(path.join(dir, 'Local State'), JSON.stringify({
+      profile: { last_used: lastUsed, last_active_profiles: [lastUsed], info_cache: infoCache },
+    }));
+  };
+  try {
+    writeProfile('Default', 'Secure Preferences', 1);
+    writeProfile('Profile 2');
+    writeLocalState({
+      Default: { name: 'Alex', user_name: 'private-alex@example.test' },
+      'Profile 2': { name: 'Family', user_name: 'private-family@example.test' },
+      '../escape': { name: 'Bad' },
+    }, 'Profile 2');
+
+    // Auto-select picks Alex (Default) even though Profile 2 was last used.
+    const auto = resolveChromeProfile({ userDataDir: dir });
+    assert.deepEqual(auto, { directory: 'Default', name: 'Alex' });
+    assert.ok(!JSON.stringify(auto).includes('@example.test'), 'emails never returned');
+
+    // Explicit match by display name (case-insensitive) and by folder.
+    assert.deepEqual(resolveChromeProfile({ userDataDir: dir, configured: 'alex' }), { directory: 'Default', name: 'Alex' });
+    assert.deepEqual(resolveChromeProfile({ userDataDir: dir, configured: 'Default' }), { directory: 'Default', name: 'Alex' });
+    assert.deepEqual(resolveChromeProfile({ userDataDir: dir, configured: 'Profile 2' }), { directory: 'Profile 2', name: 'Family' });
+
+    // Missing profile refuses cleanly, names available profiles, never opens another profile, never leaks emails.
+    let missingMsg = '';
+    assert.throws(() => resolveChromeProfile({ userDataDir: dir, configured: 'Work' }), err => {
+      missingMsg = err instanceof Error ? err.message : String(err);
+      return /Chosen Chrome profile "Work" no longer exists.*did not open another profile/.test(missingMsg);
+    }, 'ASSERT_HEAL_MISSING_PROFILE missing configured profile must refuse');
+    assert.match(missingMsg, /Alex \(Default\)/);
+    assert.match(missingMsg, /Family \(Profile 2\)/);
+    assert.ok(!missingMsg.includes('@example.test'), 'emails never appear in errors');
+
+    // Stale Local State entry whose folder was removed on disk counts as missing.
+    fs.rmSync(path.join(dir, 'Default'), { recursive: true, force: true });
+    assert.throws(() => resolveChromeProfile({ userDataDir: dir, configured: 'Alex' }),
+      /Chosen Chrome profile "Alex" no longer exists.*did not open another profile/,
+      'ASSERT_HEAL_MISSING_PROFILE deleted profile folder on disk counts as missing');
+
+    // Uninstalled tombstone (state 2) is ignored; Preferences fallback works; enabled beats disabled.
+    writeProfile('Default', 'Secure Preferences', 2);
+    fs.writeFileSync(path.join(dir, 'Default', 'Preferences'), JSON.stringify({ extensions: { settings: { [GADDI_EXTENSION_ID]: { state: 1 } } } }));
+    assert.deepEqual(resolveChromeProfile({ userDataDir: dir }), { directory: 'Default', name: 'Alex' });
+    fs.writeFileSync(path.join(dir, 'Profile 2', 'Secure Preferences'), JSON.stringify({ extensions: { settings: { [GADDI_EXTENSION_ID]: { state: 0 } } } }));
+    assert.deepEqual(resolveChromeProfile({ userDataDir: dir }), { directory: 'Default', name: 'Alex' });
+
+    // Ambiguous: Gaddi enabled in both profiles refuses instead of guessing.
+    fs.writeFileSync(path.join(dir, 'Profile 2', 'Secure Preferences'), JSON.stringify({ extensions: { settings: { [GADDI_EXTENSION_ID]: { state: 1 } } } }));
+    assert.throws(() => resolveChromeProfile({ userDataDir: dir }), /installed in more than one Chrome profile/);
+
+    // Neither profile has Gaddi: multiple profiles refuses instead of guessing; single profile succeeds.
+    fs.rmSync(path.join(dir, 'Default', 'Preferences'));
+    fs.rmSync(path.join(dir, 'Profile 2', 'Secure Preferences'));
+    assert.throws(() => resolveChromeProfile({ userDataDir: dir }), /multiple profiles.*could not tell/);
+    writeLocalState({ Default: { name: 'Alex' } }, 'Default');
+    assert.deepEqual(resolveChromeProfile({ userDataDir: dir }), { directory: 'Default', name: 'Alex' });
+
+    pass('profile resolution: extension default, explicit name/folder, missing refusal, ambiguity refusal, no emails');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// 13. Recovery state machine: reopen and stall restart pass the resolved profile, name it plainly,
+// and refuse before launching or quitting when the chosen profile no longer exists.
+{
+  const target = { directory: 'Default', name: 'Alex' };
+  const launched: unknown[] = [];
+  const notices: string[] = [];
+  let connected = false, running = false;
+  const heal = createChromeHeal({
+    connected: () => connected,
+    chromeRunning: async () => running,
+    resolveProfile: () => target,
+    launch: async profile => {
+      launched.push(profile); running = true;
+      setTimeout(() => { connected = true; heal.attached(); }, 15);
+    },
+    tabCount: async () => 5,
+    notify: text => { notices.push(text); },
+    limits,
+  });
+  const note = await heal.ensure();
+  assert.deepEqual(launched, [target], 'reopen passes chosen profile to launch');
+  assert.match(String(note), /reopened it with profile Alex \(Default\) and its last session; 5 tabs open again/);
+  assert.match(notices[0], /profile Alex \(Default\)/);
+  assert.deepEqual(heal.status().lastRecovery?.profile, target);
+
+  // Missing profile on reopen: refuses before launching and consumes no relaunch slot.
+  let missingLaunches = 0;
+  const missingReopen = createChromeHeal({
+    connected: () => false,
+    chromeRunning: async () => false,
+    resolveProfile: () => { throw new Error('Chosen Chrome profile "Alex" no longer exists. Gaddi did not open another profile.'); },
+    launch: async () => { missingLaunches++; },
+    notify: () => {},
+    limits,
+  });
+  await assert.rejects(missingReopen.ensure(), /Chosen Chrome profile "Alex" no longer exists.*did not open another profile/, 'ASSERT_HEAL_MISSING_REOPEN');
+  assert.equal(missingLaunches, 0, 'ASSERT_HEAL_MISSING_REOPEN never launches Chrome when chosen profile is missing');
+
+  // Stall restart: passes resolved profile to launch and audit, names profile plainly.
+  const events: string[] = [];
+  const audited: unknown[] = [];
+  let sConn = true, sRun = true, sHung = true;
+  const stallHeal = createChromeHeal({
+    connected: () => sConn,
+    chromeRunning: async () => sRun,
+    resolveProfile: () => target,
+    quit: async () => { events.push('quit'); sRun = false; sConn = false; },
+    launch: async profile => { events.push(`launch:${profile?.directory}`); sRun = true; sHung = false; sConn = true; stallHeal.attached(); },
+    auditRestart: (_at, _reason, profile) => { audited.push(profile); },
+    tabCount: async () => sHung ? new Promise<number>(() => {}) : 3,
+    notify: text => { events.push(`notice:${text}`); },
+    limits: { ...limits, quitWaitMs: 30 },
+  });
+  for (let n = 0; n < 3; n++) stallHeal.outcome(false);
+  const stallNote = await stallHeal.ensure();
+  assert.match(String(stallNote), /gracefully restarted it with profile Alex \(Default\) and its last session\. The tabs check answered \(3 tabs\)/);
+  assert.deepEqual(audited, [target]);
+  assert.ok(events.includes('launch:Default'));
+  assert.ok(events.some(e => e.startsWith('notice:') && e.includes('profile Alex (Default)')));
+
+  // Missing profile on stall restart: refuses BEFORE reserving restart or quitting Chrome.
+  let reserved = 0, quits = 0, launches = 0;
+  const missingStall = createChromeHeal({
+    connected: () => true,
+    chromeRunning: async () => true,
+    resolveProfile: () => { throw new Error('Chosen Chrome profile "Alex" no longer exists. Gaddi did not open another profile.'); },
+    reserveRestart: () => { reserved++; return true; },
+    quit: async () => { quits++; },
+    launch: async () => { launches++; },
+    tabCount: async () => new Promise<number>(() => {}),
+    notify: () => {},
+    limits: { ...limits, quitWaitMs: 30 },
+  });
+  for (let n = 0; n < 3; n++) missingStall.outcome(false);
+  await assert.rejects(missingStall.ensure(), /Chosen Chrome profile "Alex" no longer exists/, 'ASSERT_HEAL_MISSING_STALL');
+  assert.equal(reserved, 0, 'ASSERT_HEAL_MISSING_STALL restart cooldown not burned');
+  assert.equal(quits, 0, 'ASSERT_HEAL_MISSING_STALL Chrome is never quit when chosen profile is missing');
+  assert.equal(launches, 0, 'ASSERT_HEAL_MISSING_STALL Chrome is never launched when chosen profile is missing');
+
+  pass('reopen and stall restart report the chosen profile and refuse before quitting or launching when missing');
+}
+
+// 14. chromeControls: test broker never reads real Chrome Local State unless GADDI_CHROME_USER_DATA_DIR is supplied;
+// passes --profile-directory to test launcher; GADDI_CHROME_QUIT works only when paired with test probe and launcher.
+{
+  const saved = { ...process.env };
+  const dir = fs.mkdtempSync(path.join(repo, 'tests/.state/controls-profile-'));
+  const logFile = path.join(dir, 'args.json');
+  const script = path.join(dir, 'record.mjs');
+  fs.writeFileSync(script, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(logFile)}, JSON.stringify(process.argv.slice(2)));`);
+  fs.mkdirSync(path.join(dir, 'Default'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'Local State'), JSON.stringify({ profile: { info_cache: { Default: { name: 'Alex' } } } }));
+  try {
+    for (const k of ['GADDI_HOME', 'GADDI_CHROME_PROBE', 'GADDI_CHROME_LAUNCH', 'GADDI_CHROME_QUIT', 'GADDI_CHROME_USER_DATA_DIR']) delete process.env[k];
+    process.env.GADDI_HOME = path.join(dir, 'home');
+    process.env.GADDI_CHROME_PROBE = JSON.stringify(['/usr/bin/false']);
+    process.env.GADDI_CHROME_LAUNCH = JSON.stringify([process.execPath, script]);
+    assert.equal(chromeControls().resolveProfile, undefined, 'test broker without userDataDir never reads real Chrome');
+    process.env.GADDI_CHROME_USER_DATA_DIR = dir;
+    const ctrl = chromeControls({ profile: 'Alex' });
+    const resolved = ctrl.resolveProfile?.();
+    assert.deepEqual(resolved, { directory: 'Default', name: 'Alex' });
+    await ctrl.launch(resolved);
+    assert.deepEqual(JSON.parse(fs.readFileSync(logFile, 'utf8')), ['--profile-directory=Default']);
+    await assert.rejects(ctrl.quit(), /owner broker/, 'without GADDI_CHROME_QUIT test broker still cannot quit');
+    process.env.GADDI_CHROME_QUIT = JSON.stringify(['/usr/bin/true']);
+    await assert.doesNotReject(chromeControls({ profile: 'Alex' }).quit());
+    pass('chromeControls isolates Local State, passes --profile-directory and guards quit');
+  } finally {
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+    Object.assign(process.env, saved);
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 console.log(`== chrome heal: ${passed} passed, 0 failed`);

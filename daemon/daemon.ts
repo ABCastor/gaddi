@@ -234,9 +234,9 @@ const bridge = createBridge({ emit });
 // OWNER-NEEDED (owner-needed.ts): "Gaddi needs you on <origin>: <reason>", one per tab and step, ten minutes at most.
 const ownerNotices = createOwnerNotices({ emit, ttlMs: positiveMillis(process.env.GADDI_OWNER_NOTICE_MS, 10 * 60_000) });
 // A stopped Chrome is reopened when an agent next needs it (chrome-heal.ts holds the guards).
-const chromeHeal = createChromeHeal({ ...chromeControls(), log,
+const chromeHeal = createChromeHeal({ ...chromeControls({ profile: policy.browser.profile }), log,
   connected: () => bridge.status().connected,
-  auditRestart: (at, reason) => audit({ ts: new Date(at).toISOString(), method: 'chrome.restart', reason, action: 'graceful-quit-relaunch' }),
+  auditRestart: (at, reason, profile) => audit({ ts: new Date(at).toISOString(), method: 'chrome.restart', reason, action: 'graceful-quit-relaunch', ...(profile ? { profile: profile.directory } : {}) }),
   tabCount: async deadline => tabList(await bridge.request('chrome.tabs', { browser: policy.browser }, bridge.connection(), deadline)).length,
   // The approval app shows this as one banner per incident.
   notify: text => emit('browser.notice', { kind: 'chrome-recovery', text }) });

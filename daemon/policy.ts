@@ -27,7 +27,7 @@ interface PolicyData {
  // SECRET-CAPTURE: the 1Password vaults (by ID) a page's secret may be saved into with browser_click save. Absent or
  // empty: captures are refused. Only an edit of this file changes the list; no gate switch, grant or POLICY_OFF widens it.
  capture?: { vaults: string[] };
- browser:{ window: 'own' | 'shared'; show: 'attention' | 'front' };
+ browser:{ window: 'own' | 'shared'; show: 'attention' | 'front'; profile?: string };
 }
 export interface Policy extends PolicyData { off: boolean; sources: string[] }
 export interface SendRule { site: string; kind: 'click' | 'press'; reason: string }
@@ -74,6 +74,8 @@ export function githubOwnPrefix(value: unknown): value is string {
 function sendReason(value: unknown): boolean {
   return typeof value === 'string' && SEND_VERBS.some(verb => value === 'verb:' + verb || value === 'enter-submits:' + verb);
 }
+const chromeProfileSetting = (v: unknown) => text(v) && v.trim() === v && v.length <= 128
+  && !/[\x00-\x1f\x7f/\\]/.test(v) && v !== '.' && v !== '..' && !v.startsWith('-');
 const schema: Schema = {
   version: v => v === 3, comment: string,
   hold: { verbs: [text], url_patterns: [pattern], keys: [{ url: pattern, keys: [text] }], uploads: v => typeof v === 'boolean', downloads: v => typeof v === 'boolean',
@@ -93,7 +95,7 @@ const schema: Schema = {
   // Wrapped so kinds.ts, which imports this module, is only read when a policy is validated.
   kinds: v => kindSettingsShape(v),
   capture: { vaults: [v => typeof v === 'string' && /^[a-z0-9]{26}$/.test(v)] },
-  browser: { window: v => v === 'own' || v === 'shared', show: v => v === 'attention' || v === 'front' },
+  browser: { window: v => v === 'own' || v === 'shared', show: v => v === 'attention' || v === 'front', profile: chromeProfileSetting },
 };
 function validate(value: unknown, shape: Schema = schema, at = 'policy', required = false): void {
   const invalid = (): never => { throw new Error(`${at}: invalid value`); };
