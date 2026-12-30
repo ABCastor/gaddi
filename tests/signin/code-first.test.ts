@@ -20,11 +20,15 @@ console.log('${digits}');
 fs.writeFileSync(path.join(home, 'agent-value'), 'fixture');
 Object.assign(process.env, { PATH: home, GADDI_OP_FALLBACK_DIRS: '', GADDI_OP_TOKEN_FILE: path.join(home, 'agent-value'), GADDI_OP_HOME: path.join(home, 'op-home') });
 
-async function flow(options: { accepts?: boolean; signup?: boolean; itemSite?: string } = {}) {
+async function flow(options: { accepts?: boolean; signup?: boolean; itemSite?: string; lands?: string } = {}) {
   let stage = 'code'; const typed: string[] = []; const remembered: string[] = [];
   fs.writeFileSync(receipt, '');
   const result = await runSignin({ site, item: { ...item, urls: [options.itemSite ?? site] }, signup: options.signup, budgetMs: 4000, remember: value => { remembered.push(value); },
     request: async (name, args) => {
+      if (stage === 'home' && options.lands) {
+        if (name === 'wait') return { met: false, ms: 0, url: options.lands };
+        throw new Error('Sign-in refused'); // The page side refuses a page of another site.
+      }
       if (name === 'signinProbe') return { url: `${site}/${stage}`, signature: stage, passwordPresent: false, ...(stage === 'code' ? { otp: '#code' } : {}) };
       if (name === 'signinType') { typed.push(`${args.signin?.kind}=${args.text}`); return {}; }
       if (name === 'signinSubmit') { if (options.accepts !== false) stage = 'home'; return {}; }
@@ -41,6 +45,13 @@ try {
   assert.ok(good.calls.length === 1 && good.calls[0].includes('--otp'), 'the password is never read');
   assert.equal(JSON.stringify(good.result).includes(digits), false);
   console.log('PASS a page asking only for the code is filled and confirmed, the password never read');
+
+  const handedOver = await flow({ lands: 'https://app.example.org/home' });
+  assert.equal(handedOver.result.outcome, 'signed_in', 'ASSERT_CODE_HANDOVER');
+  assert.match(handedOver.result.reason ?? '', /Look at it to confirm/);
+  assert.equal((await flow({ lands: 'http://app.example.org/home' })).result.outcome, 'failed');
+  assert.equal((await flow({ lands: `${site}/error` })).result.outcome, 'failed');
+  console.log('PASS a move to another secure site after the code is a sign-in; an insecure one or a broken page is not');
 
   const refused = await flow({ accepts: false });
   assert.equal(refused.result.outcome, 'needs_you');

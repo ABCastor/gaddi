@@ -358,8 +358,26 @@ export async function runSignin({ site: requestedSite, item, request, remember, 
     const selector = await type('otp', otp);
     if (!selector) return result('needs_you', 'Verification form changed');
     await submit('otp', selector);
-    const settled = await settleSignin(before, false);
+    let settled;
+    try { settled = await settleSignin(before, false); }
+    catch (error) {
+      if (!await leftSite()) throw error;
+      step = 'complete';
+      return result('signed_in', 'The page moved to another site after the code. Look at it to confirm.');
+    }
     return finished(settled);
+  }
+  // An identity site hands over to the application's own address once the code is accepted. The code is the last
+  // thing typed, so nothing secret can follow the page there; before that point another site is still refused.
+  async function leftSite(): Promise<boolean> {
+    while (Date.now() < until - 200) {
+      try {
+        const value = await call('wait', { url: site, timeout: 0 });
+        if (isRecord(value) && typeof value.url === 'string') { const page = new URL(value.url); return page.protocol === 'https:' && page.origin !== site; }
+      } catch { /* The page is between two documents. */ }
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+    return false;
   }
   try {
     site = signinSite(requestedSite);
