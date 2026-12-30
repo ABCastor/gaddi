@@ -1587,11 +1587,13 @@ const methods: Record<string, (params: IncomingParams, conn: Socket, meta: CallM
   // session end or expiry do). A notice that has ended shows nothing.
   // OWNER-SHOW: the user requested to see it, so the window holding the tab is restored and focused (meta.ownerFocus, which
   // no wire parameter can set); the app then brings Chrome forward. An agent's own show still only asks for attention.
+  // OWNER-FIRST: it takes no lane. The user's click never waits for an agent's call on that tab, and showing a tab changes
+  // nothing on its page. Why: on 30 Dec 2026 two clicks waited 9.6 s and 11.2 s behind an agent's wait and looked dead.
   'owner.show': (params, _conn, meta) => {
     const notice = ownerNotices.get(params.id);
     if (!notice) throw new Error('that notice has ended');
     meta.ownerFocus = true;
-    return lane(`tab:${notice.tab}`, () => browserCall('show', { tab: notice.tab, caller: 'Gaddi' }, meta));
+    return browserCall('show', { tab: notice.tab, caller: 'Gaddi' }, meta);
   },
   // OWNER-DONE: the user pressed Done. The notice ends and the agent waiting on it (wait with owner: true) hears 'done'
   // and looks again. Not consent: it approves nothing, and the agent's next look or signin judges the real page.

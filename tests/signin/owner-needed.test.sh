@@ -9,7 +9,7 @@ mkdir -p tests/.state/logs
 COPY=$(mktemp -d tests/.state/owner-needed-XXXXXX)
 trap 'rm -rf "$COPY"' EXIT # Disposable mutation sources only.
 cp -R daemon shared policy "$COPY/"
-for mutation in NOTICE RATE SIGNED_IN CLOSE GONE SESSION EXPIRY REATTACH LEAK QUIET SHOW_ENDED HINT SHOW_FOCUS DONE WAIT RESOLVED RESOLVE_NEEDS_CHANGE; do
+for mutation in NOTICE RATE SIGNED_IN CLOSE GONE SESSION EXPIRY REATTACH LEAK QUIET SHOW_ENDED HINT SHOW_FOCUS SHOW_FIRST DONE WAIT RESOLVED RESOLVE_NEEDS_CHANGE; do
   for source in daemon/*.ts; do cp "$source" "$COPY/$source"; done
   node --input-type=module - "$COPY" "$mutation" >"$COPY/expect.txt" <<'NODE'
 import fs from 'node:fs';
@@ -34,6 +34,7 @@ const table = {
   // OWNER-DONE and OWNER-SHOW.
   HINT: ['ASSERT_OWNER_HINT', ['daemon/daemon.ts', 'return ownerNotices.live(resolvedTab) ? { ...result, owner: OWNER_WAIT_HINT } : result;', 'return result;']],
   SHOW_FOCUS: ['ASSERT_OWNER_SHOW_FOCUS', ['daemon/daemon.ts', '    meta.ownerFocus = true;\n', '']],
+  SHOW_FIRST: ['ASSERT_OWNER_SHOW_FIRST', ['daemon/daemon.ts', "return browserCall('show', { tab: notice.tab, caller: 'Gaddi' }, meta);", "return lane(`tab:${notice.tab}`, () => browserCall('show', { tab: notice.tab, caller: 'Gaddi' }, meta));"]],
   DONE: ['ASSERT_OWNER_DONE', ['daemon/owner-needed.ts', "end(id, 'done'); return true;", 'return true;']],
   WAIT: ['ASSERT_OWNER_WAIT', ['daemon/owner-needed.ts', 'for (const waiter of [...waiters]) if (waiter.tab === notice.tab) waiter.settle(why);', 'void waiters;']],
   RESOLVED: ['ASSERT_OWNER_RESOLVED', ['daemon/owner-needed.ts', "if (notice.clean >= 2) end(id, 'resolved');", 'void 0;']],

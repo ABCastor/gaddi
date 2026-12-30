@@ -81,6 +81,7 @@ async function result(method: string, params: BrokerParams = {}) {
 type Mode = 'key' | 'ok' | 'plain' | 'done';
 const tabs = new Map<number, { mode: Mode; phase: 'form' | 'after' }>();
 const shows: number[] = [], showFocus: unknown[] = [];
+let finishWait: (() => void) | undefined;
 const pageURL = (tab: number) => {
   const state = tabs.get(tab)!;
   if (state.phase === 'form') return `${site}/login`;
@@ -117,6 +118,8 @@ function serveBridge(bridge: net.Socket) {
         if (request.params.signin?.kind === 'password') tabs.get(tab)!.phase = 'after';
         value = { pressed: true };
       }
+      // OWNER-FIRST: an agent's wait that keeps the tab busy until the test lets it go.
+      else if (request.method === 'chrome.wait') { finishWait = () => { bridge.write(JSON.stringify({ id: request.id, result: { met: false, ms: 0, url: pageURL(tab) } }) + '\n'); }; continue; }
       else if (request.method === 'chrome.read') value = { tab, url: pageURL(tab), text: 'Security key needed', outline: '', scroll: { y: 0, height: 1 } };
       else if (request.method === 'chrome.show') { shows.push(tab); showFocus.push(request.params.focus); value = { id: tab, windowId: 1, index: 0, active: true, title: 'Fixture', url: pageURL(tab) }; }
       else if (request.method === 'chrome.close') {
@@ -222,6 +225,15 @@ try {
     assert.deepEqual(shows, [7], 'ASSERT_OWNER_SHOW: a click shows exactly the notice\'s tab');
     // OWNER-SHOW: the user requested to see it, so the window is focused, unlike an agent's own show (attention only).
     assert.deepEqual(showFocus, [true], 'ASSERT_OWNER_SHOW_FOCUS: the owner\'s show focuses the tab\'s window');
+    // OWNER-FIRST: the click is answered while an agent's call still holds the tab.
+    const agentWait = call('wait', { tab: 7, text: 'never', timeout: 20000 });
+    for (let n = 0; n < 100 && !finishWait; n++) await delay(20);
+    assert.ok(finishWait, 'the agent\'s wait reached the browser');
+    const clicked = await Promise.race([result('owner.show', { id: String(first.id) }).then(() => 'shown'), delay(3000, 'queued')]);
+    finishWait(); await agentWait;
+    assert.equal(clicked, 'shown', 'ASSERT_OWNER_SHOW_FIRST: the owner\'s click does not wait for an agent\'s call on that tab');
+    assert.deepEqual(shows.splice(1), [7]); assert.deepEqual(showFocus.splice(1), [true]);
+    pass('owner.show is answered at once while an agent\'s wait holds the same tab');
     reset(7, 'key');
     assert.equal((await signin(7)).outcome, 'needs_you', 'ASSERT_OWNER_ACK_NOT_SUCCESS: showing the tab is not signing in');
     await settle();
