@@ -960,7 +960,7 @@ export async function pageTask(action, params = {}) {
             const name = `${el.getAttribute('name') || ''} ${el.getAttribute('id') || ''}`.toLowerCase();
             if (type === 'password')
                 return 'password';
-            if (/(?:^|[\s_-])(?:otp|totp|code|verification[-_]?code|one[-_]?time[-_]?code|auth[-_]?code)(?:$|[\s_-])/.test(name))
+            if (/(?:^|[\s_-])(?:otp|totp|code|pass[-_]?code|verification[-_]?code|one[-_]?time[-_]?code|auth[-_]?code)(?:$|[\s_-])/.test(name))
                 return 'otp';
             if (['text', 'email'].includes(type) && (type === 'email' || /(?:^|[\s_-])(?:username|user[-_]?name|email|login)(?:$|[\s_-])/.test(name)))
                 return 'username';
@@ -969,6 +969,8 @@ export async function pageTask(action, params = {}) {
             /* SIGNIN_ACCESSIBLE_NAME_TEST_POINT */
             if (['text', 'email'].includes(type) && /^(?:user[\s_-]?name|e[\s_-]?mail(?:[\s_-]+(?:address|adresse))?|login)$/i.test(nameOf(el)))
                 return 'username';
+            if (/^(?:(?:enter|your|the|one[\s-]?time|verification|authentication|authenticator|security)\s+)*pass[\s-]?code$/i.test(nameOf(el)))
+                return 'otp';
         }
         function signinFields() {
             const fields = {};
@@ -979,7 +981,7 @@ export async function pageTask(action, params = {}) {
             // An unavailable verification control still means authentication is unfinished.
             if (inputs.some(el => readable(el) && el.type !== 'password'
                 && (/(?:^|\s)one-time-code(?:\s|$)/i.test(el.getAttribute('autocomplete') || '')
-                    || /(?:^|[\s_-])(?:otp|totp|code|verification[-_]?code|one[-_]?time[-_]?code|auth[-_]?code)(?:$|[\s_-])/i.test(`${el.getAttribute('name') || ''} ${el.getAttribute('id') || ''}`))
+                    || /(?:^|[\s_-])(?:otp|totp|code|pass[-_]?code|verification[-_]?code|one[-_]?time[-_]?code|auth[-_]?code)(?:$|[\s_-])/i.test(`${el.getAttribute('name') || ''} ${el.getAttribute('id') || ''}`))
                 && signinKind(el) !== 'otp'))
                 ambiguous = true;
             const confirmation = usernameConfirmation();

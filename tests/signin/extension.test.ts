@@ -138,7 +138,7 @@ await test('multiple fields/forms and new-password return challenge with no refs
   assert.equal((await probe()).challenge, true);
 });
 await test('TOTP hints/heuristics work; visible SMS/passkey/captcha require the owner', async () => {
-  for (const otp of [input('tel', 'one-time-code'), input('text', undefined, 'verification_code')]) {
+  for (const otp of [input('tel', 'one-time-code'), input('text', undefined, 'verification_code'), input('text', undefined, 'mfa-auth-passcode-input')]) {
     inForm([otp]); assert.ok((await probe()).otp);
   }
   inForm([input('number', 'one-time-code')]);

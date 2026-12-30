@@ -345,11 +345,30 @@ export async function runSignin({ site: requestedSite, item, request, remember, 
     });
     return { page, confirmed };
   }
+  function finished({ page, confirmed }: { page: SigninProbe; confirmed: boolean }): SigninResult {
+    step = 'complete';
+    if (confirmed && !(page.passwordPresent ?? !!page.password)) return result('signed_in');
+    return result('needs_you', 'Sign-in not confirmed');
+  }
+  async function enterCode(before: SigninProbe): Promise<SigninResult> {
+    step = 'otp';
+    otp = await bounded(() => getOTP(item)) || '';
+    if (!otp) return result('needs_you', 'One-time code required');
+    remember(otp);
+    const selector = await type('otp', otp);
+    if (!selector) return result('needs_you', 'Verification form changed');
+    await submit('otp', selector);
+    const settled = await settleSignin(before, false);
+    return finished(settled);
+  }
   try {
     site = signinSite(requestedSite);
     if (!matches(item, site)) return result('failed', 'Selected login does not match this site');
     let page = await probe();
-    if (page.challenge || !page.username && !page.password) return result('needs_you', 'No supported login form');
+    if (page.challenge || !page.username && !page.password && (signup || !page.otp)) return result('needs_you', 'No supported login form');
+    // SIGNIN-CODE-FIRST: the password step is already behind this page (an earlier call, or the site's own session),
+    // and only the one-time code is left.
+    if (!page.username && !page.password) return await enterCode(page);
     step = 'credentials';
     const started = Date.now();
     // The reply keeps PASSWORD_UNAVAILABLE for existing callers; category and elapsed_ms say which part
@@ -387,23 +406,11 @@ export async function runSignin({ site: requestedSite, item, request, remember, 
       return result('filled', 'Saved login filled. Inspect the form, complete other fields, then click its submit through the ordinary gates (submit:true has Gaddi press it after the fill).');
     }
     const before = await submit('password', selector);
-    let settled = await settleSignin(before);
+    const settled = await settleSignin(before);
     page = settled.page;
     if (page.challenge) return result('needs_you', 'Additional verification required');
-    if (page.otp) {
-      step = 'otp';
-      otp = await bounded(() => getOTP(item)) || '';
-      if (!otp) return result('needs_you', 'One-time code required');
-      remember(otp);
-      const otpSelector = await type('otp', otp);
-      if (!otpSelector) return result('needs_you', 'Verification form changed');
-      await submit('otp', otpSelector);
-      settled = await settleSignin(before, false);
-      page = settled.page;
-    }
-    step = 'complete';
-    if (settled.confirmed && !(page.passwordPresent ?? !!page.password)) return result('signed_in');
-    return result('needs_you', 'Sign-in not confirmed');
+    if (page.otp) return await enterCode(before);
+    return finished(settled);
   } catch { return result('failed', 'Sign-in could not be completed'); }
   finally { username = ''; password = ''; otp = ''; }
 }
